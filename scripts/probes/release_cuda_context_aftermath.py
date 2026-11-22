@@ -3,7 +3,7 @@
 两件事拼在一个脚本里，因为它们是同一个决定的两面（2026-09-20，用户拍板）：
 
 1. **验收现在这条路径**（`ui/mainwindow.py` 的按钮＝`utils/memory_release.py::release_memory`）：
-   卸载模型 → 交回工作集；期望工作集掉到几 MB，**之后 torch 与 `paddleocr_vl_manga`
+   卸载模型 → 交回工作集；期望工作集掉到几 MB，**之后 torch 与 `paddleocr_vl_1_6`
    全部照常**。
 2. **复算被删掉的那一步的后果**：本地 ctypes 直调 `cudart!cudaDeviceReset`（代码已从
    `utils/memory_release.py` 删除，这里只留证据）。实测——`torch.cuda.is_available()` 仍返回
@@ -28,7 +28,7 @@ import time
 PROGRAM_PATH = osp.abspath(osp.join(osp.dirname(__file__), "..", ".."))
 sys.path.insert(0, PROGRAM_PATH)
 
-VL_DIR = osp.join(PROGRAM_PATH, "data", "models", "paddleocr_vl_manga")
+VL_DIR = osp.join(PROGRAM_PATH, "data", "models", "paddleocr_vl_1_6")
 PROJ_DIR = r"D:\汉化\施工区副本"
 REPORT = osp.join(PROGRAM_PATH, "tmp", "release_aftermath_report.md")
 
@@ -88,12 +88,12 @@ emit(f"- 两秒后工作集 {working_set_mb():.0f} MB")
 safe_cuda_ok = probe_cuda("释放后的 torch CUDA（必须照常）")
 
 emit()
-emit("### 1.1 释放之后 paddleocr_vl_manga 还能不能照常跑")
+emit("### 1.1 释放之后 paddleocr_vl_1_6 还能不能照常跑")
 if not osp.isdir(VL_DIR):
-    emit("- SKIP：本机没有 `data/models/paddleocr_vl_manga/`，这一步测不了")
+    emit("- SKIP：本机没有 `data/models/paddleocr_vl_1_6/`，这一步测不了")
     vl_ok = None
 else:
-    from modules.ocr.ocr_vl_manga import PaddleOCRVLManga
+    from modules.ocr.ocr_vl16 import PaddleOCRVL16
     from utils.proj_imgtrans import ProjImgTrans
 
     proj = ProjImgTrans(directory=PROJ_DIR)
@@ -101,7 +101,7 @@ else:
     blks = proj.pages[page][:2]
     img = proj.read_img(page)
 
-    mod = PaddleOCRVLManga()
+    mod = PaddleOCRVL16()
     vl_ok = True
     try:
         t0 = time.time()
@@ -156,7 +156,7 @@ else:
 
 step("3. 结论")
 emit(f"- 现路径（卸载 + 交回工作集）：torch CUDA 照常 = **{safe_cuda_ok}**，"
-     f"`paddleocr_vl_manga` 照常 = **{vl_ok if vl_ok is not None else '未测'}**")
+     f"`paddleocr_vl_1_6` 照常 = **{vl_ok if vl_ok is not None else '未测'}**")
 emit(f"- 销毁上下文：之后 torch CUDA 可用 = **{deep_ok}** ⇒ 只多还几十~一百多 MB，"
      "却要重启应用、还可能崩进程，**已删除**。")
 emit("- 详见 `docs/技术实现/内存释放_设计与实现_存档.md` §4。")

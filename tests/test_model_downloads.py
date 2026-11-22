@@ -10,7 +10,7 @@
    ``background_download_only`` 置位时**只检查不下载**（否则 1.9GB 会在主线程
    同步下完并冻住界面）；未置位的模块保持原行为；
 4. 惰性 AST 扫描确实读得到新声明（``background_download_only`` /
-   ``model_package`` / ``requires_packages`` / 15 条落盘路径）——这些字段一旦
+   ``model_package`` / ``requires_packages`` / 16 条落盘路径）——这些字段一旦
    扫不到就是**静默失效**（缺文件检查整体失灵），所以必须钉住。
 
 一切都不碰网络：下载器与线程启动都被替身挡掉。
@@ -234,8 +234,8 @@ class TestFailureMessage(unittest.TestCase):
     def test_missing_hint_points_at_settings(self):
         from ui.model_downloads import missing_model_files_hint
 
-        hint = missing_model_files_hint("PaddleOCR-VL-For-Manga")
-        self.assertIn("PaddleOCR-VL-For-Manga", hint)
+        hint = missing_model_files_hint("PaddleOCR-VL-1.6")
+        self.assertIn("PaddleOCR-VL-1.6", hint)
         self.assertIn("Models", hint)
 
 
@@ -333,7 +333,7 @@ class TestGpuGate(unittest.TestCase):
     def test_the_vl_module_declares_requires_gpu(self):
         """真实注册表里 pin 住声明——扫描链断一处这条就红。"""
         modules.init_module_registries()
-        info = modules.GET_MODULE_REQUIREMENTS("ocr", "paddleocr_vl_manga")
+        info = modules.GET_MODULE_REQUIREMENTS("ocr", "paddleocr_vl_1_6")
         self.assertTrue(info["requires_gpu"])
 
 
@@ -356,9 +356,9 @@ class TestEnsureModuleDeps(unittest.TestCase):
 
         with mock.patch("ui.model_downloads.model_downloads") as getter:
             self.assertTrue(
-                module_manager._ensure_module_deps("ocr", "paddleocr_vl_manga")
+                module_manager._ensure_module_deps("ocr", "paddleocr_vl_1_6")
             )
-        getter.return_value.start.assert_called_once_with("ocr", "paddleocr_vl_manga")
+        getter.return_value.start.assert_called_once_with("ocr", "paddleocr_vl_1_6")
 
     def test_start_failure_does_not_block_module_switch(self):
         from ui import module_manager
@@ -379,9 +379,9 @@ class TestEnsureModuleDeps(unittest.TestCase):
         host = SimpleNamespace(background_task_active=False)
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(config.shared, "CONFIG_PATH", str(Path(directory) / "config.json")), \
-                mock.patch.object(config.pcfg.module, "ocr", "paddleocr_vl_manga"), \
+                mock.patch.object(config.pcfg.module, "ocr", "paddleocr_vl_1_6"), \
                 mock.patch.object(module_manager, "_ensure_module_deps", side_effect=RuntimeError("not ready")):
-            for name in ("paddleocr_v6_onnx", "none_ocr", "paddleocr_vl_manga"):
+            for name in ("paddleocr_v6_onnx", "none_ocr", "paddleocr_vl_1_6"):
                 with self.assertRaisesRegex(RuntimeError, "not ready"):
                     module_manager.ModuleManager.setOCR(host, name)
                 saved = json.loads(Path(config.shared.CONFIG_PATH).read_text(encoding="utf-8"))
@@ -427,7 +427,7 @@ class TestModuleMetadataQueries(unittest.TestCase):
     def test_packages_list_is_stage_ordered_and_covers_the_new_module(self):
         packages = modules.GET_MODEL_PACKAGES()
         keys = [(p["module_type"], p["key"]) for p in packages]
-        self.assertIn(("ocr", "paddleocr_vl_manga"), keys)
+        self.assertIn(("ocr", "paddleocr_vl_1_6"), keys)
         stages = [p["module_type"] for p in packages]
         self.assertEqual(stages, sorted(stages, key=modules._PACKAGE_STAGE_ORDER.index))
         for package in packages:
@@ -435,12 +435,12 @@ class TestModuleMetadataQueries(unittest.TestCase):
             self.assertTrue(all(not f.endswith("/") for f in package["files"]))
 
     def test_declared_paths_match_the_declared_names(self):
-        info = modules.GET_MODULE_REQUIREMENTS("ocr", "paddleocr_vl_manga")
+        info = modules.GET_MODULE_REQUIREMENTS("ocr", "paddleocr_vl_1_6")
         entry = info["download_file_list"][0]
         self.assertEqual(len(entry["files"]), len(entry["save_files"]))
         for name, save_path in zip(entry["files"], entry["save_files"]):
             self.assertEqual(osp.basename(save_path), name)
-            self.assertTrue(save_path.startswith("data/models/paddleocr_vl_manga/"))
+            self.assertTrue(save_path.startswith("data/models/paddleocr_vl_1_6/"))
 
     def test_vl16_is_available_to_download_ui_before_import(self):
         info = modules.GET_MODULE_REQUIREMENTS("ocr", "paddleocr_vl_1_6")
@@ -463,9 +463,9 @@ class TestLazyScanOfNewModule(unittest.TestCase):
         from utils.lazy_registry import _scan_file
 
         specs = _scan_file(
-            osp.join(APP_ROOT, "modules", "ocr", "ocr_vl_manga.py"), "ocr"
+            osp.join(APP_ROOT, "modules", "ocr", "ocr_vl16.py"), "ocr"
         )
-        cls.spec = next(s for s in specs if s.key == "paddleocr_vl_manga")
+        cls.spec = next(s for s in specs if s.key == "paddleocr_vl_1_6")
 
     def test_no_metadata_warnings(self):
         self.assertEqual(self.spec.metadata_warnings, [])
@@ -474,9 +474,9 @@ class TestLazyScanOfNewModule(unittest.TestCase):
         self.assertTrue(self.spec.background_download_only)
 
     def test_model_package_is_scanned(self):
-        self.assertEqual(self.spec.model_package["dir"], "data/models/paddleocr_vl_manga")
+        self.assertEqual(self.spec.model_package["dir"], "data/models/paddleocr_vl_1_6")
         self.assertEqual(self.spec.model_package["size_hint"], "1.9 GB")
-        self.assertEqual(self.spec.model_package["name"], "PaddleOCR-VL-For-Manga")
+        self.assertEqual(self.spec.model_package["name"], "PaddleOCR-VL-1.6")
 
     def test_requires_packages_is_scanned(self):
         """requirements 必须能静态读到，否则选模块时不会起安装任务。"""
@@ -490,13 +490,13 @@ class TestLazyScanOfNewModule(unittest.TestCase):
         self.assertEqual(len(dfl), 1)
         entry = dfl[0]
         self.assertEqual(entry["concatenate_url_filename"], 1)
-        self.assertEqual(len(entry["files"]), 15)
-        self.assertEqual(len(entry["save_files"]), 15)
+        self.assertEqual(len(entry["files"]), 16)
+        self.assertEqual(len(entry["save_files"]), 16)
 
     def test_tokenizer_json_is_declared(self):
         """`tokenizer.json` 是**加载期的硬前提**，不能从声明里掉出去。
 
-        `modules/ocr/ocr_vl_manga.py::PaddleOCRVLManga._load_model` 靠传
+        `modules/ocr/ocr_vl_manga.py::PaddleOCRVLBase._load_model` 靠传
         `add_prefix_space=None` 让 transformers 直接吃这个文件（见该处长注释，
         以及 `scripts/probes/ocr_vl_tokenizer.py`）。少了它，加载会退回需要
         sentencepiece 的 slow 路径，并在缺包时直接抛
@@ -505,15 +505,15 @@ class TestLazyScanOfNewModule(unittest.TestCase):
         entry = self.spec.download_file_list[0]
         self.assertIn("tokenizer.json", entry["files"])
         self.assertIn(
-            "data/models/paddleocr_vl_manga/tokenizer.json", entry["save_files"]
+            "data/models/paddleocr_vl_1_6/tokenizer.json", entry["save_files"]
         )
 
     def test_registry_view_matches_the_scan(self):
         """经注册表（而非直接扫文件）读到的信息要和扫描一致。"""
         modules.init_module_registries()
-        spec = modules.OCR.get("paddleocr_vl_manga")
+        spec = modules.OCR.get("paddleocr_vl_1_6")
         self.assertTrue(spec.background_download_only)
-        self.assertEqual(spec.model_package["dir"], "data/models/paddleocr_vl_manga")
+        self.assertEqual(spec.model_package["dir"], "data/models/paddleocr_vl_1_6")
         self.assertFalse(modules.GET_MISSING_PACKAGES("ocr", "none_ocr"))
 
 

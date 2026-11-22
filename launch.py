@@ -847,6 +847,21 @@ def main():
 
     init_lazy_module_registries()
 
+    # Retired engine migration: For-Manga was removed from the OCR registry.
+    # Fall back to the remaining PaddleOCR-VL engine (or the ONNX default) so a
+    # saved config cannot leave startup on an unknown module.
+    from utils.config import pcfg as _pcfg
+    from utils.registries import OCR as _OCR
+    if _pcfg.module.ocr == "paddleocr_vl_manga":
+        for _fallback in ("paddleocr_vl_1_6", "paddleocr_v6_onnx", "none_ocr"):
+            if _fallback in _OCR:
+                _pcfg.module.ocr = _fallback
+                print(
+                    "paddleocr_vl_manga has been retired; "
+                    f"switched OCR engine to {_fallback}"
+                )
+                break
+
     if not args.headless:
         ps = QGuiApplication.primaryScreen()
         shared.LDPI = ps.logicalDotsPerInch()

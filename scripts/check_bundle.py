@@ -70,9 +70,11 @@ def collect_models(contract, include_vl, include_vl16=False):
     base_specs = {spec.key: spec for spec in _scan_file(str(ROOT / "modules/inpaint/base.py"), "inpainter")}
     inventory = installed_inventory()
     selected = list(contract["required_models"])
-    if include_vl:
-        selected.append("ocr:paddleocr_vl_manga")
-    if include_vl16:
+    if include_vl and "ocr:paddleocr_vl_1_6" not in selected:
+        # For-Manga was retired from the engine list; keep the legacy flag as
+        # an alias for the remaining PaddleOCR-VL engine.
+        selected.append("ocr:paddleocr_vl_1_6")
+    if include_vl16 and "ocr:paddleocr_vl_1_6" not in selected:
         selected.append("ocr:paddleocr_vl_1_6")
     errors, files = [], {}
     for entry in selected:
@@ -159,7 +161,8 @@ def inspect_bundle(profile, include_vl=False, include_vl16=False, *, verify_mani
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True, choices=("cpu", "cu126", "cu130", "cu132"))
-    parser.add_argument("--include-vl", action="store_true")
+    parser.add_argument("--include-vl", action="store_true",
+                        help="Legacy alias for --include-vl16 (For-Manga engine retired)")
     parser.add_argument("--include-vl16", action="store_true",
                         help="Include PaddleOCR-VL-1.6 files and its pinned dependencies")
     parser.add_argument("--write-manifest", action="store_true")

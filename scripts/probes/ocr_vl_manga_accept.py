@@ -1,4 +1,8 @@
-"""`paddleocr_vl_manga` 的真机验收探针（只读、不联网、不写项目数据）。
+"""`paddleocr_vl_1_6` 的真机验收探针（只读、不联网、不写项目数据）。
+
+For-Manga（`paddleocr_vl_manga`）已于 2026-11-22 退役，本探针改测现存的
+PaddleOCR-VL-1.6；下面「已测结论」是 For-Manga 时代的历史数字，仅作参考，
+1.6 的模型文件更全（含 processor / remote code），换权重后需重测。
 
 做三件事，把 `docs/技术实现/模型文件管理_测试流程.md` 第 4 层的数字测出来：
 
@@ -9,6 +13,9 @@
 3. 显存与耗时：加载耗时、单块耗时分布、峰值显存。
 
 **已测结论（2026-09-20，RTX 5070 Ti Laptop 11.9GB / torch 2.13.0+cu132）**
+
+> 历史记录：下表测的是 For-Manga 权重（`jzhang533/PaddleOCR-VL-For-Manga`）。
+> 1.6 换了权重仓库并补了 processor / remote code，量级可参考、数值不可直接照搬。
 
 - 加载 3.7s；加载后 allocated 1.80GB；整页跑完峰值 allocated 2.51GB / reserved 3.22GB。
 - 单块中位约 190ms（首块 865ms 含预热）。小 crop 会先被 processor 放大到
@@ -53,7 +60,7 @@ def main() -> int:
     def emit(text=""):
         lines.append(text)
 
-    emit("# paddleocr_vl_manga 端到端验证报告")
+    emit("# paddleocr_vl_1_6 端到端验证报告")
     emit()
     emit("## 1. 项目与页面")
     proj = ProjImgTrans(directory=PROJ_DIR)
@@ -66,9 +73,9 @@ def main() -> int:
 
     emit()
     emit("## 2. 模型加载")
-    from modules.ocr.ocr_vl_manga import PaddleOCRVLManga
+    from modules.ocr.ocr_vl16 import PaddleOCRVL16
 
-    mod = PaddleOCRVLManga()
+    mod = PaddleOCRVL16()
     t0 = time.time()
     mod.load_model()
     load_s = time.time() - t0
@@ -90,7 +97,7 @@ def main() -> int:
     target = blks[:MAX_BLOCKS]
     stored = [list(b.text) for b in target]
     crop_shapes = [
-        (None if (c := PaddleOCRVLManga.crop_block(img, b)) is None else c.shape)
+        (None if (c := PaddleOCRVL16.crop_block(img, b)) is None else c.shape)
         for b in target
     ]
 

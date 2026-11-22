@@ -29,7 +29,7 @@
 | `release_module_attribution.py` | 那 ~690MB 是堆还是驱动/cuDNN DLL 的文件映射（决定进程内能不能救） | 模块工作集 350 → 407MB（`cublasLt64_13.dll` 单项 144MB） |
 | `release_after_trim.py` | 交回工作集之后再跑一次 CUDA：还能不能用、多慢、会不会涨回来 | 回升到 420MB，首次 0.33s |
 | `release_torch_after_reset.py` | **安全性质疑**：reset 前后 torch（caching allocator / cuBLAS）还能不能用 | 先 `empty_cache()` 再 reset 正常；**不先清就 reset → `CUBLAS_STATUS_INTERNAL_ERROR` + illegal access**（这条是硬约束） |
-| `release_cuda_context_aftermath.py` | 两件事：①验收现在的「释放内存」（卸载 + 交回工作集）之后 torch 与 `paddleocr_vl_manga` 是否照常；②复算**被删掉**的 `cudaDeviceReset` 那一步的后果（本地 ctypes 直调，不走应用代码） | ①工作集 832 → 4.5MB，torch 分配/matmul 照常、VL 加载 4.2s + 识别照常；②reset 之后 `torch.cuda.is_available()` **仍返回 True** 而第一次分配报 `CUDA error: invalid argument`，另一次实测直接段错误（exit `0xC0000005`）⇒ 只多还 70~166MB 却要重启应用、还可能崩进程，**该能力已从代码里删除**（用户 2026-09-20 拍板）。原委见 `docs/技术实现/内存释放_设计与实现_存档.md` §4；探针第 2 步可能打崩进程，故放最后 |
+| `release_cuda_context_aftermath.py` | 两件事：①验收现在的「释放内存」（卸载 + 交回工作集）之后 torch 与 `paddleocr_vl_1_6` 是否照常；②复算**被删掉**的 `cudaDeviceReset` 那一步的后果（本地 ctypes 直调，不走应用代码） | ①工作集 832 → 4.5MB，torch 分配/matmul 照常、VL 加载 4.2s + 识别照常；②reset 之后 `torch.cuda.is_available()` **仍返回 True** 而第一次分配报 `CUDA error: invalid argument`，另一次实测直接段错误（exit `0xC0000005`）⇒ 只多还 70~166MB 却要重启应用、还可能崩进程，**该能力已从代码里删除**（用户 2026-09-20 拍板）。原委见 `docs/技术实现/内存释放_设计与实现_存档.md` §4；探针第 2 步可能打崩进程，故放最后 |
 
 对应实现：`utils/memory_release.py`（两步编排：卸模型 → 交回工作集）+ 设置页
 Models → Management 的「释放内存」按钮；`pcfg.region_redetect_device` 默认 `cpu`
@@ -58,15 +58,20 @@ Models → Management 的「释放内存」按钮；`pcfg.region_redetect_device
 那份是长期要反复跑的（阈值与默认值靠实战调整），所以做成了带命令行参数的正式脚本，
 而不是这里的一次性探针。
 
-## 四、paddleocr_vl_manga 接入验收（2026-09-20）
+## 四、PaddleOCR-VL 接入验收（2026-09-20；2026-11-22 起探针改测 1.6）
 
-性能数字与参数坑见 `modules/ocr/ocr_vl_manga.py` 模块 docstring；模型文件侧流程见
+For-Manga（`paddleocr_vl_manga`）已于 2026-11-22 退役，验收探针 `ocr_vl_manga_accept.py`
+改为跑现存的 PaddleOCR-VL-1.6（`modules/ocr/ocr_vl16.py::PaddleOCRVL16`，
+模型目录 `data/models/paddleocr_vl_1_6`）。下表数字是 For-Manga 时代的历史实测，
+量级可参考，1.6 换权重后须重测。
+
+性能数字与参数坑见 `modules/ocr/ocr_vl_manga.py`（现为共享基类）模块 docstring；模型文件侧流程见
 `docs/技术实现/模型文件管理_测试流程.md` 第 4 层（**只读、不联网**，模型已在本地）。
 
 | 脚本 | 做什么 | 关键数字 / 结论 |
 |---|---|---|
 | `ocr_vl_tokenizer.py` | 核对 tokenizer 的两条加载路径：「吃仓库自带 tokenizer.json」（`add_prefix_space=None`）与「装 sentencepiece 走 slow→fast 转换」（作者训练时的实际路径） | 两者 **token id 逐条一致**（17/17 样本、词表 101314 全同、chat 模板 token 相同）⇒ 用 A 路即可，**不必引入 sentencepiece**。缺这个 None 参数时缺 sentencepiece 就直接抛 `Cannot instantiate this tokenizer from a slow version`（＝用户遇到的「OCR 失败」）。权重更新后重跑 |
-| `ocr_vl_manga_accept.py` | 用施工区副本里块数最多的一页跑逐块识别（与项目内既有 ppocrv6 文本并排 + 相似度）、再试一次整页一次喂，输出耗时与峰值显存；报告写 `tmp/vl_e2e_report.md` | 加载 3.8s；加载后 allocated 1.80GB；**峰值 allocated 2.51GB / reserved 3.22GB**（估的「3GB 上下」无误）；单块中位 **192ms**（首块 0.9s 预热）⇒ 约 6s/页，比原文「慢两个数量级」的估算乐观。整页一次喂**不可用**：同页 27 块只出 11 行且无坐标 ⇒ 检测必须自己出 |
+| `ocr_vl_manga_accept.py` | 用施工区副本里块数最多的一页跑逐块识别（与项目内既有 ppocrv6 文本并排 + 相似度）、再试一次整页一次喂，输出耗时与峰值显存；报告写 `tmp/vl_e2e_report.md` | **历史（For-Manga）**：加载 3.8s；加载后 allocated 1.80GB；**峰值 allocated 2.51GB / reserved 3.22GB**（估的「3GB 上下」无误）；单块中位 **192ms**（首块 0.9s 预热）⇒ 约 6s/页，比原文「慢两个数量级」的估算乐观。整页一次喂**不可用**：同页 27 块只出 11 行且无坐标 ⇒ 检测必须自己出 |
 
 第二条的样本目录常量 `PROJ_DIR` 指向 `D:\汉化\施工区副本`（换机器要改）。
 报告是 UTF-8，**别让脚本输出走 PowerShell 管道**——控制台是 GBK，非 ASCII 会乱码。

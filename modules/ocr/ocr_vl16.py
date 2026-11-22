@@ -1,9 +1,10 @@
 """PaddleOCR-VL-1.6 recognition of detector-provided text blocks.
 
 Uses the project's existing PyTorch runtime, not PaddlePaddle or a server.
-The model revision and Transformers version are fixed to the combination
-verified on Windows. Official model code is kept intact on disk; the mask
-keyword compatibility adapter is scoped to this model's imported module.
+The model revision is fixed to the combination verified on Windows. With
+Transformers 5.1+ the native model class is used; with 4.57.x the loader falls
+back to the checkpoint's remote code, where the mask keyword compatibility
+adapter is scoped to this model's imported module.
 See docs/技术实现/模型文件管理_测试流程.md for installation and comparison.
 """
 
@@ -12,11 +13,11 @@ import sys
 from functools import wraps
 
 from .base import DEVICE_SELECTOR, register_OCR
-from .ocr_vl_manga import PaddleOCRVLManga
+from .ocr_vl_manga import PaddleOCRVLBase
 
 
 @register_OCR("paddleocr_vl_1_6")
-class PaddleOCRVL16(PaddleOCRVLManga):
+class PaddleOCRVL16(PaddleOCRVLBase):
     params = {
         "device": DEVICE_SELECTOR(),
         "max_new_tokens": {
@@ -27,7 +28,7 @@ class PaddleOCRVL16(PaddleOCRVLManga):
         },
         "description": "PaddleOCR-VL-1.6 — multilingual block recognition using local models; GPU recommended.",
     }
-    requires_packages = ["transformers==4.57.6", "einops>=0.8.0,<0.9"]
+    requires_packages = ["transformers>=4.57.1,<6", "einops>=0.8.0,<0.9"]
     requires_gpu = True
     background_download_only = True
     model_package = {
@@ -81,12 +82,16 @@ class PaddleOCRVL16(PaddleOCRVLManga):
     ]
 
     def _prepare_loaded_model(self):
-        """Adapt the official code's 4.55 mask keyword to pinned 4.57.6.
+        """Adapt the official code's 4.55 mask keyword to pinned 4.57.x.
 
-        Loading weights alone does not exercise this call: without the
-        adapter, the first generate() raises TypeError. Keep it idempotent
-        because Transformers caches this module across model unload/reload.
+        Native Transformers 5 loads the model natively and needs no adapter.
+        Loading weights alone does not exercise this call in fallback mode:
+        without the adapter, the first generate() raises TypeError. Keep it
+        idempotent because Transformers caches this module across model
+        unload/reload.
         """
+        if getattr(self, "_native_transformers", False):
+            return
         module = sys.modules[type(self.model).__module__]
         mask = module.create_causal_mask
         if getattr(mask, "_ballontrans_vl16_compat", False):
