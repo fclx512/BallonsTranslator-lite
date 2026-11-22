@@ -231,6 +231,34 @@ class TestVerticalEditSelectionRender(unittest.TestCase):
         self._render_editing_item(vertical=False)
 
 
+class VerticalDrawOffsetPreeditGuardTest(unittest.TestCase):
+    """输入法预编辑期间字符度量可能只有方向信息、没有列宽。
+
+    钉住上游 v1.5.23 的修复：``updateDrawOffsets`` 曾直接下标取
+    ``char_records[char_idx]['line_width']``，预编辑态缺键即 KeyError。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_missing_line_width_falls_back_to_format_width(self):
+        from utils.textblock import TextBlock
+        from ui.textitem import TextBlkItem
+
+        xyxy = [100, 100, 260, 420]
+        blk = TextBlock(xyxy=list(xyxy), translation="縦書きテスト")
+        blk._bounding_rect = list(xyxy)
+        blk.vertical = True
+        blk.fontformat.vertical = True
+        item = TextBlkItem(blk=blk, idx=0)
+        layout = item.layout
+        layout.updateDrawOffsets()
+        records = layout.per_char_records[0]
+        records[0] = {"orientation_char": "縦"}  # 预编辑态：缺 line_width
+        layout.updateDrawOffsets()
+
+
 class StrokeCloneOffsetGuardTest(unittest.TestCase):
     """描边克隆共享 _draw_offset 的形状失配守卫（快速切图闪退回归）。
 
