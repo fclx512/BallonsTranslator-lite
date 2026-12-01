@@ -94,13 +94,8 @@ def build_app(scale: int, theme=None, language=None) -> QApplication:
 
 
 def build_project():
-    """合成一个能体现各任务差异的小工程（两页，含各类标签与可合并的邻框）。"""
-    from utils.block_tags import (
-        MISREAD_TAG_ID,
-        OCR_REVIEW_ID,
-        TRANS_REVIEW_ID,
-        set_tag,
-    )
+    """合成一个能体现各任务差异的小工程（两页，含可合并的邻框）。"""
+    from utils.block_tags import set_tag
     from utils.proj_imgtrans import ProjImgTrans
     from utils.textblock import TextBlock
 
@@ -109,11 +104,6 @@ def build_project():
         block._bounding_rect = [xyxy[0], xyxy[1], xyxy[2] - xyxy[0], xyxy[3] - xyxy[1]]
         if fg is not None:
             block.fg_colors = list(fg)
-        return block
-
-    def misread(text, xyxy, subtypes=("numeric",), fg=None):
-        block = blk(text, xyxy, fg)
-        set_tag(block, MISREAD_TAG_ID, "program", subtypes=list(subtypes))
         return block
 
     # 块上给文字色（检测阶段本就会写 ``fg_colors``）：取色调板页的「全书扫描」
@@ -137,24 +127,16 @@ def build_project():
     for name in (PAGE_A, PAGE_B):
         cv2.imwrite(osp.join(tmp.name, name), img)
 
-    # 人工待办：原文待校对（新 ID）、译文待重译；程序侧再造一条低置信度建议，
-    # 好让两个待办页的分区（人工记录／程序建议）都有内容可看
-    pending = blk("むずかしい漢字", (24, 92, 132, 106), red)
-    set_tag(pending, OCR_REVIEW_ID, "manual")
-    retrans = blk("ありがとう", (150, 92, 230, 106), orange)
-    set_tag(retrans, TRANS_REVIEW_ID, "manual")
-    retrans.translation = "谢谢"
+    # 程序侧低置信度标签仍保留（画布徽标唯一会显示的标签）
     low_conf = blk("てがみ", (150, 120, 230, 146), orange)
     set_tag(low_conf, "ocr_low_conf", "program", score=0.52)
 
     proj = ProjImgTrans(directory=tmp.name)
     proj.pages[PAGE_A] = [
         blk("こんにちは", (24, 26, 132, 56), red),
-        misread("8", (24, 60, 132, 86), ("numeric", "no_japanese"), red),
-        misread("……", (150, 26, 230, 56), ("symbolic",), blue),
+        blk("8", (24, 60, 132, 86), red),
+        blk("……", (150, 26, 230, 56), blue),
         blk("ありがとう", (150, 60, 230, 86), red),
-        pending,
-        retrans,
         low_conf,
     ]
     proj.pages[PAGE_B] = [
@@ -191,16 +173,10 @@ def build_project():
 
 
 def _first_table_with_rows(view):
-    """任务页里第一个有行的表（批量页一张表，待办队列页分区多张）。
+    """任务页里第一个有行的表。
 
     选中一行才会出审批预览；没有行的页不选（空表选首行会把浮层弹成"取不到图"）。
     """
-    tables = getattr(view, "tables", None)
-    if callable(tables):  # ui/workbench_review_view.py::ReviewQueueView
-        for table, rows in tables():
-            if rows:
-                return table
-        return None
     if view is not None and getattr(view, "_rows", None):
         return getattr(view, "_table", None)
     return None
@@ -295,7 +271,7 @@ def main() -> int:
     # 富内容状态只写视图，不提交草稿、不触发模型调用。
     from qtpy.QtTest import QTest
     from modules.context_agent.draft import ORIGIN_AI, ORIGIN_USER
-    from ui.workbench_tasks import TRANSLATION_PREP, MISREAD
+    from ui.workbench_tasks import MERGE, TRANSLATION_PREP
     QTest.qWait(40)  # 等 worker 的初始空草稿同步完成
     panel._sync_glossary_table([
         ("千尋", "千寻", "人物名，统一用此译法", ORIGIN_USER),
@@ -306,7 +282,7 @@ def main() -> int:
         (PAGE_A, "白龙让千寻在原地等待，并承诺很快回来。", ORIGIN_AI),
         (PAGE_B, "两人继续前往澡堂。", ORIGIN_USER),
     ])
-    panel._append_log("删除完成：2 个文本框，图像与修复层保留。", MISREAD)
+    panel._append_log("删除完成：2 个文本框，图像与修复层保留。", MERGE)
     panel.select_prep_tab(GLOSSARY)
     panel._append_log("角色建议：A 可对应千寻。请核对台词后在取色调板修改角色名。\n这是一条合成回复，用于检查多行活动记录。", TRANSLATION_PREP)
     panel._activity_toggle.setChecked(True)
@@ -331,7 +307,7 @@ def main() -> int:
     host.grab().save(osp.join(out, "10_prep_busy.png"))
     panel._on_busy_changed(False)
     panel._activity_toggle.setChecked(False)
-    panel.nav.select(MISREAD)
+    panel.nav.select(MERGE)
     panel._last_version_seq = 1  # 只显示撤销入口，不执行
     panel._update_rollback_scope()
     app.processEvents()

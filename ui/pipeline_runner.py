@@ -1,8 +1,8 @@
 """Background stage tasks: frozen input, no project writes, main-thread settlement.
 
-Recognition, translation and inpainting are separate tasks. Revision requests
-produce proposals only. A page fingerprint also covers generation and image
-files, so deleted/replaced pages and manual edits cannot receive stale results.
+Recognition, translation and inpainting are separate tasks. A page fingerprint
+also covers generation and image files, so deleted/replaced pages and manual
+edits cannot receive stale results.
 """
 
 import copy
@@ -71,7 +71,7 @@ class PipelineRunner(QThread):
     activity = Signal(object)
     page_ready = Signal(object)
     def __init__(self, project, pages, mode, config, modules, *,
-                 overwrite=False, targets=None, hint="", await_settlement=False, parent=None):
+                 overwrite=False, await_settlement=False, parent=None):
         super().__init__(parent)
         self.project = freeze_project(project)
         self.pages = list(pages)
@@ -79,8 +79,6 @@ class PipelineRunner(QThread):
         self.config = copy.deepcopy(config)
         self.modules = modules
         self.overwrite = overwrite
-        self.targets = targets or {}
-        self.hint = hint
         self.await_settlement = await_settlement
         self._settled_page = threading.Event()
         self._accepted_blocks = None
@@ -91,10 +89,9 @@ class PipelineRunner(QThread):
         self.known_tokens = 0
         self.unknown_usage = 0
         self.total_blocks = sum(
-            1 for page in self.pages for i, block in enumerate(self.project.pages[page])
+            1 for page in self.pages for block in self.project.pages[page]
             if block.get_text().strip() and
-            ((mode == "revise" and i in self.targets.get(page, [])) or
-             (mode == "translate" and (overwrite or not block.translation.strip())))
+            (overwrite or not block.translation.strip())
         )
 
     def cancel(self):
@@ -180,7 +177,7 @@ class PipelineRunner(QThread):
     def _process_page(self, page):
         blocks = self.project.pages[page]
         result = {"page": page, "blocks": blocks, "mask": None,
-                  "inpainted": None, "bits": 0, "proposals": []}
+                  "inpainted": None, "bits": 0}
         if self.mode == "recognize":
             image = self.project.read_img(page)
             if self.config.enable_detect:
@@ -212,27 +209,19 @@ class PipelineRunner(QThread):
                 self._stage(page, "ocr", "done", total=len(blocks),
                             seconds=time.monotonic() - started)
                 result["bits"] |= RunStatus.FIN_OCR
-        elif self.mode in {"translate", "revise"}:
-            indexes = self.targets.get(page, []) if self.mode == "revise" else range(len(blocks))
-            indexes = [i for i in indexes if blocks[i].get_text().strip()
-                       and (self.mode == "revise" or self.overwrite
-                            or not blocks[i].translation.strip())]
+        elif self.mode == "translate":
+            indexes = [i for i, block in enumerate(blocks)
+                       if block.get_text().strip()
+                       and (self.overwrite or not block.translation.strip())]
             if not indexes:
                 return None
             selected = [blocks[i] for i in indexes]
-            before = [block_signature(block) for block in selected]
-            old_texts = [block.translation for block in selected]
             translator = self.modules["translator"]
             self._stage(page, "translate", "running", total=len(selected))
             started = time.monotonic()
-            hint = self.hint
-            if self.mode == "revise":
-                hint = "Revise only the requested task IDs. Current translations:\n" + "\n".join(
-                    f"{i + 1}: {text}" for i, text in enumerate(old_texts)
-                ) + "\nUser instructions: " + hint
             if hasattr(translator, "translate_selection_with_context"):
                 texts = translator.translate_selection_with_context(
-                    selected, project=self.project, page_key=page, hint=hint,
+                    selected, project=self.project, page_key=page,
                     cancel_check=self.cancel_event.is_set,
                 )
                 if len(texts) != len(selected) or any(not text.strip() for text in texts):
@@ -246,16 +235,8 @@ class PipelineRunner(QThread):
                 if any(not block.translation.strip() for block in selected):
                     raise RuntimeError("Translation returned empty text")
             self._check_cancel()
-            for index, signature, old, block in zip(indexes, before, old_texts, selected):
-                if self.mode == "revise":
-                    result["proposals"].append({
-                        "page": page, "index": index, "signature": signature,
-                        "source": block.get_text(), "before": old,
-                        "after": block.translation,
-                    })
-                    block.translation = old
-                else:
-                    block.rich_text = ""
+            for block in selected:
+                block.rich_text = ""
             result["count"] = len(selected)
             result["indexes"] = indexes
             result["bits"] = RunStatus.FIN_TRANSLATE

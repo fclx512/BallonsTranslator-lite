@@ -1,6 +1,34 @@
 {
     "_comment": "AI 审计登记表。机制见 .agents/skills/audit-docs/SKILL.md。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
+        "ui/tag_toolbar.py": {
+            "note": "2026-12-01 标签体系收敛：人工打标入口（稍后校对／稍后重译／手写／拟声）整体退役，只保留 OCR 低置信度程序标签；画布右键仍可打开框级 AI 动作。",
+            "allowed_mentions": []
+        },
+        "ui/workbench_review_view.py": {
+            "note": "2026-12-01 标签体系收敛：工作台两个非删除待办队列随人工标签退役，工作台只保留合并与简单背景修复两个批量任务。",
+            "allowed_mentions": []
+        },
+        "ui/batch_delete.py": {
+            "note": "2026-12-01 标签体系收敛：误识别标签（ocr_misread）退役，依赖它的批量删除任务一并删除。",
+            "allowed_mentions": []
+        },
+        "docs/基础速查/AI辅助标签体系使用说明.md": {
+            "note": "2026-12-01 标签体系收敛：人工待办/手写/拟声/误识别全部退役，只保留 OCR 低置信度程序标签与画布徽标；内容已并入 docs/技术实现/AI辅助功能_设计与实现.md 与设置面板清单。",
+            "allowed_mentions": []
+        },
+        "tests/test_tag_toolbar.py": {
+            "note": "2026-12-01：选中跟随标签工具栏退役，其用例一并删除。",
+            "allowed_mentions": []
+        },
+        "tests/test_batch_delete.py": {
+            "note": "2026-12-01：误识别批量删除退役，其用例一并删除。",
+            "allowed_mentions": []
+        },
+        "tests/test_tag_prune_on_source_edit.py": {
+            "note": "2026-12-01：人工标签退役；低置信度标签的原文编辑清理用例已并入 tests/test_block_tags.py。",
+            "allowed_mentions": []
+        },
         "ui/merge_dialog.py": {
             "note": "旧区域合并工具退役：全书操作直接覆写工程 JSON，日常合框由可预览、可撤回的合并相邻文本框工具承担。",
             "allowed_mentions": []
@@ -389,6 +417,18 @@
         "icons/drawingtools_bubble_activate.svg": {
             "note": "独立气泡合并（2026-11-04）：绘图区气泡工具钮删除，激活态图标随之删除",
             "allowed_mentions": []
+        },
+        "docs/技术实现/翻译两段式_设计方案.md": {
+            "note": "设计冻结（2026-11-22 清理）：无代码/无配置/无测试，94 页实测 592/592 与初译逐字相同、多耗 50.5% tokens；要点已压缩进 docs/技术实现/翻译agent化_设计方案.md §15 与 git 历史。",
+            "allowed_mentions": [
+                "docs/技术实现/翻译agent化_设计方案.md"
+            ]
+        },
+        "docs/技术实现/模型说明卡片_规划.md": {
+            "note": "规划被实现形态取代（2026-11-22 清理）：实际落地为 ui/model_intros.py 静态文案表，只挂设置页管线页；内容已改写为 docs/技术实现/模型说明卡片_实现说明.md。",
+            "allowed_mentions": [
+                "docs/技术实现/模型说明卡片_实现说明.md"
+            ]
         }
     },
     "dormant_symbols": {

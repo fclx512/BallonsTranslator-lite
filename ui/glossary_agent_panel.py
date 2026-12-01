@@ -1,6 +1,6 @@
 """菜单工具容器（设计见 docs/技术实现/AI辅助功能_设计与实现.md 的「菜单工具」部分）。
 
-桌面端翻译准备页固定挂到 TranslationPreparationPanel 侧栏，其他任务留在工具窗口。
+桌面端术语/剧情准备与合并、修复、调板一起留在 Tools 工具窗口。
 GlossaryAgentPanel 继续唯一持有 worker、草稿接线与批量事务；准备页只在初始化时
 从工具栈取出，不在入口切换时移动。运行配置独立在 ui/run_pipeline_dialog.py。
 
@@ -91,59 +91,40 @@ from ui.adaptive_wrap_layout import AdaptiveWrapLayout
 from ui.custom_widget import ConfigTextEdit
 from ui.misc import get_theme_color
 from ui.workbench_batch_view import BatchTaskView
-from ui.workbench_review_view import ReviewQueueView
 from ui.workbench_tasks import (
     CLEANUP_TASK_IDS,
     FG_PALETTE,
     GLOSSARY,
     MERGE,
-    MISREAD,
-    OCR_REVIEW,
     SIMPLE_INPAINT,
     STORY,
-    TRANS_REVIEW,
     TRANSLATION_PREP,
     build_batch_tasks,
-    build_review_tasks,
 )
 from utils.config import pcfg
 
 logger = logging.getLogger("glossary_agent_panel")
 
-# 扁平任务导航（批次 C 交接 §4.2）：单入口下按处理先后列出六项，**不再要求
-# 先选大类再选 chip**；分组只做视觉分段（不参与选择，也没有空的大类）。
-# 顺序＝用户工作流：可疑框清理 → 合并 → 原文待校对 → 简单背景修复 →
-# 取色调板 → 翻译准备 → 译文待重译。
+# 扁平工具导航：合并 → 简单背景修复 → 取色调板 → 翻译准备（术语／剧情）。
 WORKBENCH_ORDER = (
-    MISREAD,
     MERGE,
-    OCR_REVIEW,
     SIMPLE_INPAINT,
     FG_PALETTE,
     TRANSLATION_PREP,
-    TRANS_REVIEW,
 )
 
-# 内容一变就要跟着刷新的**便宜计数**（纯内存遍历、不跑引擎 plan）：
-# 三个队列的「还有几条待处理」都由块上的标签直接数出来，画布上处理完一个
-# 框，导航上的数字不该停在旧值；合并组数／修复页数要跑全书 plan，只在切任务
-# 与重规划时算（`_refresh_nav_counts` 的 cheap_only 开关）。
-_CHEAP_COUNT_TASKS = (MISREAD, OCR_REVIEW, TRANS_REVIEW)
-
-# 视觉分段：原文／图像侧的清理与审校一段，翻译侧的准备与审校一段。组名不再
-# 独占一行（批次 D：组标题行去掉，组间只画一条细分隔线），改随本组 chip 的
-# tooltip 露出——分组数据仍是这一份，不另立一份。
+# 视觉分段：图像侧清理一段，翻译侧准备一段。组名随本组 chip 的 tooltip 露出。
 # 组内顺序必须与 WORKBENCH_ORDER 一致（下面的断言防两处各自漂移）。
 # 组标题上下文用 ``WorkbenchTaskNav`` 而非 GlossaryAgentPanel：后者已被
 # 术语表列头占用（"Translation" → 译文），同 context 同 source 只能有一个译文。
 WORKBENCH_NAV_GROUPS = (
     (
         QCoreApplication.translate("WorkbenchTaskNav", "Source and image"),
-        (MISREAD, MERGE, OCR_REVIEW, SIMPLE_INPAINT),
+        (MERGE, SIMPLE_INPAINT),
     ),
     (
         QCoreApplication.translate("WorkbenchTaskNav", "Translation"),
-        (FG_PALETTE, TRANSLATION_PREP, TRANS_REVIEW),
+        (FG_PALETTE, TRANSLATION_PREP),
     ),
 )
 
@@ -155,11 +136,7 @@ assert WORKBENCH_ORDER == tuple(
 # 「翻译准备」是**一个入口**：术语与剧情在同一页的两个子页里各留自己的
 # 草稿与应用语义（不合并落盘事务，也不合并 worker）。
 _TASK_LABELS = {
-    MISREAD: QCoreApplication.translate("GlossaryAgentPanel", "Suspicious blocks"),
     MERGE: QCoreApplication.translate("GlossaryAgentPanel", "Merge text blocks"),
-    OCR_REVIEW: QCoreApplication.translate(
-        "GlossaryAgentPanel", "Review source text"
-    ),
     SIMPLE_INPAINT: QCoreApplication.translate(
         "GlossaryAgentPanel", "Simple background fill"
     ),
@@ -167,7 +144,6 @@ _TASK_LABELS = {
     TRANSLATION_PREP: QCoreApplication.translate(
         "GlossaryAgentPanel", "Prepare for translation"
     ),
-    TRANS_REVIEW: QCoreApplication.translate("GlossaryAgentPanel", "Retranslate"),
     # 翻译准备页两个子页的标题（各自的草稿，各自应用）
     GLOSSARY: QCoreApplication.translate("GlossaryAgentPanel", "Glossary"),
     STORY: QCoreApplication.translate("GlossaryAgentPanel", "Story"),
@@ -218,7 +194,7 @@ def _with_count(label: str, count: int, unit: str = "") -> str:
 def _styled(widget: QWidget) -> QWidget:
     """容器 QSS（底色/分隔线）生效的前提——纯 QWidget 不上屏 QSS 背景。
 
-    仓库既有做法（``ui/tag_toolbar.py``、``ui/run_pipeline_dialog.py``）：
+    仓库既有做法（``ui/workbench_preview.py``、``ui/run_pipeline_dialog.py``）：
     objectName 选择器写了 background／border 就必须开 WA_StyledBackground，
     否则规则静默失效。
     """
@@ -718,9 +694,6 @@ class GlossaryAgentPanel(QWidget):
 
     # 队列 → 画布跳转（D26：界面不做翻页控件，交给主窗口的页链路）
     jump_requested = Signal(str, int)
-    # 待办队列 → 直接开框级确认卡（交接 §4.2③⑥：与「跳画布」并列的第二条出口）
-    action_requested = Signal(str, int, str)
-    revision_requested = Signal(object, str)
     # 撤回最近一次批量操作（D4／D35：整体一条撤回）
     rollback_requested = Signal(int)
     activity_logged = Signal(str, str)
@@ -736,12 +709,8 @@ class GlossaryAgentPanel(QWidget):
         self._syncing = False
         self._worker = None
         self._thread = None
-        self._preparation_panel = None
         self._batch_tasks = {}
         self._batch_views = {}
-        # 非删除待办队列（原文待校对／译文待重译）：数据侧与视图分开存
-        self._review_tasks = {}
-        self._review_views = {}
         # 任务 id → self.pages 下标（构建时登记，见 _page_index）
         self._page_indices = {}
         # 审批预览浮层（D44）：懒建，挂在主窗口中央区上（工作台之外）
@@ -749,8 +718,8 @@ class GlossaryAgentPanel(QWidget):
         # 取色模式是否已接线（画布取色 ↔ 调板页）；画布自行退出时在这里解除
         self._palette_wired = False
         # 首次切入某任务时才规划它（列表懒规划）；批量写回／回滚／换项目后
-        # 全部重新标脏。待办队列同样参与（读取便宜，但口径保持一致）。
-        self._dirty_tasks = set(CLEANUP_TASK_IDS) | {OCR_REVIEW, TRANS_REVIEW}
+        # 全部重新标脏。
+        self._dirty_tasks = set(CLEANUP_TASK_IDS)
         self._last_version_seq = None
         self._latest_activity = {}
 
@@ -804,7 +773,6 @@ class GlossaryAgentPanel(QWidget):
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         content_lay.addWidget(self._page_scroll, 1)
         self._build_batch_pages()
-        self._build_review_pages()
         self._build_palette_page()
         self._build_translation_prep_page()
         if menu_mode:
@@ -856,36 +824,6 @@ class GlossaryAgentPanel(QWidget):
             view.plan_changed.connect(self._refresh_nav_counts)
             view.plan_changed.connect(self._refresh_latest_status)
             self._batch_views[task_id] = view
-            self.pages.addWidget(view)
-            self._page_indices[task_id] = self.pages.count() - 1
-
-    def _build_review_pages(self):
-        """两个**非删除**待办队列页（原文待校对／译文待重译）。
-
-        它们的出口只有「跳画布处理」与「从列表移除／忽略」，故走
-        ``ui/workbench_review_view.py::ReviewQueueView``，不进批量任务的
-        勾选—执行—版本撤回那条链路（批次 C 交接 §4.2③⑥）。
-        """
-        self._review_tasks = build_review_tasks(
-            self._proj, on_changed=self._mark_project_changed
-        )
-        for task_id in (OCR_REVIEW, TRANS_REVIEW):
-            task = self._review_tasks[task_id]
-            view = ReviewQueueView(task, pre_replan=self._sync_before_plan)
-            view.jump_requested.connect(self.jump_requested)
-            view.notify_requested.connect(
-                lambda text, kind="info", tid=task_id: self._toast(text, kind, tid)
-            )
-            view.status_requested.connect(
-                lambda text, tid=task_id: self._append_log(text, tid)
-            )
-            view.action_requested.connect(self.action_requested)
-            view.revision_requested.connect(self.revision_requested)
-            view.preview_requested.connect(self._on_preview_requested)
-            view.preview_dismissed.connect(self._on_preview_dismissed)
-            view.plan_changed.connect(self._refresh_nav_counts)
-            view.plan_changed.connect(self._refresh_latest_status)
-            self._review_views[task_id] = view
             self.pages.addWidget(view)
             self._page_indices[task_id] = self.pages.count() - 1
 
@@ -1159,22 +1097,14 @@ class GlossaryAgentPanel(QWidget):
 
     def mark_content_changed(self, *_):
         """画布内容改动过（``canvas.content_modified`` 广播）：给**已规划出
-        列表**的任务页亮「列表可能过时」，并顺手刷新**便宜计数**。
+        列表**的任务页亮「列表可能过时」。
 
         只亮灯不重扫（精简取向：不做数据变更信号的全量监听），出口仍是各页
         刷新钮——``replan`` 熄灯。未规划的页没有可过时的列表，不打扰；
         翻译准备页无候选列表概念，不参与。
-
-        计数照刷：现场处理完一个框（接受 AI 草稿会清掉该块的问题记录）、
-        或在画布上打了「稍后校对／稍后重译」，工作台就在同屏——导航上的数字
-        不该停在旧值。这里只刷纯内存可数的三个队列（见 ``_CHEAP_COUNT_TASKS``），
-        要跑引擎 plan 的任务留给切任务与重规划。
         """
-        for view in (
-            list(self._batch_views.values()) + list(self._review_views.values())
-        ):
+        for view in self._batch_views.values():
             view.mark_stale()
-        self._refresh_nav_counts(cheap_only=True)
 
     def _on_preview_requested(self, pixmap, caption: str):
         """把审批图交给浮层显示（D44：预览已不在任务页里）。"""
@@ -1191,9 +1121,7 @@ class GlossaryAgentPanel(QWidget):
         视图不这么做的话，**只有一行候选时**关掉浮层后再点那行会没反应
         （选中行没变 → 不发 ``itemSelectionChanged`` → 浮层再也弹不出来）。
         """
-        for view in (
-            list(self._batch_views.values()) + list(self._review_views.values())
-        ):
+        for view in self._batch_views.values():
             view.forget_preview()
 
     def _ensure_preview_panel(self):
@@ -1390,7 +1318,7 @@ class GlossaryAgentPanel(QWidget):
         index = self._prep_tab_indices.get(task_id)
         if index is None:
             return
-        if self._preparation_panel is None and self.current_task() != TRANSLATION_PREP:
+        if self.current_task() != TRANSLATION_PREP:
             self.nav.select(TRANSLATION_PREP)
         self._prep_tabs.setCurrentIndex(index)
 
@@ -1410,45 +1338,26 @@ class GlossaryAgentPanel(QWidget):
         self._update_rollback_scope()
 
     def _ensure_current_planned(self):
-        """当前任务若标脏（还没规划过／数据变过）就跑一次只读 ``plan``。
-
-        批量任务与待办队列共用这一入口——两者都是懒规划的快照，差别只在
-        后者没有 ``options``（队列没有参数）。
-        """
+        """当前任务若标脏（还没规划过／数据变过）就跑一次只读 ``plan``。"""
         current = self.current_task()
         if current not in self._dirty_tasks:
             return
-        view = self._batch_views.get(current) or self._review_views.get(current)
+        view = self._batch_views.get(current)
         if view is None:
             return
         self._dirty_tasks.discard(current)
         view.replan()
 
-    def _refresh_nav_counts(self, cheap_only: bool = False):
-        """刷新导航钮上的计数：每项只报**自己可解释的数量与单位**。
-
-        ``cheap_only`` ＝ 只刷纯内存能数的队列（画布内容一变就会被调用，
-        见 ``mark_content_changed``），跑引擎 plan 的任务跳过、保留旧值。
-
-        - 批量任务／待办队列：数量取自任务自己的 ``pending``（可疑框＝待审校
-          条数、合并＝组数、修复＝页、待办＝人工记下的条数），单位取自
-          ``count_label``；
-        - 程序低置信度**建议**不参与待办队列的计数（它不冒充用户承诺的工作），
-          只在页内摘要里报数；
-        - 翻译准备是探索性入口，没有"未处理条目"的概念，不计数。
-        """
+    def _refresh_nav_counts(self):
+        """刷新导航钮上的计数：批量任务只报自己的数量与单位。"""
         for task_id in (() if self._menu_mode else WORKBENCH_ORDER):
-            task = self._batch_tasks.get(task_id) or self._review_tasks.get(task_id)
+            task = self._batch_tasks.get(task_id)
             if task is None:
                 self.nav.set_count(task_id, 0)
                 continue
-            if cheap_only and task_id not in _CHEAP_COUNT_TASKS:
-                continue
-            view = self._batch_views.get(task_id) or self._review_views.get(task_id)
+            view = self._batch_views[task_id]
             try:
-                # 只有批量任务有参数（扩张量等）；待办队列按 ``options=None`` 计
-                options = view.options() if task_id in self._batch_views else None
-                count = task.pending(options)
+                count = task.pending(view.options())
             except Exception as error:
                 logger.error(f"Nav count failed for {task_id}: {error}")
                 continue
@@ -1466,25 +1375,21 @@ class GlossaryAgentPanel(QWidget):
             self._shutdown()
         if self._preview_panel is not None:
             self._preview_panel.close_panel()  # 换项目：旧页的审批图已过期
-        self._dirty_tasks = set(CLEANUP_TASK_IDS) | {OCR_REVIEW, TRANS_REVIEW}
+        self._dirty_tasks = set(CLEANUP_TASK_IDS)
         self._last_version_seq = None
         self._latest_activity.clear()
         self._log_view.clear()
         self._refresh_latest_status()
         for task in self._batch_tasks.values():
             task.reset()
-        for task in self._review_tasks.values():
-            task.reset()
-        for view in (
-            list(self._batch_views.values()) + list(self._review_views.values())
-        ):
+        for view in self._batch_views.values():
             view.forget_plan()  # 旧项目的列表与过时灯都不该带进新项目
         # 换项目/关工程：取色模式必须强制解除（新工程不该继承旧画布的武装态）
         self.set_palette_sampling(False)
         self._palette_view.refresh_state()  # 调板随项目走：色表重挂、开关归位
         if self.has_project():
             self._stack.setCurrentIndex(1)
-            # 菜单模式也用于翻译准备侧栏，换项目不能把它切成批量清理页。
+            # 工具窗口保持当前工具，换项目不把用户切回默认页。
             task_id = self.current_task() if self._menu_mode else WORKBENCH_ORDER[0]
             self.nav.select(task_id, emit=False)
             self._current_task = task_id
@@ -1502,9 +1407,6 @@ class GlossaryAgentPanel(QWidget):
         else:
             self._stack.setCurrentIndex(0)
         self._update_rollback_scope()
-
-        if self._preparation_panel is not None:
-            self._preparation_panel.refresh_project_state(reset=True)
 
     # ── 信号接线 ────────────────────────────────────────────────
 
@@ -1538,20 +1440,10 @@ class GlossaryAgentPanel(QWidget):
 
     def open_tool(self, task_id):
         """菜单选择一个工具；隐藏导航，保留任务与草稿的原有状态。"""
-        if task_id == TRANSLATION_PREP and self._preparation_panel is not None:
-            window = self._mainwindow()
-            if window is not None:
-                window.open_translation_materials()
-            return
         if task_id not in self._page_indices:
             return
         self.nav.select(task_id)
         self._ensure_current_planned()
-
-    def tool_count(self, task_id):
-        """菜单只查询人工待办的便宜计数，不运行批量任务规划。"""
-        task = self._review_tasks.get(task_id)
-        return task.pending() if task is not None and self.has_project() else 0
 
     def eventFilter(self, obj, event):
         """synopsis 焦点离开时提交到 worker。"""
@@ -1643,7 +1535,7 @@ class GlossaryAgentPanel(QWidget):
         """一次批量写回后：记住版本号，并把其余任务的列表标脏（数据变了）。"""
         seq = getattr(version, "seq", None)
         self._last_version_seq = seq
-        self._dirty_tasks = set(CLEANUP_TASK_IDS) | {OCR_REVIEW, TRANS_REVIEW}
+        self._dirty_tasks = set(CLEANUP_TASK_IDS)
         self._dirty_tasks.discard(self.current_task())
         # 数据变了：其余已规划的任务页亮过时灯（当前页紧随 replan 熄灯）
         self.mark_content_changed()
@@ -1658,12 +1550,12 @@ class GlossaryAgentPanel(QWidget):
         其余任务等切过去时再补（``_dirty_tasks``）。
         """
         self._last_version_seq = None
-        self._dirty_tasks = set(CLEANUP_TASK_IDS) | {OCR_REVIEW, TRANS_REVIEW}
+        self._dirty_tasks = set(CLEANUP_TASK_IDS)
         # 数据整体换入：先给所有已规划页亮过时灯，当前页紧随 replan 熄灯
         self.mark_content_changed()
         current = self.current_task()
         self._dirty_tasks.discard(current)
-        view = self._batch_views.get(current) or self._review_views.get(current)
+        view = self._batch_views.get(current)
         if view is not None:
             view.replan()
         self._refresh_nav_counts()
@@ -1686,7 +1578,7 @@ class GlossaryAgentPanel(QWidget):
 
         if not pcfg.workbench_confirm_costly:
             return True
-        box = QMessageBox(self._preparation_panel or self)
+        box = QMessageBox(self)
         box.setWindowTitle(self.tr("Prepare for translation"))
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(self.tr("This will do the following in order:"))
@@ -2024,96 +1916,3 @@ class GlossaryAgentPanel(QWidget):
         finally:
             self._syncing = False
 
-
-class TranslationPreparationPanel(QWidget):
-    """固定的翻译准备视图；控件与 worker 写入口仍由工具控制器唯一持有。"""
-
-    def __init__(self, controller: GlossaryAgentPanel, parent=None):
-        super().__init__(parent)
-        self._controller = controller
-        _styled(self).setObjectName("WorkbenchRoot")
-        controller._preparation_panel = self
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._stack = QStackedWidget(self)
-        layout.addWidget(self._stack, 1)
-        empty = QLabel(self.tr("Open a project to use the workbench."), self)
-        empty.setWordWrap(True)
-        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._stack.addWidget(empty)
-        # 初始化时取出准备页，之后不再改它的父控件或工具页选择。
-        pages = {task: controller.pages.widget(index)
-                 for task, index in controller._page_indices.items()}
-        preparation = pages.pop(TRANSLATION_PREP)
-        controller.pages.removeWidget(preparation)
-        controller._page_indices = {task: controller.pages.indexOf(page)
-                                    for task, page in pages.items()}
-        self._scroll = QScrollArea(self)
-        self._scroll.setObjectName("WorkbenchPageScroll")
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        preparation.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._scroll.setWidget(preparation)
-        self._stack.addWidget(self._scroll)
-        status = _styled(QWidget(self))
-        status.setObjectName("WorkbenchStatusBar")
-        footer = QVBoxLayout(status)
-        footer.setContentsMargins(12, 8, 12, 8)
-        row = QHBoxLayout()
-        activity = QPushButton(self.tr("Activity"), status)
-        activity.setCheckable(True)
-        row.addWidget(activity)
-        self.stop_btn = QPushButton(self.tr("Stop"), status)
-        self.stop_btn.clicked.connect(controller._on_stop)
-        self.stop_btn.hide()
-        row.addWidget(self.stop_btn)
-        self._latest_status = WorkbenchStatusLabel(status)
-        self._latest_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._latest_status.setTextFormat(Qt.TextFormat.PlainText)
-        row.addWidget(self._latest_status, 1)
-        footer.addLayout(row)
-        self._log_view = ConfigTextEdit(status)
-        self._log_view.setReadOnly(True)
-        self._log_view.setFixedHeight(156)
-        self._log_view.document().setMaximumBlockCount(200)
-        self._log_view.hide()
-        activity.toggled.connect(self._log_view.setVisible)
-        footer.addWidget(self._log_view)
-        layout.addWidget(status)
-        self._status = status
-        controller.activity_logged.connect(self._append_activity)
-        controller.worker_busy_changed.connect(self.stop_btn.setVisible)
-        self.refresh_project_state()
-
-    def _append_activity(self, text, task_id):
-        if task_id != TRANSLATION_PREP:
-            return
-        self._latest_status.set_status(text)
-        scrollbar = self._log_view.verticalScrollBar()
-        follow = scrollbar.value() >= scrollbar.maximum() - 2
-        cursor = QTextCursor(self._log_view.document())
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        if not self._log_view.document().isEmpty():
-            cursor.insertBlock()
-        cursor.insertText(text)
-        if follow:
-            scrollbar.setValue(scrollbar.maximum())
-
-    def refresh_project_state(self, *, reset=False):
-        controller = self._controller
-        has_project = controller.has_project()
-        self._stack.setCurrentIndex(1 if has_project else 0)
-        self._status.setVisible(has_project)
-        if reset:
-            self._log_view.clear()
-            self._latest_status.set_status("")
-            controller._sync_glossary_table([])
-            controller._sync_story_tab("", [])
-            controller._on_busy_changed(False)
-        if has_project and self.isVisible():
-            controller._ensure_worker()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.refresh_project_state()

@@ -212,7 +212,7 @@ AgentTranslator(以翻译器身份注册进 utils/registries.py::TRANSLATORS,复
 
 ### 8.5 入口
 
-- 主窗口左侧栏 LeftBar 的工作台图标(`ui/mainwindowbars.py::LeftBar` 的 workbenchChecker,面板为 `ui/mainwindow.py` 内嵌左栏 `ui/glossary_agent_panel.py::GlossaryAgentPanel`——与全局搜索同槽位的加宽版,开合走宽度动画 `ui/mainwindow.py::on_set_workbench_widget`);
+- Tools 菜单的「翻译资料」(`ui/mainwindow.py::open_workbench_tool` 打开 `ui/glossary_agent_panel.py::GlossaryAgentPanel` 的 `menu_mode=True` 持久工具窗口；2026-12-01 起不再有左侧常驻准备侧栏，所有工具统一从菜单窗口进入);
 - Run 对话框翻译区的 glossary 节(beta 清理后重整完成):整本翻译前可见术语表就绪状态(路径 + 勾选)与 matching/all 模式,Browse 不再是死路径(`ui/run_pipeline_dialog.py`)。
 
 ---
@@ -302,3 +302,18 @@ agent loop(任何失败:格式崩/轮数耗尽仍无有效提交/端点不支持
 - **编排注入**:历史页资格判定 / 预算裁剪顺序 / 术语 matching 注入;
 - **回退链**:端点 400(不支持 tools)降级直译、缺块直译补漏——**目前无测试覆盖**,补测入口是 `modules/translators/trans_agent.py` 的 `AgentTranslator` 翻译入口;
 - **术语表供给链**:候选草稿 patch/冲突裁决 / 会话轮次与只读白名单(`tests/test_context_agent_draft.py`、`tests/test_context_agent_session.py`)。
+
+---
+
+## 15. 未实施：两段式翻译（冻结）
+
+> 2026-11-22 由原《翻译两段式_设计方案》压缩归档；完整设计（执行链、逐环节实现、验证矩阵）见
+> `git log --follow -- docs/技术实现/翻译两段式_设计方案.md`。当前**无代码、无配置字段、无测试**，
+> 不得当已落地能力引用。
+
+- **流程**：逐页初译直出稿（`translation_draft` + 原文摘要，不覆盖最终译文）→ 明确屏障后 AI 按连续剧情提出逻辑章节 → 客户端按上下文容量切预算页段 → 只对风险候选块发润色请求 → 主线程整章核对/写回 → 渲染保存 → 页级「待浏览」。
+- **数据契约**：`utils/textblock.py::TextBlock` 增 `translation_draft` / `translation_draft_source_hash`；页级 `_image_info` 记初译/润色两套输入签名与待浏览状态；工程顶层增 `chapter_table`（AI 划章、客户端校验覆盖与顺序）。草稿在原文修订、拆框、重译后失效，不能冒充本轮成果。
+- **护栏**：润色默认只处理风险候选（否定/数量/时间/情态/人称/固定译名/跨块长句/OCR 待校对），整章或全量润色必须人工确认；固定译名靠手写去重与人工复核，相似度只作诊断不作质量分；缺块回退直出稿并挂「稍后重译」；写回走 `ui/batch_ops.py::BatchOperation` + `utils/batch_versions.py`，保存失败不得报整体成功。
+- **评估结论（2026-10-09，94 页 / 617 块 / 592 个非空块）**：三组全量多页润色的 592 条输出与初译**逐字相同**，润色段消耗 50,531 tokens 零文本改动；两段式主体 204,545 tokens，比单段基线多约 50.5%。因此 v1 不以「全量第二段」为既定收益，只在出现可复核纠错收益时才扩大候选范围。
+- **实施前须先核对的既有风险**：切页保存的假冲突、跨轮译文被清空、重译目标范围越界——三项在当时无对应修复提交（`git log --grep` 为空），落地前先复现确认。
+

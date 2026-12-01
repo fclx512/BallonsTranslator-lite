@@ -82,7 +82,6 @@ class BlockActionRunner(QObject):
         pagename: str,
         blk_idx: int,
         src_text: str,
-        tag_instructions=None,
         hint: str = "",
     ) -> None:
         """单块重译：AgentTranslator.translate_with_context（复用其
@@ -106,7 +105,6 @@ class BlockActionRunner(QObject):
                     src_text,
                     project=proj,
                     page_key=pagename,
-                    tag_instructions=tag_instructions,
                     hint=hint,
                 )
                 if cancel_event.is_set():

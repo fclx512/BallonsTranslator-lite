@@ -39,7 +39,7 @@ from ui.batch_merge import (  # noqa: E402
 )
 from ui.batch_ops import BatchOperation  # noqa: E402
 from utils.block_actions import page_data_needs_sync  # noqa: E402
-from utils.block_tags import MISREAD_TAG_ID, set_tag, set_tags_reviewed  # noqa: E402
+from utils.block_tags import LOW_CONF_ID, set_tag  # noqa: E402
 from utils.config import pcfg  # noqa: E402
 from utils.proj_imgtrans import ProjImgTrans  # noqa: E402
 from utils.textblock import TextBlock  # noqa: E402
@@ -241,25 +241,6 @@ class PlanTest(_MergeTestCase):
         self.assertEqual(self.proj.page_generation(PAGE), gen_before)
         self.assertFalse(osp.exists(osp.join(self.proj_dir, ".bt_batch_backup")))
 
-    def test_unreviewed_misread_block_is_excluded(self):
-        """D30：带未驳回误识别标签的框整框排除，并计数上报。"""
-        tagged = _row(45, ["r2"], vertical=False)
-        set_tag(tagged, MISREAD_TAG_ID, "program", subtypes=["numeric"])
-        self._set_blocks([_row(10, ["r1"], vertical=False), tagged, _row(80, ["r3"], vertical=False)])
-        plan = self._task().plan()
-        self.assertEqual(plan["excluded"], 1)
-        self.assertEqual([g.indices for g in plan["groups"]], [])  # 剩下两块隔太远
-
-    def test_reviewed_misread_block_participates(self):
-        """驳回（reviewed）＝人已确认标签判错 → 视同普通框参与合并（D30）。"""
-        tagged = _row(45, ["r2"], vertical=False)
-        set_tag(tagged, MISREAD_TAG_ID, "program", subtypes=["numeric"])
-        set_tags_reviewed(tagged, True)
-        self._set_blocks([_row(10, ["r1"], vertical=False), tagged])
-        plan = self._task().plan()
-        self.assertEqual(plan["excluded"], 0)
-        self.assertEqual(plan["groups"][0].indices, [0, 1])
-
     def test_rotated_block_is_not_merged(self):
         self._set_blocks([
             _row(10, ["r1"], vertical=False),
@@ -428,87 +409,18 @@ class MergedBlockTest(_MergeTestCase):
         ])
         self.assertEqual(merged.translation, "一号\n三号")
 
-    def test_tags_union_with_subtypes(self):
+    def test_merged_tags_keep_lowest_confidence(self):
+        """合并块只保留低置信度标签，分数取成员中最差；历史标签不并集。"""
         first = _row(10, ["a"], vertical=False)
-        set_tag(first, MISREAD_TAG_ID, "program", subtypes=["numeric"])
-        set_tag(first, "ocr_low_conf", "program", score=0.4)
+        set_tag(first, LOW_CONF_ID, "program", score=0.4)
+        set_tag(first, "handwritten", "manual")
         second = _row(45, ["b"], vertical=False)
-        set_tag(second, MISREAD_TAG_ID, "program", subtypes=["symbolic"])
+        set_tag(second, LOW_CONF_ID, "program", score=0.2)
         merged = self._merged_from_group([first, second], [0, 1])
         self.assertEqual(
-            sorted(merged.tags[MISREAD_TAG_ID]["subtypes"]), ["numeric", "symbolic"]
+            merged.tags[LOW_CONF_ID], {"source": "program", "score": 0.2}
         )
-        self.assertIn("ocr_low_conf", merged.tags)
-        self.assertEqual(merged.tags["ocr_low_conf"]["score"], 0.4)
-
-    def test_manual_pending_and_directives_survive_the_merge(self):
-        """合并不得丢人工待办与持久翻译指示（交接 §4.2②）。
-
-        冲突规则：同一 id 取组内阅读顺序中**第一个带它的成员**的条目；
-        不同成员各带不同的待办时两者都留下（它们本来就是两件事）。
-        """
-        from utils.block_tags import (
-            HANDWRITTEN_ID,
-            OCR_REVIEW_ID,
-            TRANS_REVIEW_ID,
-            has_ocr_review_pending,
-            has_trans_review_pending,
-            set_manual_tag,
-        )
-
-        first = _row(10, ["a"], vertical=False)
-        set_manual_tag(first, OCR_REVIEW_ID, True)
-        set_tag(first, HANDWRITTEN_ID, "manual")
-        second = _row(45, ["b"], vertical=False)
-        set_manual_tag(second, TRANS_REVIEW_ID, True)
-        merged = self._merged_from_group([first, second], [0, 1])
-        self.assertTrue(has_ocr_review_pending(merged))
-        self.assertTrue(has_trans_review_pending(merged))
-        self.assertIn(HANDWRITTEN_ID, merged.tags)
-        # 译文待办本身不该带译文（成员译文为空，合并块也没有凭空生成）
-        self.assertEqual(merged.tags[TRANS_REVIEW_ID], {"source": "manual"})
-
-    def test_legacy_pending_id_and_new_one_merge_into_one_task(self):
-        """旧 id 与新 id 各在一个成员上：合并后两条并存，读侧仍算一条待办。"""
-        from utils.block_tags import (
-            TRANS_REVIEW_ID,
-            has_trans_review_pending,
-            remove_tag,
-            set_manual_tag,
-            set_tag,
-        )
-
-        first = _row(10, ["a"], vertical=False)
-        set_tag(first, "trans_polish", "manual")
-        second = _row(45, ["b"], vertical=False)
-        set_manual_tag(second, TRANS_REVIEW_ID, True)
-        merged = self._merged_from_group([first, second], [0, 1])
-        self.assertIn("trans_polish", merged.tags)
-        self.assertIn(TRANS_REVIEW_ID, merged.tags)
-        self.assertTrue(has_trans_review_pending(merged))
-        # 用户取消这条待办：新旧 id 一并清掉，队列里不再出现
-        remove_tag(merged, TRANS_REVIEW_ID)
-        remove_tag(merged, "trans_polish")
-        self.assertFalse(has_trans_review_pending(merged))
-
-    def test_reviewed_survives_only_when_all_members_reviewed(self):
-        """D33c：不静默洗白——有一个成员未驳回，合并块就仍是未驳回。"""
-        mixed_a = _row(10, ["a"], vertical=False)
-        set_tag(mixed_a, MISREAD_TAG_ID, "program", subtypes=["numeric"])
-        set_tags_reviewed(mixed_a, True)
-        mixed_b = _row(45, ["b"], vertical=False)
-        set_tag(mixed_b, MISREAD_TAG_ID, "program", subtypes=["symbolic"])
-        merged = self._merged_from_group([mixed_a, mixed_b], [0, 1])
-        self.assertNotIn("reviewed", merged.tags[MISREAD_TAG_ID])
-
-        both_a = _row(10, ["a"], vertical=False)
-        set_tag(both_a, MISREAD_TAG_ID, "program", subtypes=["numeric"])
-        set_tags_reviewed(both_a, True)
-        both_b = _row(45, ["b"], vertical=False)
-        set_tag(both_b, MISREAD_TAG_ID, "program", subtypes=["symbolic"])
-        set_tags_reviewed(both_b, True)
-        merged = self._merged_from_group([both_a, both_b], [0, 1])
-        self.assertTrue(merged.tags[MISREAD_TAG_ID]["reviewed"])
+        self.assertNotIn("handwritten", merged.tags)
 
     def test_rich_text_empty_when_no_member_has_annotations(self):
         """成员都无注解 → 留空＝按合并后的译文重排（渲染侧兜底分支）。"""

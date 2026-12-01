@@ -22,22 +22,16 @@ import copy
 import os
 import time
 
-from qtpy.QtCore import QObject, QRectF, Qt, QTimer
+from qtpy.QtCore import QObject, QRectF, QTimer
 from qtpy.QtGui import QPainter
 from qtpy.QtWidgets import (
-    QDialog,
     QGraphicsScene,
-    QHBoxLayout,
-    QLabel,
     QMessageBox,
-    QPushButton,
-    QVBoxLayout,
 )
 
 from ui.batch_ops import BatchWriteback
-from ui.custom_widget import ConfigTextEdit
 from ui.pipeline_progress_overlay import PipelineProgressOverlay
-from ui.pipeline_runner import PipelineRunner, block_signature, page_signature
+from ui.pipeline_runner import PipelineRunner, page_signature
 from utils.config import RunStatus, pcfg
 
 #: 宽限期：点了优雅停止之后等多久转"疑似无响应"。模型调用与网络请求都不可
@@ -92,7 +86,6 @@ class PipelineTasks(QObject):
         self.runner = None
         self.pending = False
         self._start_seq = 0
-        self.candidates = []
         self.close_when_done = False
         self.overlay = None
         # 停止状态机：none → graceful →(宽限期)→ unresponsive → force
@@ -131,7 +124,6 @@ class PipelineTasks(QObject):
         w = self.window
         # 配置、模块选择、工作台共用引擎，运行期间必须停用；画布由覆盖层压住
         for widget in (w.configPanel, w.glossary_workbench,
-                       getattr(w, "translation_workbench", None),
                        getattr(w, "run_pipeline_dialog", None),
                        w.bottomBar.textdet_selector, w.bottomBar.ocr_selector,
                        w.bottomBar.inpaint_selector, w.bottomBar.trans_selector):
@@ -157,13 +149,13 @@ class PipelineTasks(QObject):
 
     def _enabled_stages(self, mode: str) -> set:
         """本次真正会跑的阶段。没开的阶段不占界面（整行收掉，少四行噪音）。"""
-        stages = set() if mode == "revise" else {"render"}
+        stages = {"render"}
         if mode == "recognize":
             if pcfg.module.enable_detect:
                 stages.add("detect")
             if pcfg.module.enable_ocr:
                 stages.add("ocr")
-        elif mode in {"translate", "revise"}:
+        elif mode == "translate":
             stages.add("translate")
         elif mode == "inpaint":
             stages.add("inpaint")
@@ -187,12 +179,11 @@ class PipelineTasks(QObject):
             "recognize": self.tr("Recognize original text"),
             "translate": self.tr("Translate original text"),
             "inpaint": self.tr("Repair images"),
-            "revise": self.tr("Generate revision candidates"),
         }.get(mode, self.tr("Running")))
         self.overlay.show()
         self.overlay.raise_()
 
-    def start(self, mode, pages=None, *, overwrite=False, targets=None, hint=""):
+    def start(self, mode, pages=None, *, overwrite=False):
         w = self.window
         if self.guard():
             return
@@ -233,7 +224,7 @@ class PipelineTasks(QObject):
                 project.save()
                 manager = w.module_manager
                 names = {"recognize": [n for n, yes in (("textdetector", pcfg.module.enable_detect), ("ocr", pcfg.module.enable_ocr)) if yes],
-                         "translate": ["translator"], "revise": ["translator"], "inpaint": ["inpainter"]}[mode]
+                         "translate": ["translator"], "inpaint": ["inpainter"]}[mode]
                 modules = {name: getattr(manager, name) for name in names}
                 if not names or any(value is None for value in modules.values()):
                     raise RuntimeError(self.tr("A required module is not ready. Select it in Settings and retry."))
@@ -242,9 +233,8 @@ class PipelineTasks(QObject):
                     raise RuntimeError(self.tr("A required module is not ready. Select it in Settings and retry."))
                 self.runner = PipelineRunner(project, pages if pages is not None else list(project.pages),
                                              mode, pcfg.module, modules, overwrite=overwrite,
-                                             targets=targets, hint=hint, await_settlement=True, parent=self)
+                                             await_settlement=True, parent=self)
                 self.project = project
-                self.candidates = [c for c in self.candidates if c.get("project") is project]
                 self.image_edits.clear()
                 self.applied = self.conflicts = self.blocks = 0
                 self.task_mode = mode
@@ -258,9 +248,6 @@ class PipelineTasks(QObject):
                     context = self.tr("Engines: %1").replace("%1", " / ".join(engines))
                     if mode == "translate":
                         context += " · " + (self.tr("Replace existing translations") if overwrite else self.tr("Only empty translations"))
-                    elif mode == "revise":
-                        context += " · " + self.tr("Candidates require review before applying")
-                        panel.footer_hint.setText(self.tr("Candidates are kept for review in this session."))
                     panel.context.setText(context)
                     panel.append_activity(self.tr("Task started"))
                 self.stop_state = "none"
@@ -353,7 +340,7 @@ class PipelineTasks(QObject):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(self.tr("End program"))
         waited = int(time.monotonic() - self.stop_requested_at) if self.stop_requested_at else 0
-        box.setText(self.tr("The current call has not returned after %1 s. End the program now?\n\nSaved pages stay in the project. Unsaved results and revision candidates will be lost. You will need to restart the app.").replace("%1", str(waited)))
+        box.setText(self.tr("The current call has not returned after %1 s. End the program now?\n\nSaved pages stay in the project. Unsaved results will be lost. You will need to restart the app.").replace("%1", str(waited)))
         wait_btn = box.addButton(self.tr("Keep waiting"), QMessageBox.ButtonRole.RejectRole)
         force_btn = box.addButton(self.tr("End program"), QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(wait_btn)
@@ -523,15 +510,13 @@ class PipelineTasks(QObject):
         runner = self.runner
         panel.update_progress(self.processed, len(runner.pages), self._format_elapsed())
         parts = [self.tr("Pages saved: %1").replace("%1", str(self.applied))]
-        if runner.mode == "revise":
-            parts = [self.tr("Revision candidates: %1 / %2").replace("%1", str(self.blocks)).replace("%2", str(runner.total_blocks))]
-        elif runner.mode == "translate":
+        if runner.mode == "translate":
             parts.append(self.tr("Blocks saved: %1 / %2").replace("%1", str(self.blocks)).replace("%2", str(runner.total_blocks)))
         parts.append(self.tr("Skipped: %1").replace("%1", str(len(runner.report["skipped"]))))
         errors = len(self.errors) + len(runner.report["failed"])
         parts.append(self.tr("Errors: %1 (including %2 conflicts)").replace("%1", str(errors)).replace("%2", str(self.conflicts)))
         panel.update_summary("    ·    ".join(parts))
-        if runner.mode in {"translate", "revise"}:
+        if runner.mode == "translate":
             panel.usage.show()
             panel.usage.setText(self.tr("Task tokens reported: %1 · Responses without usage: %2").replace("%1", str(runner.known_tokens)).replace("%2", str(runner.unknown_usage)))
         idle = int(time.monotonic() - self.last_activity)
@@ -567,13 +552,6 @@ class PipelineTasks(QObject):
                 self.errors.append(self.tr("Edited during the task; rerun this page: ") + page)
                 self.state["error"] = self.errors[-1]
                 self._log_activity(self.errors[-1])
-                return
-            if runner.mode == "revise":
-                for proposal in result["proposals"]:
-                    proposal["project"] = self.project
-                self.candidates.extend(result["proposals"])
-                self.blocks += len(result["proposals"])
-                self._log_activity(self.tr("Revision candidates ready: %1").replace("%1", str(len(result["proposals"]))))
                 return
             if runner.mode == "translate":
                 translated = [result["blocks"][i] for i in result["indexes"]]
@@ -716,7 +694,7 @@ class PipelineTasks(QObject):
             self.window.close()
 
     def _show_finished_report(self, report, errors):
-        """任务结束：面板改成结果摘要，给个关闭钮；重译候选另开入口。"""
+        """任务结束：面板改成结果摘要，给个关闭钮。"""
         if self.overlay is None:
             return
         errors_text = "\n".join(errors)
@@ -726,98 +704,7 @@ class PipelineTasks(QObject):
         )
         panel = self.overlay.panel
         panel.append_activity(panel.title.text())
-        if self.task_mode == "revise":
-            panel.footer_hint.setText(self.tr("Candidates require review before applying"))
-        if self.candidates:
-            panel.stop_graceful.setText(self.tr("Review revisions"))
-            panel.stop_graceful.setEnabled(True)
-            panel.stop_graceful.show()
-            panel.stop_graceful.clicked.disconnect()
-            panel.stop_graceful.clicked.connect(self._review_from_panel)
         panel.relayout()
-
-    def _review_from_panel(self):
-        self._dismiss_overlay()
-        self.review_next()
 
     def _dismiss_overlay(self):
         self._teardown_overlay()
-
-    # ── 重译候选审阅（沿用原有单条确认流程）────────────────────────
-
-    def review_next(self):
-        if self.busy() or not self.candidates:
-            return
-        if self.dialog is not None:
-            self.dialog.close()
-        candidate = self.candidates[0]
-        dialog = self.dialog = QDialog(self.window)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        def closed(_result):
-            if self.dialog is dialog:
-                self.dialog = None
-        dialog.finished.connect(closed)
-        dialog.setWindowTitle(self.tr("Review revision"))
-        dialog.resize(640, 460)
-        layout = QVBoxLayout(dialog)
-        source = QLabel(candidate["page"] + "\n" + candidate["source"])
-        source.setTextFormat(Qt.TextFormat.PlainText)
-        source.setWordWrap(True)
-        layout.addWidget(source)
-        layout.addWidget(QLabel(self.tr("Current translation")))
-        before = ConfigTextEdit()
-        before.setReadOnly(True)
-        before.setPlainText(candidate["before"])
-        layout.addWidget(before)
-        layout.addWidget(QLabel(self.tr("Proposed translation (editable)")))
-        after = ConfigTextEdit()
-        after.setPlainText(candidate["after"])
-        layout.addWidget(after)
-        message = QLabel()
-        message.setWordWrap(True)
-        layout.addWidget(message)
-        row = QHBoxLayout()
-        apply = QPushButton(self.tr("Apply revision"))
-        keep = QPushButton(self.tr("Keep original"))
-        row.addWidget(apply)
-        row.addWidget(keep)
-        layout.addLayout(row)
-        def advance():
-            self.candidates.pop(0)
-            dialog.close()
-            self.dialog = None
-            self.review_next()
-        def accept():
-            w = self.window
-            w._sync_block_data()
-            blocks = w.imgtrans_proj.pages.get(candidate["page"], [])
-            index = candidate["index"]
-            if (w.imgtrans_proj is not candidate["project"] or not 0 <= index < len(blocks)
-                    or block_signature(blocks[index]) != candidate["signature"]):
-                message.setText(self.tr("This block changed. Keep the current text and generate a new revision."))
-                apply.setEnabled(False)
-                return
-            if not after.toPlainText().strip():
-                return
-            w.on_workbench_jump(candidate["page"], index)
-            items = w.st_manager.textblk_item_list
-            pairs = w.st_manager.pairwidget_list
-            if (w.imgtrans_proj.current_img != candidate["page"]
-                    or not 0 <= index < len(items) or index >= len(pairs)
-                    or items[index].blk is not blocks[index]):
-                message.setText(self.tr("This block changed. Keep the current text and generate a new revision."))
-                apply.setEnabled(False)
-                return
-            from ui.textedit_commands import ApplyBlockTextCommand
-            from utils.block_actions import ACTION_REGISTRY
-            item = items[index]
-            command = ApplyBlockTextCommand(item, w.st_manager.pairwidget_list[index],
-                                            "translation", after.toPlainText(),
-                                            consumed_tags=ACTION_REGISTRY["act_retranslate"].consumes)
-            w.canvas.push_undo_command(command)
-            w.canvas.setProjSaveState(True)
-            w.glossary_workbench.mark_content_changed()
-            advance()
-        apply.clicked.connect(accept)
-        keep.clicked.connect(advance)
-        dialog.show()

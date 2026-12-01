@@ -150,12 +150,6 @@ class LeftBar(Widget):
         self.globalSearchChecker.setToolTip(self.tr("Global Search (Ctrl+G)"))
         self.globalSearchChecker.setFixedSize(33, 33)
 
-        # 侧栏只处理翻译准备；批量任务与待办仍从工具菜单打开。
-        self.workbenchChecker = QCheckBox()
-        self.workbenchChecker.setObjectName("WorkbenchChecker")
-        self.workbenchChecker.setToolTip(self.tr("Translation preparation"))
-        self.workbenchChecker.setFixedSize(33, 33)
-
         self.configChecker = StateChecker("config", uncheckable=True)
         self.configChecker.setObjectName("ConfigChecker")
         self.configChecker.setFixedSize(33, 33)
@@ -229,7 +223,6 @@ class LeftBar(Widget):
         vlayout.addWidget(self.openBtn)
         vlayout.addWidget(self.showPageListLabel)
         vlayout.addWidget(self.globalSearchChecker)
-        vlayout.addWidget(self.workbenchChecker)
         vlayout.addItem(QSpacerItem(0, 0, QSizePolicy.Minimum, QSizePolicy.Expanding))
         vlayout.addWidget(self.configChecker)
         vlayout.addWidget(self.runImgtransBtn)
@@ -542,10 +535,7 @@ class TitleBar(Widget):
         from .workbench_tasks import (
             FG_PALETTE,
             MERGE,
-            MISREAD,
-            OCR_REVIEW,
             SIMPLE_INPAINT,
-            TRANS_REVIEW,
             TRANSLATION_PREP,
         )
         self.workbench_tool_actions = {}
@@ -559,12 +549,8 @@ class TitleBar(Widget):
             self.workbench_tool_actions[task] = action
 
         batch = toolsMenu.addMenu(self.tr("Batch processing"))
-        tool(batch, self.tr("Clean suspicious text blocks…"), MISREAD)
         tool(batch, self.tr("Merge adjacent text blocks…"), MERGE)
         tool(batch, self.tr("Fill simple backgrounds…"), SIMPLE_INPAINT)
-        pending = toolsMenu.addMenu(self.tr("To-do"))
-        tool(pending, self.tr("Review source text…"), OCR_REVIEW)
-        tool(pending, self.tr("Retranslate…"), TRANS_REVIEW)
         tool(toolsMenu, self.tr("Translation materials…"), TRANSLATION_PREP)
         tool(toolsMenu, self.tr("Colors and speakers…"), FG_PALETTE)
         toolsMenu.addSeparator()

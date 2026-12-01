@@ -293,24 +293,8 @@
             <translation>标签徽标</translation>
         </message>
         <message>
-            <source>Tag Toolbar</source>
-            <translation>标签工具栏</translation>
-        </message>
-        <message>
-            <source>Tags</source>
-            <translation>打标</translation>
-        </message>
-        <message>
             <source>Redo: %1</source>
             <translation>重做：%1</translation>
-        </message>
-        <message>
-            <source>Next Pending Problem</source>
-            <translation>下一个待处理问题</translation>
-        </message>
-        <message>
-            <source>Previous Pending Problem</source>
-            <translation>上一个待处理问题</translation>
         </message>
         <message>
             <source>Auto layout</source>
@@ -1257,14 +1241,6 @@
         <message>
             <source>Tag Badge</source>
             <translation>标签徽标</translation>
-        </message>
-        <message>
-            <source>&lt;p&gt;Shows the floating &lt;b&gt;tag toolbar&lt;/b&gt; above the selected block. Disable to tag only via right-click menu, pie menu or shortcuts.&lt;/p&gt;</source>
-            <translation>&lt;p&gt;在选中文字块上方显示&lt;b&gt;标签工具栏&lt;/b&gt;浮层。关闭后仅通过右键菜单、饼菜单或快捷键打标。&lt;/p&gt;</translation>
-        </message>
-        <message>
-            <source>Tag Toolbar</source>
-            <translation>标签工具栏</translation>
         </message>
         <message>
             <source>&lt;p&gt;How many &lt;b&gt;batch operations&lt;/b&gt; stay undoable. A batch operation is &lt;b&gt;Replace All&lt;/b&gt; in the search panel or a batch task in the workbench: each one writes a backup version into a &lt;code&gt;.bt_batch_backup&lt;/code&gt; folder inside the project directory before it runs (the project data, plus the affected image regions for workbench tasks). &lt;b&gt;Undo&lt;/b&gt; takes the newest version back and consumes it, so &lt;b&gt;1&lt;/b&gt; means only the most recent batch operation can be undone; the oldest version is dropped once the limit is exceeded. Versions live in the project folder, so they travel with the project and outlive a restart.&lt;/p&gt;</source>
@@ -2317,21 +2293,9 @@ No block parameters change; the styles just leave the list.</source>
             <source>Select Directory</source>
             <translation>选择文件夹</translation>
         </message>
-        <message>
-            <source>Translation preparation</source>
-            <translation>翻译准备</translation>
-        </message>
     </context>
     <context>
         <name>MainWindow</name>
-        <message>
-            <source>Review source text…</source>
-            <translation>原文待校对…</translation>
-        </message>
-        <message>
-            <source>Retranslate…</source>
-            <translation>译文待重译…</translation>
-        </message>
         <message>
             <location filename="..\ui\mainwindow.py" line="622" />
             <source>Font Style Manager</source>
@@ -2659,10 +2623,6 @@ No block parameters change; the styles just leave the list.</source>
         <message>
             <source>Vision profile is not ready. Configure it in Model Management.</source>
             <translation>视觉接口尚未就绪，请先在模型管理里配置好。</translation>
-        </message>
-        <message>
-            <source>Active tag instructions</source>
-            <translation>生效的标签指令</translation>
         </message>
         <message>
             <location filename="..\ui\glossary_extractor_dialog.py" />
@@ -4037,10 +3997,6 @@ Orientation: {o}</source>
             <translation>批量处理</translation>
         </message>
         <message>
-            <source>Clean suspicious text blocks…</source>
-            <translation>清理可疑文本框…</translation>
-        </message>
-        <message>
             <source>Colors and speakers…</source>
             <translation>取色与角色…</translation>
         </message>
@@ -4057,20 +4013,8 @@ Orientation: {o}</source>
             <translation>页面与图像</translation>
         </message>
         <message>
-            <source>Retranslate…</source>
-            <translation>译文待重译…</translation>
-        </message>
-        <message>
-            <source>Review source text…</source>
-            <translation>原文待校对…</translation>
-        </message>
-        <message>
             <source>Text and styles</source>
             <translation>文字与样式</translation>
-        </message>
-        <message>
-            <source>To-do</source>
-            <translation>待办</translation>
         </message>
         <message>
             <source>Translation materials…</source>
@@ -4462,30 +4406,6 @@ Check the log above for details.</source>
             <translation>软键盘</translation>
         </message>
         <message>
-            <source>Tag: Handwritten</source>
-            <translation>打标：手写体</translation>
-        </message>
-        <message>
-            <source>Tag: Onomatopoeia</source>
-            <translation>打标：语气/拟声词</translation>
-        </message>
-        <message>
-            <source>Next Pending Problem</source>
-            <translation>下一个待处理问题</translation>
-        </message>
-        <message>
-            <source>Previous Pending Problem</source>
-            <translation>上一个待处理问题</translation>
-        </message>
-        <message>
-            <source>Tag: Retranslate Later</source>
-            <translation>打标：稍后重译</translation>
-        </message>
-        <message>
-            <source>Tag: Review Source Later</source>
-            <translation>打标：稍后校对</translation>
-        </message>
-        <message>
             <source>Whole-book Alignment</source>
             <translation>整本对齐</translation>
         </message>
@@ -4526,10 +4446,6 @@ Check the log above for details.</source>
             <location filename="..\\ui\\configpanel.py" line="1030" />
             <source>General</source>
             <translation>通用</translation>
-        </message>
-        <message>
-            <source>Tagging</source>
-            <translation>打标</translation>
         </message>
     </context>
     <context>
@@ -5884,20 +5800,8 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <translation>简单背景修复</translation>
         </message>
         <message>
-            <source>Suspicious blocks</source>
-            <translation>可疑框</translation>
-        </message>
-        <message>
             <source>Applies both drafts: the glossary goes to its json file, the story context into the project. This is not part of the batch rollback.</source>
             <translation>同时应用两份草稿：术语写入它的 json 文件，剧情写入项目。此操作不在批量回滚范围内。</translation>
-        </message>
-        <message>
-            <source>Retranslate</source>
-            <translation>译文待重译</translation>
-        </message>
-        <message>
-            <source>Review source text</source>
-            <translation>原文待校对</translation>
         </message>
         <message>
             <source>Translation preparation: glossary entries and story context, each with its own draft. Nothing is saved until you apply the drafts.</source>
@@ -7311,67 +7215,8 @@ No pipeline stages will be executed.</source>
     <context>
         <name>BlockTags</name>
         <message>
-            <source>Confusing Translation</source>
-            <translation>译文迷惑</translation>
-        </message>
-        <message>
-            <source>Handwritten</source>
-            <translation>手写体</translation>
-        </message>
-        <message>
             <source>Low OCR Confidence</source>
             <translation>OCR 置信度低</translation>
-        </message>
-        <message>
-            <source>Onomatopoeia</source>
-            <translation>语气/拟声词</translation>
-        </message>
-        <message>
-            <source>Polish Translation</source>
-            <translation>译文润色</translation>
-        </message>
-        <message>
-            <source>Empty text</source>
-            <translation>空文本</translation>
-        </message>
-        <message>
-            <source>Misread Text</source>
-            <translation>误识别文本</translation>
-        </message>
-        <message>
-            <source>No kana/kanji</source>
-            <translation>无假名/汉字</translation>
-        </message>
-        <message>
-            <source>Numeric only</source>
-            <translation>纯数字</translation>
-        </message>
-        <message>
-            <source>Symbols only</source>
-            <translation>纯符号</translation>
-        </message>
-        <message>
-            <source>Retranslate Later</source>
-            <translation>稍后重译</translation>
-        </message>
-        <message>
-            <source>Review Source Later</source>
-            <translation>稍后校对</translation>
-        </message>
-    </context>
-    <context>
-        <name>TagToolbar</name>
-        <message>
-            <source>Directive</source>
-            <translation>指示</translation>
-        </message>
-        <message>
-            <source>Doubt</source>
-            <translation>疑点</translation>
-        </message>
-        <message>
-            <source>Expand Panel</source>
-            <translation>展开面板</translation>
         </message>
     </context>
     <context>
@@ -7628,10 +7473,6 @@ No pipeline stages will be executed.</source>
             <translation>复杂</translation>
         </message>
         <message>
-            <source>Delete %1 block(s)</source>
-            <translation>删除 %1 个框</translation>
-        </message>
-        <message>
             <source>Direction</source>
             <translation>方向</translation>
         </message>
@@ -7680,24 +7521,12 @@ No pipeline stages will be executed.</source>
             <translation>简单背景纯色覆盖</translation>
         </message>
         <message>
-            <source>Source text</source>
-            <translation>原文</translation>
-        </message>
-        <message>
-            <source>Subtype</source>
-            <translation>子类型</translation>
-        </message>
-        <message>
             <source>Unknown</source>
             <translation>判不出</translation>
         </message>
         <message>
             <source>Vertical</source>
             <translation>竖排</translation>
-        </message>
-        <message>
-            <source>%1 group(s) covering %2 block(s); %3 excluded (unrejected misread); %4 rotated skipped.</source>
-            <translation>%1 组、涉及 %2 个框；已排除 %3 个（未驳回的误识别框）；跳过 %4 个旋转框。</translation>
         </message>
         <message>
             <source>%1 page(s) will be filled (%2 block(s) in total); %3 complex and %4 undecided block(s) across the book stay untouched.</source>
@@ -7724,20 +7553,12 @@ No pipeline stages will be executed.</source>
             <translation>中途取消会把本次已覆盖的部分一并撤回，取消不留半成品。整批可用一步撤销。</translation>
         </message>
         <message>
-            <source>Deletes %1 selected block(s) across %2 page(s): the text blocks and their rendered translation only.</source>
-            <translation>删除勾选的 %1 个块（跨 %2 页）：只删文本框与它的译文渲染。</translation>
-        </message>
-        <message>
             <source>Direction flipped for this group; it takes effect when you merge.</source>
             <translation>已反转该组方向；执行合并时生效。</translation>
         </message>
         <message>
             <source>Fills %1 simple-background block(s) on %2 page(s) with their background colour, writing only the inpainted layer. Complex blocks are left completely untouched.</source>
             <translation>用背景色覆盖 %2 页上的 %1 个简单背景块，只写修复图层。复杂块完全不动。</translation>
-        </message>
-        <message>
-            <source>Inpainting left in the inpainted layer (if you ran inpaint before) is not reverted — use the inpaint undo for that. The whole batch can be rolled back in one step.</source>
-            <translation>此前跑过修复而留在修复图层上的痕迹不会因此还原——要还原请用修复侧自己的撤销。整批可用一步撤销。</translation>
         </message>
         <message>
             <source>Merges %1 group(s) — %2 block(s) become %1 block(s) across %3 page(s). Styles come from the lowest-index member, tags are unioned, and block order on the page is preserved.</source>
@@ -7756,36 +7577,8 @@ No pipeline stages will be executed.</source>
             <translation>%1 页 · %2</translation>
         </message>
         <message>
-            <source>%1 suspicious block(s) found; %2 marked as false positives, %3 selected for deletion by default.</source>
-            <translation>共 %1 个可疑框；%2 个已标为误报，%3 个默认勾选删除。</translation>
-        </message>
-        <message>
-            <source>Action</source>
-            <translation>处理</translation>
-        </message>
-        <message>
-            <source>Delete by default</source>
-            <translation>默认删除</translation>
-        </message>
-        <message>
-            <source>Delete suspicious text blocks</source>
-            <translation>删除可疑文本框</translation>
-        </message>
-        <message>
-            <source>False positive — keep</source>
-            <translation>误报，保留</translation>
-        </message>
-        <message>
             <source>Fills near-flat balloon interiors with their background colour; complex backgrounds are left alone (no model is loaded). Writes the inpainted layer only. Click a row to preview the original image above the canvas.</source>
             <translation>将接近纯色的气泡内部用其背景色填充；复杂背景完全不动（不加载模型）。只写修复图层。点行可在画布上方预览原图。</translation>
-        </message>
-        <message>
-            <source>Mark / unmark false positive</source>
-            <translation>标记/取消误报</translation>
-        </message>
-        <message>
-            <source>Marked %1 block(s) as false positives.</source>
-            <translation>已将 %1 个框标记为误报。</translation>
         </message>
         <message>
             <source>Merge adjacent text blocks</source>
@@ -7804,20 +7597,8 @@ No pipeline stages will be executed.</source>
             <translation>每个候选组一行；疑似误聚的组默认不勾选。点行可在画布上方预览原图。</translation>
         </message>
         <message>
-            <source>Removed the false-positive mark from %1 block(s).</source>
-            <translation>已取消 %1 个框的误报标记。</translation>
-        </message>
-        <message>
             <source>Skipped: %1.</source>
             <translation>跳过：%1。</translation>
-        </message>
-        <message>
-            <source>Source: OCR post-processing rules. If this list is empty, OCR may not have run, may be disabled, may be set to none_ocr, or may simply have found no suspicious text.</source>
-            <translation>来源：OCR 后处理规则。若列表为空，可能是尚未运行 OCR、OCR 已关闭、当前为 none_ocr，或确实没有可疑文本。</translation>
-        </message>
-        <message>
-            <source>Suspicious text-block cleanup</source>
-            <translation>可疑文本框清理</translation>
         </message>
         <message>
             <source>available</source>
@@ -7856,114 +7637,8 @@ No pipeline stages will be executed.</source>
             <translation>页</translation>
         </message>
         <message>
-            <source>%1 block(s) recorded by you; %2 low-confidence suggestion(s).</source>
-            <translation>你记下待校对 %1 个块；程序低置信度建议 %2 个。</translation>
-        </message>
-        <message>
-            <source>%1 block(s) waiting for retranslation.</source>
-            <translation>%1 个块待重译。</translation>
-        </message>
-        <message>
-            <source>Blocks you recorded for proofreading, plus low-confidence blocks found by OCR. Nothing here is deleted or rewritten: open a block on the canvas to proofread it, or remove the record once you are done. The suggestions below are only hints and can be ignored.</source>
-            <translation>这里是你记下要校对的块，以及 OCR 报出的低置信度块。这里不删框、也不改文字：到画布上打开该块校对，处理完把记录移除即可。下面的建议只是提示，可以忽略。</translation>
-        </message>
-        <message>
-            <source>Blocks you recorded for retranslation later. Open a block's retranslate card, or check rows below to generate candidates. Review and apply each change yourself.</source>
-            <translation>这里是你记下稍后重译的块。可打开单框重译卡，也可勾选下面的条目生成候选；每项修改都由你审阅后应用。</translation>
-        </message>
-        <message>
-            <source>Ignore suggestion</source>
-            <translation>忽略该建议</translation>
-        </message>
-        <message>
-            <source>Ignored %1 suggestion(s).</source>
-            <translation>已忽略 %1 条建议。</translation>
-        </message>
-        <message>
-            <source>Low confidence</source>
-            <translation>低置信度</translation>
-        </message>
-        <message>
-            <source>Low-confidence suggestions</source>
-            <translation>程序低置信度建议</translation>
-        </message>
-        <message>
-            <source>No block is recorded for proofreading. Select a block on the canvas and record it for later.</source>
-            <translation>还没有记下待校对的块。在画布上选中一个块，选择「稍后校对」。</translation>
-        </message>
-        <message>
-            <source>No block is waiting for retranslation. Select a block on the canvas after translating and record it for later.</source>
-            <translation>还没有记下待重译的块。翻译后在画布上选中该块，选择「稍后重译」。</translation>
-        </message>
-        <message>
-            <source>Nothing to remove here.</source>
-            <translation>没有可移除的记录。</translation>
-        </message>
-        <message>
-            <source>OCR reported no low-confidence block. Only engines that report a score produce suggestions — a missing score is not treated as a low one.</source>
-            <translation>OCR 没有报出低置信度的块。只有会给出分数的引擎才会产生建议——缺分数不会被当成「低」。</translation>
-        </message>
-        <message>
-            <source>Recorded by you</source>
-            <translation>你记下的</translation>
-        </message>
-        <message>
-            <source>Remove from my list</source>
-            <translation>从待办里移除</translation>
-        </message>
-        <message>
-            <source>Removed %1 block(s) from the retranslation list.</source>
-            <translation>已从重译待办里移除 %1 个块。</translation>
-        </message>
-        <message>
-            <source>Removed %1 block(s) from the review list.</source>
-            <translation>已从校对待办里移除 %1 个块。</translation>
-        </message>
-        <message>
-            <source>Removing a record only clears your note, and ignoring a suggestion only marks it as reviewed. Neither deletes a block, changes the source text or the translation, nor clears the handwritten/onomatopoeia directives.</source>
-            <translation>移除记录只清掉这条笔记，忽略建议只表示已看过。两者都不会删框、不会改原文或译文，也不会清掉手写字/拟声词这类翻译指示。</translation>
-        </message>
-        <message>
-            <source>Removing a record only clears your note. Generating candidates leaves the current text unchanged until you apply a revision.</source>
-            <translation>移除记录只清掉这条笔记。生成候选不会改动当前文字，只有点「应用此修改」才写回。</translation>
-        </message>
-        <message>
-            <source>Retranslate</source>
-            <translation>译文待重译</translation>
-        </message>
-        <message>
-            <source>Review source text</source>
-            <translation>原文待校对</translation>
-        </message>
-        <message>
-            <source>To retranslate</source>
-            <translation>待重译</translation>
-        </message>
-        <message>
-            <source>Waiting for retranslation</source>
-            <translation>待重译</translation>
-        </message>
-        <message>
-            <source>block %1</source>
-            <translation>块 %1</translation>
-        </message>
-        <message>
-            <source>items</source>
-            <translation>条</translation>
-        </message>
-        <message>
-            <source>score %1</source>
-            <translation>分数 %1</translation>
-        </message>
-        <message>
-            <source>Confirm before deleting</source>
-            <translation>确认后删除</translation>
-            <translation>确认后删除</translation>
-        </message>
-        <message>
-            <source>OCR rules flagged these text blocks as suspicious. They are selected for deletion by default; rows whose text has no kana or kanji start unchecked, because a real Latin word or onomatopoeia can hide there. Mark a false positive to keep a block. Marking a false positive and selecting a block for deletion are separate decisions. Click a row to preview the original image above the canvas.</source>
-            <translation>OCR 规则将这些文本框标为可疑，默认勾选删除；无假名/汉字的行默认不勾选，因为那里可能藏着真实的拉丁词或拟声词。标为误报即保留该框。「标为误报」与「勾选删除」是两件独立的事。点行可在画布上方预览原图。</translation>
-            <translation>OCR 规则将这些文本框标为可疑，默认勾选删除；无假名/汉字的行默认不勾选，因为那里可能藏着真实的拉丁词或拟声词。标为误报即保留该框。「标为误报」与「勾选删除」是两件独立的事。点行可在画布上方预览原图。</translation>
+            <source>%1 group(s) covering %2 block(s); %3 rotated skipped.</source>
+            <translation>共 %1 组、覆盖 %2 个文本框；跳过 %3 个旋转框。</translation>
         </message>
     </context>
     <context>
@@ -8237,53 +7912,6 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
         </message>
     </context>
     <context>
-        <name>ReviewQueueView</name>
-        <message>
-            <source>%1 (%2)</source>
-            <translation>%1（%2）</translation>
-        </message>
-        <message>
-            <source>Content changed after this list was built — click refresh to rebuild it.</source>
-            <translation>列表生成后内容有改动——点刷新重建。</translation>
-        </message>
-        <message>
-            <source>Could not build the list: %1</source>
-            <translation>无法生成列表：%1</translation>
-        </message>
-        <message>
-            <source>No preview for this row (page image missing).</source>
-            <translation>这一行没有可预览的图（页面图像缺失）。</translation>
-        </message>
-        <message>
-            <source>Select a row first.</source>
-            <translation>请先选中一行。</translation>
-        </message>
-        <message>
-            <source>Open the %1 card for the selected block here.</source>
-            <translation>为当前选中的块打开 %1 卡片。</translation>
-        </message>
-        <message>
-            <source>Go to canvas</source>
-            <translation>跳到画布</translation>
-        </message>
-        <message>
-            <source>Switch to the row's page and select its block on the canvas.</source>
-            <translation>切换到该行所在页，并在画布上选中对应块。</translation>
-        </message>
-        <message>
-            <source>Generate revisions for selected rows</source>
-            <translation>为所选项生成重译候选</translation>
-        </message>
-        <message>
-            <source>Revision instructions (optional)</source>
-            <translation>补充重译要求（可选）</translation>
-        </message>
-        <message>
-            <source>How this task works</source>
-            <translation>操作说明</translation>
-        </message>
-    </context>
-    <context>
         <name>TextAppearancePanel</name>
         <message>
             <source>Effects</source>
@@ -8412,10 +8040,6 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
             <translation>所需模块尚未就绪，请在设置中选择模块后重试。</translation>
         </message>
         <message>
-            <source>Apply revision</source>
-            <translation>应用此修改</translation>
-        </message>
-        <message>
             <source>Cancelled</source>
             <translation>已取消</translation>
         </message>
@@ -8428,40 +8052,16 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
             <translation>图片未能保存，请先解决保存错误再运行。</translation>
         </message>
         <message>
-            <source>Keep original</source>
-            <translation>保留原译</translation>
-        </message>
-        <message>
-            <source>Review revision</source>
-            <translation>审阅重译候选</translation>
-        </message>
-        <message>
-            <source>Review revisions</source>
-            <translation>审阅重译候选</translation>
-        </message>
-        <message>
             <source>Task finished</source>
             <translation>任务已结束</translation>
-        </message>
-        <message>
-            <source>This block changed. Keep the current text and generate a new revision.</source>
-            <translation>此框已被修改，请保留当前内容并重新生成候选。</translation>
         </message>
         <message>
             <source>Wait for the current background task to finish.</source>
             <translation>请等待当前后台任务结束。</translation>
         </message>
         <message>
-            <source>Current translation</source>
-            <translation>当前译文</translation>
-        </message>
-        <message>
             <source>Data and canvas are out of sync.</source>
             <translation>项目数据与画布不同步。</translation>
-        </message>
-        <message>
-            <source>Proposed translation (editable)</source>
-            <translation>重译候选（可编辑）</translation>
         </message>
         <message>
             <source>%1 blocks processed</source>
@@ -8548,24 +8148,12 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
             <translation>已保存译文 %1 / %2 框</translation>
         </message>
         <message>
-            <source>Candidates are kept for review in this session.</source>
-            <translation>候选暂存在本次会话中，等待审阅。</translation>
-        </message>
-        <message>
-            <source>Candidates require review before applying</source>
-            <translation>重译候选需审阅后应用</translation>
-        </message>
-        <message>
             <source>Engines: %1</source>
             <translation>引擎：%1</translation>
         </message>
         <message>
             <source>Errors: %1 (including %2 conflicts)</source>
             <translation>错误 %1 项（含冲突 %2 页）</translation>
-        </message>
-        <message>
-            <source>Generate revision candidates</source>
-            <translation>生成重译候选</translation>
         </message>
         <message>
             <source>Last status update %1 s ago</source>
@@ -8606,14 +8194,6 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
         <message>
             <source>Response received: round %1</source>
             <translation>收到第 %1 轮响应</translation>
-        </message>
-        <message>
-            <source>Revision candidates ready: %1</source>
-            <translation>已生成 %1 条重译候选</translation>
-        </message>
-        <message>
-            <source>Revision candidates: %1 / %2</source>
-            <translation>重译候选 %1 / %2 框</translation>
         </message>
         <message>
             <source>Round %1</source>
@@ -8678,10 +8258,10 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
         <message>
             <source>The current call has not returned after %1 s. End the program now?
 
-Saved pages stay in the project. Unsaved results and revision candidates will be lost. You will need to restart the app.</source>
+Saved pages stay in the project. Unsaved results will be lost. You will need to restart the app.</source>
             <translation>当前调用已等待 %1 秒仍未返回。是否立即结束程序？
 
-已保存页面会保留在项目中。未保存的结果和重译候选将丢失，之后需要重新启动应用。</translation>
+已保存页面会保留在项目中。未保存的结果将丢失，之后需要重新启动应用。</translation>
         </message>
     </context>
     <context>
@@ -8931,21 +8511,6 @@ Saved pages stay in the project. Unsaved results and revision candidates will be
         <message>
             <source>Translation pipeline</source>
             <translation>翻译管线</translation>
-        </message>
-    </context>
-    <context>
-        <name>TranslationPreparationPanel</name>
-        <message>
-            <source>Open a project to use the workbench.</source>
-            <translation>打开项目后即可使用工作台。</translation>
-        </message>
-        <message>
-            <source>Activity</source>
-            <translation>活动记录</translation>
-        </message>
-        <message>
-            <source>Stop</source>
-            <translation>停止</translation>
         </message>
     </context>
     <context>

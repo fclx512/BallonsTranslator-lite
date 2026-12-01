@@ -80,18 +80,6 @@ def test_default_fills_only_empty_and_freezes_input(app, project):
     assert runner.modules["translator"]._status_cb is None
 
 
-def test_revision_only_targets_and_does_not_pollute_context(app, project):
-    runner = make_runner(project, mode="revise", targets={"a.png": [1], "b.png": [0]}, hint="concise")
-    ready = []
-    runner.page_ready.connect(ready.append)
-    runner.run()
-    assert ready[0]["proposals"][0]["index"] == 1
-    assert ready[0]["proposals"][0]["before"] == "existing"
-    assert runner.project.pages["a.png"][1].translation == "existing"
-    assert project.pages["a.png"][1].translation == "existing"
-    assert "concise" in runner.modules["translator"].calls[0][1]["hint"]
-
-
 def test_cancel_in_flight_discards_late_result_and_next_page(app, project):
     translator = Translator()
     runner = make_runner(project, translator=translator)
@@ -317,13 +305,9 @@ def test_cancelled_save_wait_cannot_start_over_new_task(app, project, monkeypatc
     assert controller.pending
     controller.cancel()
     assert not w.module_manager.background_task_active
-    controller.start("revise", targets={"a.png": [0]})
     QTimer.singleShot(10, lambda: busy.update(value=False))
     QTest.qWait(160)
     app.processEvents()
-    assert starts == ["revise"]
-    assert not controller.pending
-    assert controller.runner.mode == "revise"
     controller.timer.stop()
     controller.runner = None
     controller._controls(True)
@@ -420,54 +404,3 @@ def test_render_option_and_save_receipt(app, project, render, page, outcome):
     assert project.page_needs_rerender(page) == (not render or outcome == "failure")
 
 
-@pytest.mark.parametrize("jump_ok", [True, False])
-def test_revision_apply_and_undo_restore_text_and_pending_tag(app, project, jump_ok):
-    from qtpy.QtGui import QUndoStack
-    from qtpy.QtWidgets import QGraphicsScene, QPushButton
-    from ui.textitem import TextBlkItem
-    from ui.textedit_area import SourceTextEdit, TransTextEdit
-    from utils.block_tags import set_manual_tag, TRANS_REVIEW_ID
-    from ui.pipeline_runner import block_signature
-    w = fake_window(project)
-    block = project.pages["a.png"][0]
-    block.translation = "before"
-    block.lines = np.array([[[1, 1], [20, 1], [20, 20], [1, 20]]])
-    set_manual_tag(block, TRANS_REVIEW_ID, True)
-    scene = QGraphicsScene()
-    item = TextBlkItem(block, 0)
-    scene.addItem(item)
-    source, translation = SourceTextEdit(0, None), TransTextEdit(0, None)
-    source.setPlainText(block.get_text())
-    translation.setPlainText(block.translation)
-    w.st_manager.textblk_item_list = [item]
-    w.st_manager.pairwidget_list = [SimpleNamespace(e_source=source, e_trans=translation)]
-    stack = QUndoStack()
-    w.canvas.push_undo_command = stack.push
-    w.on_workbench_jump = Mock()
-    controller = PipelineTasks(w)
-    controller.project = project
-    controller.candidates = [{"project": project, "page": "a.png", "index": 0,
-                              "signature": block_signature(block), "source": "hello",
-                              "before": "before", "after": "after"}]
-    controller.review_next()
-    apply = next(b for b in controller.dialog.findChildren(QPushButton) if b.text() == "Apply revision")
-    if not jump_ok:
-        project.current_img = "b.png"
-    apply.click()
-    if not jump_ok:
-        assert block.translation == "before"
-        assert TRANS_REVIEW_ID in block.tags
-        assert not apply.isEnabled()
-        assert stack.count() == 0
-        controller.dialog.close()
-        scene.removeItem(item)
-        return
-    assert block.translation == "after"
-    assert TRANS_REVIEW_ID not in block.tags
-    stack.undo()
-    assert block.translation == "before"
-    assert TRANS_REVIEW_ID in block.tags
-    stack.redo()
-    assert block.translation == "after"
-    assert TRANS_REVIEW_ID not in block.tags
-    scene.removeItem(item)

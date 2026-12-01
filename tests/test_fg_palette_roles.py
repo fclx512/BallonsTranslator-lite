@@ -368,7 +368,6 @@ class PagePixelFromSceneTest(unittest.TestCase):
 class _StubTranslator:
     """只实现 translate_textblk_lst 依赖的最小面。"""
 
-    supports_tag_instructions = True
     supports_speaker_hints = True
     _preprocess_hooks = {}
     _postprocess_hooks = {}

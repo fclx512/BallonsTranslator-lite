@@ -701,9 +701,8 @@ def draw_overlays(pixmap: QPixmap, preview) -> None:
     """把页面坐标系的叠加框画到截图上（视图坐标 ＝ 页面坐标 − 原点）。
 
     ``rect`` 画轴对齐矩形；``poly`` 画多边形（斜框的真实四边形，见
-    ``ui/workbench_tasks.py::block_overlays``）。本函数与 ``to_pixmap`` 被
-    ``ui/workbench_review_view.py`` 共用——两个视图对审批图的转换口径必须是
-    同一份，才不会一个缩了一个没缩。
+    ``ui/workbench_tasks.py::block_overlays``）。预览浮层与任务页对审批图的
+    转换口径必须是同一份，才不会一个缩了一个没缩。
     """
     if not preview.overlays:
         return

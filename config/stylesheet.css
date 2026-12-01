@@ -1333,23 +1333,6 @@ QCheckBox#GlobalSearchChecker::indicator:checked
     image: url(icons/search_activate.svg);
 }
 
-QCheckBox#WorkbenchChecker::indicator{
-    height: 27px;
-    width: 27px;
-    image: url(icons/leftbar_workbench.svg);
-}
-
-QCheckBox#WorkbenchChecker::indicator:hover
-{
-    image: url(icons/leftbar_workbench_activate.svg);
-}
-
-QCheckBox#WorkbenchChecker::indicator:checked
-{
-    image: url(icons/leftbar_workbench_activate.svg);
-}
-
-
 StateChecker#ConfigChecker::indicator{
     height: 27px;
     width: 27px;
@@ -1371,7 +1354,6 @@ StateChecker#ConfigChecker::indicator:checked
    （ui/mainwindowbars.py），超出的部分会被控件矩形裁掉。 */
 ShowPageListChecker::indicator,
 QCheckBox#GlobalSearchChecker::indicator,
-QCheckBox#WorkbenchChecker::indicator,
 StateChecker#ConfigChecker::indicator {
     width: 27px;
     height: 27px;
@@ -1391,7 +1373,6 @@ QCheckBox#RedetectChecker::indicator {
 
 ShowPageListChecker::indicator:hover,
 QCheckBox#GlobalSearchChecker::indicator:hover,
-QCheckBox#WorkbenchChecker::indicator:hover,
 StateChecker#ConfigChecker::indicator:hover,
 QCheckBox#PaintChecker::indicator:hover,
 QCheckBox#TexteditChecker::indicator:hover,
@@ -1402,7 +1383,6 @@ QCheckBox#RedetectChecker::indicator:hover {
 
 ShowPageListChecker::indicator:checked,
 QCheckBox#GlobalSearchChecker::indicator:checked,
-QCheckBox#WorkbenchChecker::indicator:checked,
 StateChecker#ConfigChecker::indicator:checked,
 QCheckBox#PaintChecker::indicator:checked,
 QCheckBox#TexteditChecker::indicator:checked,
@@ -1986,57 +1966,6 @@ QToolButton#RailDockCloseBtn {
 
 QToolButton#RailDockCloseBtn:hover {
     background: @accentPrimary20;
-}
-
-/* ── 选中跟随标签工具栏（ui/tag_toolbar.py：紧凑栏 5 标签钮 + 展开钮，
-      展开后显示全类标签行；交互/视觉对齐 RailDockPanel） ─────────── */
-QWidget#TagToolbar {
-    background: @widgetBackgroundColor;
-    border: 1px solid @borderColor;
-    border-radius: 6px;
-}
-
-QToolButton#TagTagBtn {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @qwidgetForegroundColor;
-    font-size: 13px;
-}
-
-QToolButton#TagTagBtn:hover {
-    background: @accentPrimary20;
-}
-
-QToolButton#TagTagBtn:checked {
-    background: @accentPrimary;
-    color: @widgetBackgroundColor;
-    font-weight: bold;
-}
-
-QFrame#TagTagPanel {
-    background: transparent;
-    border: none;
-    border-top: 1px solid @borderColor;
-}
-
-QPushButton#TagTagRowBtn {
-    background: transparent;
-    border: none;
-    border-radius: 4px;
-    color: @qwidgetForegroundColor;
-    padding: 3px 6px;
-    text-align: left;
-}
-
-QPushButton#TagTagRowBtn:hover {
-    background: @accentPrimary20;
-}
-
-QPushButton#TagTagRowBtn:checked {
-    background: @accentPrimary;
-    color: @widgetBackgroundColor;
-    font-weight: bold;
 }
 
 /* 上下文感知「处理」钮：与标签钮区分的强调描边 */

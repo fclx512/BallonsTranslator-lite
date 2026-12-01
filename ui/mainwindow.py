@@ -84,12 +84,6 @@ from utils.block_actions import (
     page_data_needs_sync,
     parse_ocr_fix_reply,
 )
-from utils.block_tags import (
-    MANUAL_TAG_IDS,
-    directive_instructions,
-    has_active_review,
-    toggle_on_blocks,
-)
 from utils.config import (
     FontFormat,
     ProgramConfig,
@@ -131,7 +125,7 @@ from .drawing_commands import RunBlkTransCommand
 from .drawingpanel import DrawingPanel
 from .framelesswindow import FramelessMoveResize, FramelessWindow
 from .global_search_widget import GlobalSearchWidget
-from .glossary_agent_panel import GlossaryAgentPanel, TranslationPreparationPanel
+from .glossary_agent_panel import GlossaryAgentPanel
 from .io_thread import ImgSaveThread
 from .mainwindowbars import BottomBar, LeftBar, TitleBar
 from .misc import (
@@ -146,7 +140,6 @@ from .overlay_modal import OverlayModal
 from .region_redetect_tool import RegionRedetectTool
 from .run_pipeline_dialog import PipelineRunDialog
 from .scenetext_manager import PasteSrcItemsCommand, SceneTextManager, TextPanel
-from .tag_toolbar import TagToolbar
 from .text_engine.pipeline_formatting import (
     AutoTateChuYokoThread,
     apply_auto_tate_chu_yoko,
@@ -442,7 +435,6 @@ class MainWindow(mainwindow_cls):
         self.leftBar.showPageListLabel.clicked.connect(self.pageLabelStateChanged)
         self.leftBar.configChecked.connect(self.setupConfigUI)
         self.leftBar.globalSearchChecker.clicked.connect(self.on_set_gsearch_widget)
-        self.leftBar.workbenchChecker.clicked.connect(self.on_set_workbench_widget)
         self.leftBar.open_dir.connect(self.OpenProj)
         self.leftBar.open_json_proj.connect(self.openJsonProj)
         self.leftBar.open_images.connect(self.openImages)
@@ -482,8 +474,6 @@ class MainWindow(mainwindow_cls):
         self.glossary_workbench = GlossaryAgentPanel(self.imgtrans_proj, self, menu_mode=True)
         self.glossary_workbench.setVisible(False)
         self.glossary_workbench.jump_requested.connect(self.on_workbench_jump)
-        self.glossary_workbench.action_requested.connect(self.on_workbench_action)
-        self.glossary_workbench.revision_requested.connect(self.on_revision_requested)
         self.glossary_workbench.rollback_requested.connect(
             self.on_workbench_rollback
         )
@@ -493,8 +483,6 @@ class MainWindow(mainwindow_cls):
         tool_layout.setContentsMargins(0, 0, 0, 0)
         tool_layout.addWidget(self.glossary_workbench)
         self.glossary_workbench.show()
-        self.translation_workbench = TranslationPreparationPanel(self.glossary_workbench, self)
-        self.translation_workbench.hide()
 
         self.run_pipeline_dialog = PipelineRunDialog(self.imgtrans_proj, self)
         self.run_pipeline_dialog.hide()
@@ -521,7 +509,6 @@ class MainWindow(mainwindow_cls):
         mainHLayout.addWidget(self.leftBar)
         mainHLayout.addWidget(self.leftStackWidget)
         mainHLayout.addWidget(self.global_search_widget)
-        mainHLayout.addWidget(self.translation_workbench)
         mainHLayout.addSpacing(5)
         mainHLayout.addWidget(self.centralStackWidget)
         mainHLayout.setContentsMargins(0, 0, 0, 0)
@@ -586,17 +573,11 @@ class MainWindow(mainwindow_cls):
             self.st_manager.on_page_replace_all
         )
 
-        # 选中跟随标签工具栏（挂画布区容器浮层，不参与布局；批次 B 主入口）
-        self.tagToolbar = TagToolbar(self.centralStackWidget, self.canvas)
-        self.canvas.incanvas_selection_changed.connect(
-            self.tagToolbar.sync_from_canvas
-        )
         # 框级 AI 动作（批次 C）：执行器 + 就地确认卡片
         self.blockActionRunner = BlockActionRunner(self)
         self.blockActionCard = BlockActionCard(
             self.centralStackWidget, self.canvas
         )
-        self.tagToolbar.action_requested.connect(self.on_block_action_requested)
         self.blockActionRunner.finished.connect(self.on_block_action_finished)
         self.blockActionRunner.failed.connect(self.on_block_action_failed)
         self.blockActionCard.apply_clicked.connect(self.on_block_action_apply)
@@ -939,9 +920,6 @@ class MainWindow(mainwindow_cls):
         self.configPanel.presets_changed.connect(self._on_presets_changed)
         self.configPanel.seq_badge_changed.connect(self._on_seq_badge_changed)
         self.configPanel.tag_badge_changed.connect(self._on_tag_badge_changed)
-        self.configPanel.tag_toolbar_changed.connect(
-            self._on_tag_toolbar_changed
-        )
         self.configPanel.clip_overflow_changed.connect(self._sync_view_menu_actions)
         self.titleBar.seq_badge_trigger.connect(self.on_seq_badge_menu_toggled)
         self.titleBar.clip_overflow_trigger.connect(
@@ -1017,42 +995,7 @@ class MainWindow(mainwindow_cls):
         self._on_tag_badge_changed()
         self.save_config()
 
-    def _on_tag_toolbar_changed(self):
-        """关掉时立即隐藏；再开时若有选中经 sync 复现。"""
-        if hasattr(self, "tagToolbar"):
-            self.tagToolbar.sync_from_canvas()
-
-    def on_tag_toolbar_menu_toggled(self, checked: bool):
-        pcfg.show_tag_toolbar = checked
-        self.configPanel.tag_toolbar_checker.blockSignals(True)
-        self.configPanel.tag_toolbar_checker.setChecked(checked)
-        self.configPanel.tag_toolbar_checker.blockSignals(False)
-        self._on_tag_toolbar_changed()
-        self.save_config()
-
-    def on_tag_shortcut(self, tag_id: str):
-        """人工待办／指示标签的翻转快捷键（非全员带→全挂，否则全摘）。
-
-        写入统一走 ``utils/block_tags.py::toggle_on_blocks``：它对新待办 ID 会
-        连旧 ID 一起清，否则取消过一次、队列里却还留着（读侧认得旧 ID）。
-        """
-        items = self.canvas.selected_text_items()
-        if not items or not self.canvas.textEditMode():
-            return
-        toggle_on_blocks([it.blk for it in items], tag_id)
-        for it in items:
-            it.refresh_tag_badge()
-        self.canvas.setProjSaveState(True)
-        if hasattr(self, "tagToolbar"):
-            self.tagToolbar.sync_from_canvas()
-
-    # ── 框级 AI 动作（批次 C）：无工具单轮 → 就地确认卡 → 显式应用 ──
-
-    def on_block_action_requested(self, action_id: str):
-        items = self.canvas.selected_text_items()
-        if len(items) != 1:
-            return
-        self.start_block_action(action_id, items[0])
+    # ── 框级 AI 动作（批次 C）：无工具单轮 → 就地确认卡片 → 显式应用 ──
 
     def _sync_block_data(self) -> None:
         """框级动作前置：把数据层按画布重建（数据一致性修复）。
@@ -1069,18 +1012,12 @@ class MainWindow(mainwindow_cls):
             return
         self.st_manager.updateTextBlkList()
 
-    def _block_action_context_items(
-        self, src_text: str, context_lines, instructions, hint: str
-    ):
+    def _block_action_context_items(self, src_text: str, context_lines, hint: str):
         """本次动作实际送出的确定性信息（卡片「上下文包」逐项列出）。"""
         items = [(self.tr("Source sent"), src_text)]
         if context_lines:
             items.append(
                 (self.tr("Neighbour blocks (±2)"), "\n".join(context_lines))
-            )
-        if instructions:
-            items.append(
-                (self.tr("Active tag instructions"), "\n".join(instructions))
             )
         if hint:
             items.append((self.tr("Your extra requirement"), hint))
@@ -1111,9 +1048,8 @@ class MainWindow(mainwindow_cls):
         blk_list = self.imgtrans_proj.current_block_list() or []
         context_lines = build_context_lines(blk_list, blk_idx)
         src_text = blk.get_text()
-        instructions = directive_instructions(blk)
         context_items = self._block_action_context_items(
-            src_text, context_lines, instructions, hint
+            src_text, context_lines, hint
         )
 
         if action.kind == "ocr_fix":
@@ -1213,7 +1149,6 @@ class MainWindow(mainwindow_cls):
                 pagename,
                 blk_idx,
                 src_text,
-                tag_instructions=instructions,
                 hint=hint,
             )
 
@@ -1301,45 +1236,6 @@ class MainWindow(mainwindow_cls):
                     anchor="bottom-left",
                     key="block_action",
                 )
-
-    def jump_to_tagged_block(self, backward: bool = False):
-        """跳到上/下一个**活动待处理**块（全书范围，§8.6 校对闭环）。
-
-        靶子口径＝``utils/block_tags.py::active_review_ids``：人工待办与
-        尚未驳回的程序问题。**不跳持久翻译指示**（手写字／拟声词处理完也不
-        消失，拿它当靶子会把用户反复送回同一批块），也不跳已驳回、已完成
-        或历史未知 ID。菜单可用性判定与这里同源（不再用 ``if blk.tags``）。
-        起点为当前选中块（无选中则当前页端部），到头回绕。
-        """
-        proj = self.imgtrans_proj
-        entries = []
-        for pagename in sorted(
-            proj.pages.keys(), key=lambda n: proj._pagename2idx.get(n, 0)
-        ):
-            for idx, blk in enumerate(proj.pages[pagename]):
-                if has_active_review(blk):
-                    entries.append(
-                        (proj._pagename2idx.get(pagename, 0), idx, pagename)
-                    )
-        if not entries:
-            return
-        cur_page = proj.current_img
-        sel = self.canvas.selected_text_items()
-        pidx = proj._pagename2idx.get(cur_page, 0)
-        if sel:
-            bidx = sel[0].idx
-        else:
-            bidx = (
-                len(proj.current_block_list()) if backward else -1
-            )
-        pos = (pidx, bidx)
-        if backward:
-            before = [e for e in entries if (e[0], e[1]) < pos]
-            target = max(before, default=entries[-1])
-        else:
-            after = [e for e in entries if (e[0], e[1]) > pos]
-            target = min(after, default=entries[0])
-        self._on_stylemgr_navigate(target[2], target[1])
 
     def on_seq_badge_menu_toggled(self, checked: bool):
         pcfg.show_seq_badge = checked
@@ -1600,7 +1496,6 @@ class MainWindow(mainwindow_cls):
 
     PAGE_LIST_WIDTH = 250
     SEARCH_WIDTH = 300
-    WORKBENCH_WIDTH = 340
 
     def _animate_panel_width(self, widget, target_max_w, on_finished=None):
         """Animate a panel's width between collapsed and expanded.
@@ -1693,7 +1588,6 @@ class MainWindow(mainwindow_cls):
         self._panel_anim_data[wid] = data
 
     def _showSearchOverlay(self):
-        self._hideWorkbenchPanel()
         self.global_search_widget.setFocus()
         self._animate_panel_width(self.global_search_widget, self.SEARCH_WIDTH)
 
@@ -1707,7 +1601,6 @@ class MainWindow(mainwindow_cls):
             self.leftBar.globalSearchChecker.setChecked(False)
 
     def _showPageListOverlay(self):
-        self._hideWorkbenchPanel()
         self.leftStackWidget.setCurrentWidget(self.pageList)
         self._animate_panel_width(self.leftStackWidget, self.PAGE_LIST_WIDTH)
 
@@ -1720,58 +1613,24 @@ class MainWindow(mainwindow_cls):
         if self.leftBar.showPageListLabel.isChecked():
             self.leftBar.showPageListLabel.setChecked(False)
 
-    def _showWorkbenchPanel(self):
-        self.translation_workbench.setFocus()
-        self._animate_panel_width(self.translation_workbench, self.WORKBENCH_WIDTH)
-
-    def _hideWorkbenchPanel(self):
-        if not self.translation_workbench.isVisible():
-            return
-        save_config()
-        self._animate_panel_width(
-            self.translation_workbench, 0, on_finished=self._on_workbench_hidden
-        )
-
-    def _on_workbench_hidden(self):
-        if self.leftBar.workbenchChecker.isChecked():
-            self.leftBar.workbenchChecker.setChecked(False)
-
-    def on_set_workbench_widget(self):
-        setup = self.leftBar.workbenchChecker.isChecked()
-        if setup:
-            self._hidePageListOverlay()
-            self.leftBar.showPageListLabel.setChecked(False)
-            self._hideSearchOverlay()
-            self.leftBar.globalSearchChecker.setChecked(False)
-            self._showWorkbenchPanel()
-        else:
-            self._hideWorkbenchPanel()
-
     def open_translation_materials(self):
+        """打开工具窗口的翻译准备页（原左栏常驻面板的唯一入口替代）。"""
         if self.pipeline_tasks.guard():
             return
-        self.leftBar.workbenchChecker.setChecked(True)
-        self.on_set_workbench_widget()
+        from .workbench_tasks import TRANSLATION_PREP
+
+        self.open_workbench_tool(TRANSLATION_PREP)
 
     def open_color_palette(self):
         from .workbench_tasks import FG_PALETTE
         self.open_workbench_tool(FG_PALETTE)
 
     def refresh_workbench_tool_menu(self):
-        from .workbench_tasks import OCR_REVIEW, TRANS_REVIEW
         actions = self.titleBar.workbench_tool_actions
         for task_id, action in actions.items():
             action.setEnabled(bool(self.imgtrans_proj.num_pages) and not self.pipeline_tasks.busy())
-        for task_id, label in ((OCR_REVIEW, self.tr("Review source text…")),
-                               (TRANS_REVIEW, self.tr("Retranslate…"))):
-            count = self.glossary_workbench.tool_count(task_id)
-            actions[task_id].setText(label + (f" ({count})" if count else ""))
 
     def open_workbench_tool(self, task_id):
-        from .workbench_tasks import TRANSLATION_PREP
-        if task_id == TRANSLATION_PREP:
-            self.open_translation_materials()
-            return
         if self.pipeline_tasks.guard() or not self.imgtrans_proj.num_pages:
             return
         action = self.titleBar.workbench_tool_actions.get(task_id)
@@ -2604,21 +2463,6 @@ class MainWindow(mainwindow_cls):
         )
         self.shortcut_registry["merge_blks"] = self._make_shortcuts(
             "merge_blks", self.shortcutMergeBlks
-        )
-
-        # 块标签翻转键：只注册前台那四项（两个人工待办 + 两个持久翻译指示）。
-        # 旧 ID 与程序专用标签不再占键位——注册全量 TAG_REGISTRY 会给已无
-        # 入口的历史 ID 留下一排永远打不中的键（交接 §4.1／§5）。
-        for tag_id in MANUAL_TAG_IDS:
-            self.shortcut_registry[f"tag_{tag_id}"] = self._make_shortcuts(
-                f"tag_{tag_id}",
-                partial(self.on_tag_shortcut, tag_id),
-            )
-        self.shortcut_registry["next_tagged_block"] = self._make_shortcuts(
-            "next_tagged_block", lambda: self.jump_to_tagged_block(backward=False)
-        )
-        self.shortcut_registry["prev_tagged_block"] = self._make_shortcuts(
-            "prev_tagged_block", lambda: self.jump_to_tagged_block(backward=True)
         )
 
         drawpanel_info = {
@@ -4565,10 +4409,6 @@ class MainWindow(mainwindow_cls):
         self._ask_rerender_dirty_pages()
         return True
 
-    def on_revision_requested(self, targets, hint):
-        self._workbench_tool_dialog.hide()
-        self.pipeline_tasks.start("revise", list(targets), targets=targets, hint=hint)
-
     def on_workbench_jump(self, pagename: str, block_idx: int):
         """工作台队列 → 画布跳转（规划 D26）。
 
@@ -4601,19 +4441,6 @@ class MainWindow(mainwindow_cls):
         target = items[block_idx]
         target.setSelected(True)
         self.canvas.gv.centerOn(target)
-
-    def on_workbench_action(self, pagename: str, block_idx: int, action_id: str):
-        """待办队列 → 直接打开框级确认卡（交接 §4.2③⑥）。
-
-        卡片本身就挂在画布的选中块上，所以先走同一条跳转链路（切页 + 选中 +
-        居中），再把动作交给既有的 ``ui/mainwindow.py::MainWindow`` 入口——
-        写回仍要人在卡片上点「应用」，这里不写任何数据。
-        """
-        self.on_workbench_jump(pagename, block_idx)
-        items = self.canvas.selected_text_items()
-        if len(items) != 1:
-            return
-        self.start_block_action(action_id, items[0])
 
     def on_workbench_rollback(self, version_seq: int):
         """工作台「撤销上次批量」：整体换回批量操作前的一版（规划 D4／D35）。

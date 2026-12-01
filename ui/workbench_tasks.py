@@ -1,36 +1,32 @@
-"""泛用工作台的**任务数据侧**（批量任务 ＋ 非删除待办队列；接线见设计 §8）。
+"""泛用工作台的**任务数据侧**（批量任务；接线见设计 §8）。
 
-工作台把六项任务收进同一个容器（顺序见
-``ui/glossary_agent_panel.py::WORKBENCH_ORDER``）：① 可疑框清理 ② 合并相邻
-文本框 ③ 原文待校对 ④ 简单背景修复 ⑤ 翻译准备（术语／剧情草稿）⑥ 译文待重译。
-本模块服务其中的**数据侧**，分两层——
-
-1. ``BatchTask`` 族（①②④）：调引擎的只读 ``plan``，把结果摆成列表行
-   （``TaskRow``）；给审批预览准备 **100% 原比例**（D11／D23）的截图与叠加框；
-   把用户勾选的标识交回引擎的 ``apply``（整批写回 ＋ ``utils/batch_versions.py``
-   版本快照）。
-2. ``ReviewQueueTask`` 族（③⑥）：**没有删除、没有整批写回、没有版本**——
-   行是人工记下的待办或程序给出的建议，分区呈现（``ReviewSection``），出口
-   只有「跳画布处理」与「把这条从列表移除／忽略」。不复用 ``BatchTask`` 的
-   ``apply`` 语义（那是「勾选＝本次要改／要删」，见批次 C 交接 §8）。
+工作台把四项工具收进同一个容器（顺序见
+``ui/glossary_agent_panel.py::WORKBENCH_ORDER``）：① 合并相邻文本框
+② 简单背景修复 ③ 取色调板 ④ 翻译准备（术语／剧情草稿）。
+本模块只服务前两项的**数据侧**：调引擎的只读 ``plan``，把结果摆成列表行
+（``TaskRow``）；给审批预览准备 **100% 原比例**（D11／D23）的截图与叠加框；
+把用户勾选的标识交回引擎的 ``apply``（整批写回 ＋ ``utils/batch_versions.py``
+版本快照）。
 
 **这里没有 QWidget**（Qt 只用于取已翻译文案），界面在
-``ui/glossary_agent_panel.py``、``ui/workbench_batch_view.py`` 与
-``ui/workbench_review_view.py``。之所以要这一层：批量引擎是同一个形状
-（只读 ``plan`` ＋ 整批 ``apply``），界面据此只做三件事——填列表／算数字、
-收勾选、把标识传回去；把"哪个引擎、哪些字段"的差异收在这里，界面就
-不必为每个任务写一份。**界面不自己写几何判据、不自己改
-``proj.pages``、不绕开 ``ui/batch_ops.py``**（设计 §8），本模块同样：
+``ui/glossary_agent_panel.py`` 与 ``ui/workbench_batch_view.py``。之所以要
+这一层：批量引擎是同一个形状（只读 ``plan`` ＋ 整批 ``apply``），界面据此
+只做三件事——填列表／算数字、收勾选、把标识传回去；把"哪个引擎、哪些字段"
+的差异收在这里，界面就不必为每个任务写一份。**界面不自己写几何判据、不自己
+改 ``proj.pages``、不绕开 ``ui/batch_ops.py``**（设计 §8），本模块同样：
 唯一的几何动作是审批截图的外扩，复用
 ``utils/block_geometry.py::expand_limited``（与引擎同一份实现）与
 ``block_overlays``（斜框按真实四边形画，不平成外接矩形）。
 
 **默认值一律来自引擎的 plan**，界面不自作主张：合并的默认勾选＝非误聚组
-（D33d）、误识别的默认勾选＝未驳回块（D28）。
+（D33d）。
 
 （原第三个批量任务「框扩张」已于 2026-09-26 退役：只有机械几何写入、
 没有可靠的自动排版消费，用户判定「扩了也不解决填不满／塞不下」。
 登记见 ``scripts/audit_registry.json``；单块 Alt 拖拽缩放不在退役范围。）
+
+2026-12-01 收敛：手动标签与误识别筛选器退役，工作台只剩两个批量任务；
+待办队列视图与误识别批量删除一并删除。
 
 文案一律在**字面量定义处**用 ``QCoreApplication.translate`` 显式标注上下文
 （i18n 模块级翻译表规则）：本模块没有 ``self``，间接的 ``tr(variable)``
@@ -44,21 +40,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from qtpy.QtCore import QCoreApplication
 
 from utils.block_geometry import expand_limited, rect_of
-from utils.block_tags import (
-    MISREAD_SUBTYPE_LABELS,
-    OCR_REVIEW_ID,
-    TRANS_REVIEW_ID,
-    has_ocr_review_pending,
-    has_trans_review_pending,
-    is_tag_reviewed,
-    misread_queue_summary,
-    remove_tag,
-    set_tags_reviewed,
-)
 from utils.config import pcfg
 from utils.io_utils import imread
 
-from .batch_delete import BatchDeleteMisread
 from .batch_merge import (
     SKIP_NO_BLOCKS as MERGE_SKIP_NO_BLOCKS,
 )
@@ -72,14 +56,9 @@ from .batch_merge import (
 from .batch_ops import BatchOperation
 
 # 任务 id。导航顺序定在 ``ui/glossary_agent_panel.py::WORKBENCH_ORDER``
-# （扁平七项：可疑框清理 → 合并 → 原文待校对 → 简单背景修复 → 取色调板 →
-# 翻译准备 → 译文待重译）。
-MISREAD = "misread"
+# （扁平四项：合并 → 简单背景修复 → 取色调板 → 翻译准备）。
 MERGE = "merge"
 SIMPLE_INPAINT = "simple_inpaint"
-# 非删除待办队列：只读列表 + 「跳画布处理／从列表移除」，无批量写回、无版本
-OCR_REVIEW = "ocr_review"
-TRANS_REVIEW = "trans_review"
 # 取色调板＝工具页（非任务）：人工采样各角色文字色，检测取色按最近原则吸附；
 # 后续计划给色加角色标签，翻译时作为角色线索喂给翻译 agent。
 FG_PALETTE = "fg_palette"
@@ -91,26 +70,13 @@ STORY = "story"
 # 批量任务（``BatchTask`` ＋ ``ui/workbench_batch_view.py::BatchTaskView``）：
 # 只读 ``plan`` ＋ 整批 ``apply`` ＋ ``utils/batch_versions.py`` 快照，**撤销池
 # 只管这一族**。
-CLEANUP_TASK_IDS = (MISREAD, MERGE, SIMPLE_INPAINT)
+CLEANUP_TASK_IDS = (MERGE, SIMPLE_INPAINT)
 
 # 预览外扩量（D31：审批截图＝并集框短边的 50%、遇邻框即停）
 PREVIEW_EXPAND_RATIO = 0.5
 
-# 「无假名/汉字」这一类最容易误伤真实存在的拉丁文本、外来语与拟声词（D9），
-# 故它出现的行**默认不勾选**——含多子类型时以含它为准（交接 §4.2①：先审后删，
-# 绝不把"另一个检测器没框到"变成勾选依据）。其余子类型仍按 D28 的默认勾选口径。
-_NO_JAPANESE = "no_japanese"
-
 # 页面图像缓存条数——逐行翻看审批图时不必反复解码同一张大图
 _PAGE_CACHE_SIZE = 2
-
-
-def _clip(text: str, limit: int = 42) -> str:
-    """列表单元格的单行摘要（队列列表不铺满整段原文）。"""
-    flat = " ".join((text or "").split())
-    if not flat:
-        return "—"
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
 def block_row_caption(pagename: str, block_index: Optional[int]) -> str:
@@ -259,14 +225,14 @@ class TaskRow:
 
 
 class PageImageCache:
-    """页面原图小缓存 ＋ 审批截图裁剪（批量任务／待办队列／取色调板页共用）。
+    """页面原图小缓存 ＋ 审批截图裁剪（批量任务／取色调板页共用）。
 
     几何一律复用现成实现：外扩量＝矩形短边的 ``ratio``、上限"碰到邻框即停"
     （``utils/block_geometry.py::expand_limited``，与 ``ui/batch_merge.py``
     的审批截图同一份）。**不在这里写第二套几何判据。**
 
-    两种用法：``BatchTask``／``ReviewQueueTask`` 继承它，在自身 ``__init__``
-    里先设好 ``self.proj`` 再调 ``_init_page_cache``；页面（如
+    两种用法：``BatchTask`` 继承它，在自身 ``__init__`` 里先设好
+    ``self.proj`` 再调 ``_init_page_cache``；页面（如
     ``ui/workbench_palette.py::FgPalettePage``）直接组合
     ``PageImageCache(proj)`` 借用裁剪几何。
     """
@@ -452,11 +418,7 @@ class BatchTask(PageImageCache):
         return QCoreApplication.translate("WorkbenchTasks", "No candidates")
 
     def count_label(self) -> str:
-        """导航计数的单位说明；``pending`` 的数值口径保持不变。
-
-        返回空串＝只报数字（块口径的队列用这个：标签已说清数的是什么，
-        再缀「待审校」是重复说法，见 ``MisreadTask.count_label``）。
-        """
+        """导航计数的单位说明；``pending`` 的数值口径保持不变。"""
         return QCoreApplication.translate("WorkbenchTasks", "available")
 
     def confirm_html(self, rows: Sequence[TaskRow], options: Dict[str, Any]) -> str:
@@ -480,178 +442,6 @@ class BatchTask(PageImageCache):
         self._pages.clear()
         self._order.clear()
         self._last_plan = None
-
-
-# ── 误识别清理（ui/batch_delete.py）─────────────────────────────────
-
-
-class MisreadTask(BatchTask):
-    """队列＝带「误识别文本」标签的块；驳回与勾选两轴正交（D27／D28）。"""
-
-    id = MISREAD
-    stretch_column = 2  # 表格列号（含首列勾选框）：原文是该任务的宽列
-    row_view = "card"  # 字段少、靠预览图判断：主文＝原文，元数据＝页·子类型
-    columns = (
-        QCoreApplication.translate("WorkbenchTasks", "Page"),
-        QCoreApplication.translate("WorkbenchTasks", "Source text"),
-        QCoreApplication.translate("WorkbenchTasks", "Subtype"),
-        QCoreApplication.translate("WorkbenchTasks", "Action"),
-    )
-
-    def card_fields(self, row: TaskRow) -> Optional[dict]:
-        reviewed = bool(row.payload.get("reviewed"))
-        subtypes = row.cells[2] if len(row.cells) > 2 else ""
-        meta = " · ".join(
-            part for part in (row.pagename, subtypes) if part and part != "—"
-        )
-        return {
-            "primary": row.cells[1] if len(row.cells) > 1 else "",
-            "meta": meta,
-            "badge": row.cells[3] if len(row.cells) > 3 else "",
-            "badge_tone": "muted" if reviewed else "warning",
-            "rejected": reviewed,
-        }
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.label = QCoreApplication.translate(
-            "WorkbenchTasks", "Delete suspicious text blocks"
-        )
-        self.title = QCoreApplication.translate(
-            "WorkbenchTasks", "Suspicious text-block cleanup"
-        )
-        self.hint = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "OCR rules flagged these text blocks as suspicious. They are selected for deletion by default; rows whose text has no kana or kanji start unchecked, because a real Latin word or onomatopoeia can hide there. Mark a false positive to keep a block. Marking a false positive and selecting a block for deletion are separate decisions. Click a row to preview the original image above the canvas.",
-        )
-
-    def _engine(self) -> BatchDeleteMisread:
-        return BatchDeleteMisread(self.proj, op=self.op)
-
-    def plan(self, options: Dict[str, Any]) -> dict:
-        report = self._engine().plan()
-        rows = []
-        for entry in report["entries"]:
-            subtypes = ", ".join(
-                MISREAD_SUBTYPE_LABELS.get(s, s) for s in entry.subtypes
-            )
-            if entry.reviewed:
-                review = QCoreApplication.translate(
-                    "WorkbenchTasks", "False positive — keep"
-                )
-            elif _NO_JAPANESE in entry.subtypes:
-                review = QCoreApplication.translate(
-                    "WorkbenchTasks", "Confirm before deleting"
-                )
-            else:
-                review = QCoreApplication.translate(
-                    "WorkbenchTasks", "Delete by default"
-                )
-            cells = [entry.pagename, _clip(entry.text), subtypes or "—", review]
-            rows.append(
-                TaskRow(
-                    key=entry.key,
-                    pagename=entry.pagename,
-                    cells=cells,
-                    checked=not entry.reviewed
-                    and _NO_JAPANESE not in entry.subtypes,
-                    block_index=entry.index,
-                    payload={"reviewed": entry.reviewed},
-                )
-            )
-        # 第三个数字是**实际默认勾选的行数**，不是"未驳回块数"——两者在
-        # 「无假名/汉字」默认不勾选之后不再相等，摘要不能替勾选框说话。
-        default_checked = sum(1 for row in rows if row.checked)
-        summary = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "%1 suspicious block(s) found; %2 marked as false positives, %3 selected for deletion by default.",
-        )
-        detail = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Source: OCR post-processing rules. If this list is empty, OCR may not have run, may be disabled, may be set to none_ocr, or may simply have found no suspicious text.",
-        )
-        plan = {
-            "rows": rows,
-            "summary": summary.replace("%1", str(report["queue"]))
-            .replace("%2", str(report["rejected"]))
-            .replace("%3", str(default_checked)),
-            "options_hint": "",
-            "detail": detail,
-        }
-        self._last_plan = plan
-        return plan
-
-    def preview(self, row: TaskRow) -> Optional[Preview]:
-        # 单块截图＝原图裁区 ＋ 该块轮廓：与待办队列共用同一份实现
-        return self.block_preview(row.pagename, row.block_index)
-
-    def apply(self, keys, options):
-        return self._engine().apply(keys, label=self.label)
-
-    def execute_label(self, count: int) -> str:
-        return QCoreApplication.translate(
-            "WorkbenchTasks", "Delete %1 block(s)"
-        ).replace("%1", str(count))
-
-    def confirm_html(self, rows, options) -> str:
-        pages = len({row.pagename for row in rows})
-        # D27 要求照实说：删的是"框与它的译文渲染"，此前跑过修复留在
-        # inpainted/ 的痕迹不会因此还原（要还原请用修复侧自己的撤销）
-        body = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Deletes %1 selected block(s) across %2 page(s): the text blocks and their rendered translation only.",
-        )
-        note = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Inpainting left in the inpainted layer (if you ran inpaint before) is not reverted — use the inpaint undo for that. The whole batch can be rolled back in one step.",
-        )
-        return "<p>" + body.replace("%1", str(len(rows))).replace(
-            "%2", str(pages)
-        ) + "</p><p>" + note + "</p>"
-
-    def actions(self) -> List[dict]:
-        return [
-            {
-                "key": "reject",
-                "label": QCoreApplication.translate(
-                    "WorkbenchTasks", "Mark / unmark false positive"
-                ),
-                "needs_rows": True,
-            }
-        ]
-
-    def run_action(self, key, rows, options):
-        if key != "reject" or not rows:
-            return None
-        # 与标签工具栏的翻转语义一致（utils/block_tags.py::toggle_on_blocks）：
-        # 非全员已驳回 → 全部驳回，否则全部取消驳回（D28：可逆、不从队列消失）
-        target = not all(r.payload.get("reviewed") for r in rows)
-        changed = 0
-        for row in rows:
-            blk_list = self.proj.pages.get(row.pagename) or []
-            if row.block_index is None or row.block_index >= len(blk_list):
-                continue
-            changed += set_tags_reviewed(blk_list[row.block_index], target, "ocr_misread")
-            row.payload["reviewed"] = target
-        if changed and self.on_changed is not None:
-            self.on_changed()
-        if target:
-            notify = QCoreApplication.translate(
-                "WorkbenchTasks", "Marked %1 block(s) as false positives."
-            ).replace("%1", str(changed))
-        else:
-            notify = QCoreApplication.translate(
-                "WorkbenchTasks", "Removed the false-positive mark from %1 block(s)."
-            ).replace("%1", str(changed))
-        return {"replan": True, "notify": notify}
-
-    def count_label(self) -> str:
-        # 任务名已含「可疑框」，单位「待审校」是重复说法；块口径的队列只留数字
-        return ""
-
-    def pending(self, options) -> Optional[int]:
-        # 队列口径见 D28：待处理＝队列内块数 − 已驳回块数（纯内存遍历，便宜）
-        return misread_queue_summary(self.proj.pages)["pending"]
 
 
 # ── 批量合并相邻框（ui/batch_merge.py）──────────────────────────────
@@ -748,17 +538,15 @@ class MergeTask(BatchTask):
                     payload={"group": group},
                 )
             )
-        # 排除计数按 D30 照实说：带未驳回误识别标签的框整框排除（先审完清理）
         summary = QCoreApplication.translate(
             "WorkbenchTasks",
-            "%1 group(s) covering %2 block(s); %3 excluded (unrejected misread); %4 rotated skipped.",
+            "%1 group(s) covering %2 block(s); %3 rotated skipped.",
         )
         plan = {
             "rows": rows,
             "summary": summary.replace("%1", str(report["group_count"]))
             .replace("%2", str(report["member_count"]))
-            .replace("%3", str(report["excluded"]))
-            .replace("%4", str(report["rotated"])),
+            .replace("%3", str(report["rotated"])),
             "options_hint": QCoreApplication.translate(
                 "WorkbenchTasks",
                 "%1 suspected false grouping(s), %2 group(s) with suspect order.",
@@ -1022,9 +810,8 @@ def build_batch_tasks(
     inpainter_provider: Optional[Callable[[], Any]] = None,
     on_changed: Optional[Callable[[], None]] = None,
 ) -> Dict[str, BatchTask]:
-    """按用户工作流顺序建三个批量任务（顺序见设计 §8）。"""
+    """按用户工作流顺序建两个批量任务（顺序见设计 §8）。"""
     tasks: List[BatchTask] = [
-        MisreadTask(proj, op, on_changed=on_changed),
         MergeTask(proj, op, on_changed=on_changed),
         SimpleInpaintTask(
             proj, op, inpainter_provider=inpainter_provider, on_changed=on_changed
@@ -1032,402 +819,3 @@ def build_batch_tasks(
     ]
     return {task.id: task for task in tasks}
 
-
-# ── 非删除待办队列（原文待校对／译文待重译）─────────────────────────
-#
-# 与批量任务的根本区别（批次 C 交接 §4.2③⑥、§8）：
-#
-# - **没有删除、没有整批写回、没有版本快照**：行是「我稍后处理」的记录或
-#   程序给出的建议，出口只有「跳画布处理」与「把这条从列表移除／忽略」；
-# - 人工记录与程序建议**分区呈现**（``ReviewSection``）：前者是用户的明确
-#   待办、可取消记录，后者可安全忽略，不混成一张表、不共用勾选语义；
-# - 故**不复用** ``BatchTask``（它的 ``apply`` 语义是「勾选＝本次要改／要删」），
-#   只共用 ``PageImageCache`` 的页面缓存与审批截图。
-#
-# "移除记录／忽略建议"只动这份记录本身：不改原文、不改译文、不清手写／拟声
-# 这类**持久翻译指示**（指示与原文是否待校对是两件事，见交接 §3.2）。
-
-
-@dataclass(frozen=True)
-class ReviewSection:
-    """待办队列的一个分区（界面按此建一段列表 ＋ 自己的处置按钮）。"""
-
-    id: str
-    title: str  # 分区标题（已翻译）
-    empty: str  # 空态说明（已翻译）
-    action_label: str  # 处置按钮文案（已翻译）
-    notify: str  # 处置回执模板（%1 ＝ 实际移除的块数）
-    badge: str  # 行的徽章文案（已翻译）
-    tone: str = "muted"  # 徽章色调（``ui/custom_widget/row_table.py`` 的取值）
-
-
-class ReviewQueueTask(PageImageCache):
-    """只读待办队列的数据侧（界面在 ``ui/workbench_review_view.py``）。"""
-
-    id: str = ""
-    title: str = ""
-    hint: str = ""
-    row_view = "card"
-    # 现场处理动作 id：界面据此给出「直接开确认卡」的按钮（与「跳画布」并列
-    # 的第二条出口，交接 §4.2③⑥）。空＝本队列没有现场动作。
-    action_id: str = ""
-
-    def __init__(self, proj, *, on_changed: Optional[Callable[[], None]] = None):
-        self.proj = proj
-        self.on_changed = on_changed
-        self._init_page_cache()
-        self._last_plan: Optional[dict] = None
-
-    # ── 子类接口 ────────────────────────────────────────────────────
-
-    def sections(self) -> Sequence[ReviewSection]:
-        """本队列的分区（顺序即界面的呈现顺序）。"""
-        raise NotImplementedError
-
-    def collect(self) -> Dict[str, List[TaskRow]]:
-        """各分区的行（一个块只进一个区，子类实现）。"""
-        raise NotImplementedError
-
-    def summary_text(self, counts: Dict[str, int]) -> str:
-        raise NotImplementedError
-
-    def detail_text(self) -> str:
-        raise NotImplementedError
-
-    def drop_record(self, section_id: str, blk) -> int:
-        """移除这条记录／忽略这条建议；返回改动条数（0／1）。子类实现。"""
-        raise NotImplementedError
-
-    # ── 共用实现 ────────────────────────────────────────────────────
-
-    def _make_row(
-        self,
-        spec: ReviewSection,
-        pagename: str,
-        idx: int,
-        blk,
-        *,
-        detail: str = "",
-    ) -> TaskRow:
-        """块 → 列表行。``checked=False``：勾选是「选中这条待办」，不是默认口径。"""
-        cells = [pagename, _clip(blk.get_text() or "")]
-        if detail:
-            cells.append(detail)
-        return TaskRow(
-            key=(pagename, idx),
-            pagename=pagename,
-            cells=cells,
-            checked=False,
-            block_index=idx,
-            payload={"section": spec.id, "badge": spec.badge, "tone": spec.tone},
-        )
-
-    def _section(self, section_id: str) -> Optional[ReviewSection]:
-        return next(
-            (spec for spec in self.sections() if spec.id == section_id), None
-        )
-
-    def plan(self) -> dict:
-        """只读规划：各分区的行 ＋ 摘要 ＋ 页面上的说明行。"""
-        rows = self.collect()
-        counts = {section_id: len(items) for section_id, items in rows.items()}
-        plan = {
-            "sections": rows,
-            "summary": self.summary_text(counts),
-            "detail": self.detail_text(),
-        }
-        self._last_plan = plan
-        return plan
-
-    def preview(self, row: TaskRow) -> Optional[Preview]:
-        return self.block_preview(row.pagename, row.block_index)
-
-    def row_caption(self, row: TaskRow) -> str:
-        return block_row_caption(row.pagename, row.block_index)
-
-    def card_fields(self, row: TaskRow) -> Optional[dict]:
-        """卡片行：主文＝原文摘要，次行＝页 · 块号，徽章＝这份记录的来源。"""
-        meta = [row.pagename]
-        if row.block_index is not None:
-            meta.append(
-                QCoreApplication.translate("WorkbenchTasks", "block %1").replace(
-                    "%1", str(row.block_index)
-                )
-            )
-        detail = row.cells[2] if len(row.cells) > 2 else ""
-        if detail:
-            meta.append(detail)
-        return {
-            "primary": row.cells[1] if len(row.cells) > 1 else "",
-            "meta": " · ".join(part for part in meta if part),
-            "badge": row.payload.get("badge", ""),
-            "badge_tone": row.payload.get("tone", "muted"),
-            "rejected": False,  # 待办队列没有「已驳回」这一态
-        }
-
-    def run_section_action(
-        self, section_id: str, rows: Sequence[TaskRow]
-    ) -> Optional[dict]:
-        """处置一批行（分区动作）：只动这份记录本身。``None`` ＝ 没有可做的。"""
-        spec = self._section(section_id)
-        if spec is None or not rows:
-            return None
-        changed = 0
-        for row in rows:
-            blk, _rect = self.block_at(row.pagename, row.block_index)
-            if blk is None:
-                continue
-            changed += self.drop_record(section_id, blk)
-        if changed and self.on_changed is not None:
-            self.on_changed()
-        if not changed:
-            return {
-                "replan": True,
-                "notify": QCoreApplication.translate(
-                    "WorkbenchTasks", "Nothing to remove here."
-                ),
-            }
-        return {"replan": True, "notify": spec.notify.replace("%1", str(changed))}
-
-    def pending(self, options: Optional[dict] = None) -> Optional[int]:
-        """导航计数；子类按"这算不算用户承诺的工作"各自给口径。"""
-        return None
-
-    def count_label(self) -> str:
-        return QCoreApplication.translate("WorkbenchTasks", "items")
-
-    def reset(self) -> None:
-        self._pages.clear()
-        self._order.clear()
-        self._last_plan = None
-
-
-class OcrReviewTask(ReviewQueueTask):
-    """原文待校对：人工记录的待办在前，程序低置信度**建议**在后（不共用语义）。"""
-
-    id = OCR_REVIEW
-
-    action_id = "act_ocr_fix"
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.label = QCoreApplication.translate("WorkbenchTasks", "Review source text")
-        self.title = self.label
-        self.hint = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Blocks you recorded for proofreading, plus low-confidence blocks found by OCR. Nothing here is deleted or rewritten: open a block on the canvas to proofread it, or remove the record once you are done. The suggestions below are only hints and can be ignored.",
-        )
-
-    def sections(self) -> Sequence[ReviewSection]:
-        return (
-            ReviewSection(
-                id="manual",
-                title=QCoreApplication.translate("WorkbenchTasks", "Recorded by you"),
-                empty=QCoreApplication.translate(
-                    "WorkbenchTasks",
-                    "No block is recorded for proofreading. Select a block on the canvas and record it for later.",
-                ),
-                action_label=QCoreApplication.translate(
-                    "WorkbenchTasks", "Remove from my list"
-                ),
-                notify=QCoreApplication.translate(
-                    "WorkbenchTasks", "Removed %1 block(s) from the review list."
-                ),
-                badge=QCoreApplication.translate(
-                    "WorkbenchTasks", "Recorded by you"
-                ),
-                tone="warning",
-            ),
-            ReviewSection(
-                id="suggestions",
-                title=QCoreApplication.translate(
-                    "WorkbenchTasks", "Low-confidence suggestions"
-                ),
-                empty=QCoreApplication.translate(
-                    "WorkbenchTasks",
-                    "OCR reported no low-confidence block. Only engines that report a score produce suggestions — a missing score is not treated as a low one.",
-                ),
-                action_label=QCoreApplication.translate(
-                    "WorkbenchTasks", "Ignore suggestion"
-                ),
-                notify=QCoreApplication.translate(
-                    "WorkbenchTasks", "Ignored %1 suggestion(s)."
-                ),
-                badge=QCoreApplication.translate("WorkbenchTasks", "Low confidence"),
-            ),
-        )
-
-    def collect(self) -> Dict[str, List[TaskRow]]:
-        specs = {spec.id: spec for spec in self.sections()}
-        rows: Dict[str, List[TaskRow]] = {section_id: [] for section_id in specs}
-        for pagename, blks in (self.proj.pages or {}).items():
-            for idx, blk in enumerate(blks or []):
-                # 人工记录优先：同一个块不再进"建议"区（前者是用户的明确待办）
-                if has_ocr_review_pending(blk):
-                    rows["manual"].append(
-                        self._make_row(specs["manual"], pagename, idx, blk)
-                    )
-                    continue
-                entry = blk.tags.get("ocr_low_conf")
-                if (
-                    isinstance(entry, dict)
-                    and entry.get("source") == "program"
-                    and not is_tag_reviewed(blk, "ocr_low_conf")
-                ):
-                    score = entry.get("score")
-                    detail = (
-                        ""
-                        if score is None
-                        else QCoreApplication.translate(
-                            "WorkbenchTasks", "score %1"
-                        ).replace("%1", f"{float(score):.2f}")
-                    )
-                    rows["suggestions"].append(
-                        self._make_row(
-                            specs["suggestions"], pagename, idx, blk, detail=detail
-                        )
-                    )
-        return rows
-
-    def summary_text(self, counts: Dict[str, int]) -> str:
-        return (
-            QCoreApplication.translate(
-                "WorkbenchTasks",
-                "%1 block(s) recorded by you; %2 low-confidence suggestion(s).",
-            )
-            .replace("%1", str(counts.get("manual", 0)))
-            .replace("%2", str(counts.get("suggestions", 0)))
-        )
-
-    def detail_text(self) -> str:
-        return QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Removing a record only clears your note, and ignoring a suggestion only marks it as reviewed. Neither deletes a block, changes the source text or the translation, nor clears the handwritten/onomatopoeia directives.",
-        )
-
-    def drop_record(self, section_id: str, blk) -> int:
-        if section_id == "suggestions":
-            return set_tags_reviewed(blk, True, "ocr_low_conf")
-        changed = 0
-        if OCR_REVIEW_ID in blk.tags:
-            remove_tag(blk, OCR_REVIEW_ID)
-            changed += 1
-        entry = blk.tags.get("ocr_low_conf")
-        if isinstance(entry, dict) and entry.get("source") == "manual":
-            remove_tag(blk, "ocr_low_conf")
-            changed += 1
-        return 1 if changed else 0
-
-    def pending(self, options: Optional[dict] = None) -> Optional[int]:
-        # 只数人工记下的：程序建议不冒充用户承诺要做的工作（交接 §4.2③）
-        return sum(
-            1
-            for blks in (self.proj.pages or {}).values()
-            for blk in blks or []
-            if has_ocr_review_pending(blk)
-        )
-
-    def count_label(self) -> str:
-        # 标签「原文待校对」已说清口径，再缀「待审校」是重复；只留数字
-        return ""
-
-
-class TransReviewTask(ReviewQueueTask):
-    """译文待重译：只列人工记下的待办，**不假装能自动检测词不达意**。"""
-
-    id = TRANS_REVIEW
-
-    action_id = "act_retranslate"
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.label = QCoreApplication.translate("WorkbenchTasks", "Retranslate")
-        self.title = self.label
-        self.hint = QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Blocks you recorded for retranslation later. Open a block's retranslate card, or check rows below to generate candidates. Review and apply each change yourself.",
-        )
-
-    def sections(self) -> Sequence[ReviewSection]:
-        return (
-            ReviewSection(
-                id="pending",
-                title=QCoreApplication.translate(
-                    "WorkbenchTasks", "Waiting for retranslation"
-                ),
-                empty=QCoreApplication.translate(
-                    "WorkbenchTasks",
-                    "No block is waiting for retranslation. Select a block on the canvas after translating and record it for later.",
-                ),
-                action_label=QCoreApplication.translate(
-                    "WorkbenchTasks", "Remove from my list"
-                ),
-                notify=QCoreApplication.translate(
-                    "WorkbenchTasks",
-                    "Removed %1 block(s) from the retranslation list.",
-                ),
-                badge=QCoreApplication.translate(
-                    "WorkbenchTasks", "To retranslate"
-                ),
-            ),
-        )
-
-    def collect(self) -> Dict[str, List[TaskRow]]:
-        spec = self.sections()[0]
-        rows: List[TaskRow] = []
-        for pagename, blks in (self.proj.pages or {}).items():
-            for idx, blk in enumerate(blks or []):
-                if not has_trans_review_pending(blk):
-                    continue
-                rows.append(
-                    self._make_row(
-                        spec,
-                        pagename,
-                        idx,
-                        blk,
-                        detail=_clip(blk.translation) if blk.translation else "",
-                    )
-                )
-        return {spec.id: rows}
-
-    def summary_text(self, counts: Dict[str, int]) -> str:
-        return QCoreApplication.translate(
-            "WorkbenchTasks", "%1 block(s) waiting for retranslation."
-        ).replace("%1", str(counts.get("pending", 0)))
-
-    def detail_text(self) -> str:
-        return QCoreApplication.translate(
-            "WorkbenchTasks",
-            "Removing a record only clears your note. Generating candidates leaves the current text unchanged until you apply a revision.",
-        )
-
-    def drop_record(self, section_id: str, blk) -> int:
-        changed = 0
-        for tag_id in (TRANS_REVIEW_ID, "trans_confusing", "trans_polish"):
-            if tag_id in blk.tags:
-                remove_tag(blk, tag_id)
-                changed += 1
-        return 1 if changed else 0
-
-    def pending(self, options: Optional[dict] = None) -> Optional[int]:
-        return sum(
-            1
-            for blks in (self.proj.pages or {}).values()
-            for blk in blks or []
-            if has_trans_review_pending(blk)
-        )
-
-    def count_label(self) -> str:
-        # 同 OcrReviewTask：标签已含「待重译」，只留数字（组/页的单位才保留）
-        return ""
-
-
-def build_review_tasks(
-    proj, *, on_changed: Optional[Callable[[], None]] = None
-) -> Dict[str, ReviewQueueTask]:
-    """按导航顺序建两个待办队列（原文待校对 → 译文待重译）。"""
-    tasks: List[ReviewQueueTask] = [
-        OcrReviewTask(proj, on_changed=on_changed),
-        TransReviewTask(proj, on_changed=on_changed),
-    ]
-    return {task.id: task for task in tasks}

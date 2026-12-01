@@ -32,11 +32,7 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QCoreApplication
 
-from .block_tags import (
-    LOW_CONF_ID,
-    OCR_REVIEW_ID,
-    TRANS_REVIEW_ID,
-)
+from .block_tags import LOW_CONF_ID
 from .textblock import TextBlock
 
 # 拼图参数：行高归一（与 OCR 管线 collect_textblock_regions 的 text_height
@@ -62,23 +58,19 @@ class BlockActionDef:
 BLOCK_ACTIONS = [
     # 名称在字面量定义处显式标注翻译上下文（i18n 模块级翻译表规则）
     #
-    # ``consumes`` ＝ 该动作「处理完了」的那几条问题（含旧 ID，好让老项目的
-    # 旧标记也被一次应用清掉）。**持久翻译指示不在此列**：手写字／拟声词是块
-    # 的属性，处理原文不消除它。这两个动作对**任何**单选块都开放（交接 §4.1：
-    # 不需要预先挂标签即可校对／重译），``consumes`` 只决定应用后清哪几条记录。
+    # ``consumes`` ＝ 该动作「处理完了」的问题记录。原文校正处理掉低置信度
+    # 程序标签；重译不处理任何记录（旧项目的人工待办条目保持原样、不再显示）。
     BlockActionDef(
         "act_ocr_fix",
         QCoreApplication.translate("BlockActions", "Vision OCR Fix"),
         QCoreApplication.translate("BlockActions", "Fix OCR"),
-        "ocr_fix", (OCR_REVIEW_ID, LOW_CONF_ID), True,
+        "ocr_fix", (LOW_CONF_ID,), True,
     ),
     BlockActionDef(
         "act_retranslate",
         QCoreApplication.translate("BlockActions", "Contextual Retranslate"),
         QCoreApplication.translate("BlockActions", "Retranslate"),
-        "retranslate",
-        (TRANS_REVIEW_ID, "trans_confusing", "trans_polish"),
-        False,
+        "retranslate", (), False,
     ),
 ]
 

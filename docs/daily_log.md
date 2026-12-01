@@ -12,3 +12,14 @@
 >
 > 仅保留最近 3 天的记录（超出窗口的日期节由 `scripts/trim_daily_log.py` 在提交时经 pre-commit 钩子自动清理，无需手工维护）；被裁掉的日期节仍完整留在提交历史里，用 `git log --grep <关键词>`／`git log --follow -p -- docs/daily_log.md`／`git show <rev>:docs/daily_log.md` 回查。
 
+## 2026-12-01
+
+### 标签体系收敛为 `ocr_low_conf`，退役人工标签/待办队列与左栏翻译准备
+
+**摘要：** 只保留 OCR 低置信度程序标签（数据 + 可关徽标）；人工待办、手写/拟声指示、误识别筛选器、两个待办队列与误识别批量删除整体删除，工作台只剩合并与简单背景修复。左栏常驻翻译准备侧栏拆除，准备页移回 Tools 工具窗口；术语/剧情引擎与翻译器注入不动。
+**涉及文件：** `utils/block_tags.py`、`utils/block_actions.py`、`ui/workbench_tasks.py`、`ui/glossary_agent_panel.py`、`ui/mainwindow.py`、`ui/mainwindowbars.py`、`ui/context_menu_config.py`、`ui/configpanel.py`、`docs/技术实现/AI辅助功能_设计与实现.md`
+**验证：** `verify.py --full` 全绿；旧工程里的历史标签读取时忽略、原样保留。
+**遗留：** 无（修订模式 `revise` 的管线分支已一并退役，见该条对应提交）。
+
+---
+

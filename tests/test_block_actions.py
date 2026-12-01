@@ -1,7 +1,7 @@
-"""框级 AI 动作与指示标签注入测试（批次 C/D 纯逻辑层）。
+"""框级 AI 动作测试（批次 C 纯逻辑层）。
 
-覆盖 utils/block_actions.py、utils/block_tags.py::directive_instructions、
-modules/translators/agent/prompts.py::build_user_task_message 的注入契约。
+覆盖 utils/block_actions.py 与 modules/translators/agent/prompts.py 的
+任务消息契约。
 
 Run from the repo root:
     ./ballontrans_pylibs_win/python.exe tests/test_block_actions.py
@@ -27,10 +27,6 @@ from utils.block_actions import (  # noqa: E402
     parse_ocr_fix_reply,
     stitch_line_crops,
 )
-from utils.block_tags import (  # noqa: E402
-    directive_instructions,
-    set_tag,
-)
 from utils.textblock import TextBlock  # noqa: E402
 
 
@@ -42,33 +38,13 @@ class TestActionRegistry(unittest.TestCase):
         self.assertFalse(ACTION_REGISTRY["act_retranslate"].needs_vision)
 
     def test_consumes_declares_the_problems_each_action_resolves(self):
-        """``consumes`` ＝「应用这一份草稿后哪几条问题算处理完了」。
-
-        两个动作对任何单选块都开放（交接 §4.1），所以这里钉的是**清哪些
-        记录**：OCR 校正确认后清人工待办与低置信度建议；重译确认后清人工
-        待办与两个旧译文疑点 ID。持久翻译指示（手写／拟声）不在此列——
-        处理原文不消除它。
-        """
-        from utils.block_tags import (
-            HANDWRITTEN_ID,
-            LOW_CONF_ID,
-            OCR_REVIEW_ID,
-            REVIEW_PENDING_IDS,
-            TRANS_REVIEW_ID,
-        )
+        """``consumes`` ＝「应用这一份草稿后哪条问题算处理完了」。"""
+        from utils.block_tags import LOW_CONF_ID
 
         self.assertEqual(
-            set(ACTION_REGISTRY["act_ocr_fix"].consumes),
-            {OCR_REVIEW_ID, LOW_CONF_ID},
+            set(ACTION_REGISTRY["act_ocr_fix"].consumes), {LOW_CONF_ID}
         )
-        self.assertEqual(
-            set(ACTION_REGISTRY["act_retranslate"].consumes),
-            {TRANS_REVIEW_ID, "trans_confusing", "trans_polish"},
-        )
-        # 人工待办的旧 ID 兼容必须落在 consumes 里，否则老项目标记清不掉
-        for action in BLOCK_ACTIONS:
-            self.assertTrue(set(action.consumes) & set(REVIEW_PENDING_IDS))
-            self.assertNotIn(HANDWRITTEN_ID, action.consumes)
+        self.assertEqual(ACTION_REGISTRY["act_retranslate"].consumes, ())
 
 
 class TestContextAssembly(unittest.TestCase):
@@ -242,26 +218,6 @@ class TestParseOcrFixReply(unittest.TestCase):
         self.assertEqual(parse_ocr_fix_reply("a", 0), [])
 
 
-class TestDirectiveInstructions(unittest.TestCase):
-    def test_none_by_default(self):
-        self.assertEqual(directive_instructions(TextBlock()), [])
-
-    def test_directive_tags_mapped(self):
-        blk = TextBlock()
-        set_tag(blk, "onomatopoeia", "manual")
-        set_tag(blk, "handwritten", "manual")
-        inst = directive_instructions(blk)
-        self.assertEqual(len(inst), 2)
-        # 疑点标签不产出指令
-        set_tag(blk, "ocr_low_conf", "program")
-        self.assertEqual(len(directive_instructions(blk)), 2)
-
-    def test_doubt_only_gives_empty(self):
-        blk = TextBlock()
-        set_tag(blk, "trans_confusing", "manual")
-        self.assertEqual(directive_instructions(blk), [])
-
-
 class TestPromptInjection(unittest.TestCase):
     def test_user_task_message_without_tags(self):
         from modules.translators.agent.prompts import build_user_task_message
@@ -270,29 +226,6 @@ class TestPromptInjection(unittest.TestCase):
         self.assertIn('"id": 1', msg)
         self.assertNotIn("instructions", msg)
         self.assertNotIn("per-block", msg)
-
-    def test_user_task_message_with_tags(self):
-        from modules.translators.agent.prompts import build_user_task_message
-
-        msg = build_user_task_message(
-            ["a", "b"],
-            "Page 1",
-            "",
-            tag_instructions=[None, ["render phonetically"]],
-        )
-        self.assertIn("instructions", msg)
-        self.assertIn("render phonetically", msg)
-        # 无指令的块不写字段
-        self.assertIn('{"id": 1, "text": "a"}', msg)
-        self.assertIn("per-block", msg)
-
-    def test_user_task_message_all_none(self):
-        from modules.translators.agent.prompts import build_user_task_message
-
-        msg = build_user_task_message(
-            ["a"], "Page 1", "", tag_instructions=[None]
-        )
-        self.assertNotIn("instructions", msg)
 
     def test_user_task_message_with_hint(self):
         from modules.translators.agent.prompts import build_user_task_message

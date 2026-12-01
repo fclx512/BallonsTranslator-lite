@@ -569,8 +569,7 @@ class ProgramConfig(Config):
     # 修复区历史浮层（左缘窄栏入口，DrawingPanel）开合记忆
     inpaint_history_dock_open: bool = False
     show_seq_badge: bool = True
-    show_tag_badge: bool = True  # 画布块标签徽标（utils/block_tags.py 标签体系）
-    show_tag_toolbar: bool = True  # 选中跟随标签工具栏（关掉后走右键/饼菜单/快捷键）
+    show_tag_badge: bool = True  # 画布低置信度标签徽标（只有 ocr_low_conf 会显示）
     snap_alignment: bool = True  # 画布文字块拖拽吸附对齐（饼菜单开关，记忆上次状态）
     overflow_mode: bool = False  # 过界模式 — 画布边界视觉指示 + 文字块跨边界裁剪
     clip_text_overflow: bool = True  # 翻译填充时裁剪溢出文字并显示黄色提示框，拖拽调整后解除

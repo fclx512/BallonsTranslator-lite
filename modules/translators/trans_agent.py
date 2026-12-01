@@ -110,10 +110,6 @@ class AgentTranslator(LLM_API_Translator):
 
     # --- 翻译入口(覆写:agent loop + 回退链) ---
 
-    # 指示标签 → 逐块翻译指令（批次 D）：translate_textblk_lst 依此决定
-    # 是否传 tag_instructions
-    supports_tag_instructions = True
-
     # 说话人颜色线索（调板角色 → 逐块说话人）：translate_textblk_lst 依此
     # 决定是否传 speaker_hints
     supports_speaker_hints = True
@@ -125,7 +121,6 @@ class AgentTranslator(LLM_API_Translator):
         project=None,
         page_key: Optional[str] = None,
         commit_history_window: bool = False,
-        tag_instructions: Optional[List] = None,
         speaker_hints: Optional[List] = None,
     ):
         if text_is_empty(text):
@@ -154,7 +149,6 @@ class AgentTranslator(LLM_API_Translator):
                 project=project,
                 page_key=page_key,
                 block_mode=single_block,
-                tag_instructions=tag_instructions,
                 speaker_hints=speaker_hints,
             )
         except AgentTaskCancelled:
@@ -201,7 +195,6 @@ class AgentTranslator(LLM_API_Translator):
         *,
         project,
         page_key: Optional[str],
-        tag_instructions: Optional[List] = None,
         hint: str = "",
     ) -> str:
         """框级重译动作入口（批次 C）：强制 context 模式单框任务，不走
@@ -222,7 +215,6 @@ class AgentTranslator(LLM_API_Translator):
                 project=project,
                 page_key=page_key,
                 block_mode=True,
-                tag_instructions=tag_instructions,
                 hint=hint,
             )
             return translations.get(1, "")
@@ -243,7 +235,6 @@ class AgentTranslator(LLM_API_Translator):
         Only consecutive task IDs are writable. The frozen project's other
         blocks remain read-only context, including the next page's original.
         """
-        from utils.block_tags import directive_instructions
         from utils.proj_imgtrans import speaker_hints_for_blocks
 
         if cancel_check and cancel_check():
@@ -258,7 +249,6 @@ class AgentTranslator(LLM_API_Translator):
             translations = self._run_agent_task(
                 [block.get_text() for block in blocks], project=project,
                 page_key=page_key, selection_mode=True, hint=hint,
-                tag_instructions=[directive_instructions(block) for block in blocks],
                 speaker_hints=speaker_hints_for_blocks(blocks, project.fg_palette),
             )
             if set(translations) != set(range(1, len(blocks) + 1)):
@@ -277,7 +267,6 @@ class AgentTranslator(LLM_API_Translator):
         project=None,
         page_key: Optional[str] = None,
         block_mode: bool = False,
-        tag_instructions: Optional[List] = None,
         hint: str = "",
         speaker_hints: Optional[List] = None,
         selection_mode: bool = False,
@@ -349,7 +338,6 @@ class AgentTranslator(LLM_API_Translator):
             page_label(project, page_key),
             history,
             matched_glossary,
-            tag_instructions=tag_instructions,
             hint=hint,
             speaker_hints=speaker_hints,
         )

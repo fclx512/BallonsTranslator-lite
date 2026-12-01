@@ -40,8 +40,7 @@
 - ``lines`` 与 ``text`` 同序（契约一）；
 - 样式来源取**该组在 ``proj.pages`` 列表中索引最小的成员**（D33b），"反转
   该组方向"不改变它，行为稳定；
-- ``tags`` 取各成员并集（D33c），``reviewed`` 只在成员**全部**已驳回时保留，
-  免得合并把"驳回"静默洗白；
+- ``tags`` 只保留低置信度程序标签，分数取成员中最差（min）；
 - 合并块的 ``xyxy`` 与 ``_bounding_rect`` 都取成员并集（视觉层由数据重建，
   见 D40 第 ④ 步；``_bounding_rect`` 留旧值会让重建出的框落在错位置）；
 - ``region_mask`` / ``region_inpaint_dict`` 清空（成员各自的掩码对并集框无效，
@@ -64,7 +63,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from PIL import Image
 
 from utils.block_geometry import expand_limited, gap_length, overlap_ratio, rect_of
-from utils.block_tags import MISREAD_TAG_ID, is_tag_reviewed
+from utils.block_tags import LOW_CONF_ID
 from utils.io_utils import imread
 from utils.logger import logger as LOGGER
 from utils.proj_imgtrans import ProjImgTrans
@@ -301,14 +300,13 @@ class BatchMerge:
 
         Returns:
             ``{"groups", "group_count", "member_count", "pair_count",
-            "oversize", "suspect", "excluded", "rotated", "apply_default",
+            "oversize", "suspect", "rotated", "apply_default",
             "pages", "skipped", "cancelled"}``：
 
             - ``groups``：``MergeGroup`` 列表（按页序、组内最小索引升序）；
             - ``group_count``／``member_count``：组数／参与合并的框数；
             - ``pair_count``：满足相邻判据的框对数（组数之外的口径参考）；
             - ``oversize``／``suspect``：误聚组数（D33d）／顺序存疑组数（D32）；
-            - ``excluded``：带**未驳回**误识别标签、按 D30 被排除的框数；
             - ``rotated``：带旋转角（``angle != 0``）不参与合并的框数——轴对齐
               的并集框对旋转框无意义；
             - ``apply_default``：默认勾选的组数（＝组数 − 误聚组数）；
@@ -319,7 +317,7 @@ class BatchMerge:
         groups: List[MergeGroup] = []
         counts: Dict[str, int] = {}
         skipped: Dict[str, str] = {}
-        excluded = rotated = pairs = 0
+        rotated = pairs = 0
         cancelled = False
         names = self._iter_pages(pages)
 
@@ -333,8 +331,7 @@ class BatchMerge:
             if not blk_list:
                 skipped[pagename] = SKIP_NO_BLOCKS
                 continue
-            candidates, n_excluded, n_rotated = self._candidates(blk_list)
-            excluded += n_excluded
+            candidates, n_rotated = self._candidates(blk_list)
             rotated += n_rotated
             rects = [rect_of(blk) for _, blk in candidates]
             usable = [(idx, blk, rect) for (idx, blk), rect in zip(candidates, rects)
@@ -356,7 +353,6 @@ class BatchMerge:
             "pair_count": pairs,
             "oversize": oversize,
             "suspect": sum(1 for g in groups if g.order_suspect),
-            "excluded": excluded,
             "rotated": rotated,
             "apply_default": len(groups) - oversize,
             "pages": counts,
@@ -369,25 +365,17 @@ class BatchMerge:
         return [p for p in names if p in self.proj.pages]
 
     def _candidates(self, blk_list: Sequence[TextBlock]):
-        """可参与合并的块：``[(页内索引, 块)]``，另回两处排除计数。
+        """可参与合并的块：``[(页内索引, 块)]`` 与旋转跳过的计数。
 
-        - **D30**：带**未驳回**误识别标签的框整框排除（先审完清理再合并）；
-          已驳回的框视同普通框参与，驳回的框不再被排除才有出口（D28／D30／
-          D32 闭环）。排除范围**仅**误识别标签——``ocr_low_conf`` 不排除。
-        - 旋转框（``angle != 0``）不参与：D31 的并集框与轴对齐判据对它无意义。
+        旋转框（``angle != 0``）不参与：D31 的并集框与轴对齐判据对它无意义。
         """
-        out, excluded, rotated = [], 0, 0
+        out, rotated = [], 0
         for idx, blk in enumerate(blk_list):
-            if MISREAD_TAG_ID in getattr(blk, "tags", {}) and not is_tag_reviewed(
-                blk, MISREAD_TAG_ID
-            ):
-                excluded += 1
-                continue
             if getattr(blk, "angle", 0):
                 rotated += 1
                 continue
             out.append((idx, blk))
-        return out, excluded, rotated
+        return out, rotated
 
     def _groups_of_page(self, pagename, blk_list, usable, comps) -> List[MergeGroup]:
         size = self._page_size(pagename)
@@ -713,35 +701,21 @@ class BatchMerge:
         return [line for _, blk in ordered for line in (blk.text or [])]
 
     def _merged_tags(self, ordered) -> Dict:
-        """D33c：成员标签并集；``reviewed`` 只在全部贡献者都已驳回时保留。
+        """合并块只保留低置信度程序标签，分数取成员中最差（min）。
 
-        子类型（``subtypes``）取并集——一个气泡里各成员命中的误识别子类不同，
-        并掉后应反映"这块曾整体中招"。其余载荷取自**组内阅读顺序**中第一个带
-        该标签的成员。
+        历史人工/误识别标签不再参与并集——它们已退出界面，合并块也不再
+        携带这些只读残留。
         """
-        merged: Dict[str, dict] = {}
+        scores = []
         for _, blk in ordered:
-            for tag_id, entry in (blk.tags or {}).items():
-                if not isinstance(entry, dict):
-                    # 标签条目的唯一写入口是 utils/block_tags.py::set_tag，形态
-                    # 恒为 dict；非字典条目属损坏数据，不参与并集。
-                    continue
-                payload = dict(entry)
-                current = merged.get(tag_id)
-                if current is None:
-                    merged[tag_id] = payload
-                    continue
-                if payload.get("subtypes"):
-                    subtypes = list(current.get("subtypes") or [])
-                    for subtype in payload["subtypes"]:
-                        if subtype not in subtypes:
-                            subtypes.append(subtype)
-                    current["subtypes"] = subtypes
-                # reviewed 是"人已表态"——只要有一个贡献者未被驳回，合并块就
-                # 仍是未驳回（不静默洗白，D33c）。
-                if not payload.get("reviewed"):
-                    current.pop("reviewed", None)
-        return merged
+            entry = (blk.tags or {}).get(LOW_CONF_ID)
+            if isinstance(entry, dict) and entry.get("source") == "program":
+                score = entry.get("score")
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    scores.append(float(score))
+        if not scores:
+            return {}
+        return {LOW_CONF_ID: {"source": "program", "score": min(scores)}}
 
     def _rebuild_rich_text(self, merged: TextBlock, ordered) -> str:
         """D40 契约二：重建 ``rich_text``（译文侧 HTML）。

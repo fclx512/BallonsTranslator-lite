@@ -4,7 +4,6 @@ import urllib.request
 from collections import OrderedDict
 from typing import Dict, List, Union
 
-from utils.block_tags import directive_instructions
 from utils.io_utils import text_is_empty
 from utils.logger import logger as LOGGER
 from utils.registries import TRANSLATORS
@@ -216,18 +215,8 @@ class BaseTranslator(BaseModule):
             )
 
         if len(text_list) > 0:
-            # 指示标签 → 逐块翻译指令（批次 D）：仅声明支持的翻译器接收
-            # （AgentTranslator），其余翻译器签名不含该参数不能盲传
-            if getattr(self, "supports_tag_instructions", False):
-                instructions = [
-                    directive_instructions(textblk_lst[ii])
-                    for ii in non_empty_ids
-                ]
-                if any(instructions):
-                    kwargs["tag_instructions"] = instructions
-            # 说话人颜色线索（调板角色 → 逐块显示名）：同样按支持声明传，
-            # 与 tag_instructions 对齐到非空块；列表保持含 None 占位（注入侧
-            # 按位置还原块 id），调板无角色标注时零开销
+            # 说话人颜色线索（调板角色 → 逐块显示名）：按支持声明传，列表
+            # 保持含 None 占位（注入侧按位置还原块 id），调板无角色标注时零开销
             if getattr(self, "supports_speaker_hints", False):
                 from utils.proj_imgtrans import speaker_hints_for_blocks
 

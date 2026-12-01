@@ -336,23 +336,19 @@ class RunPipelineDialogTest(unittest.TestCase):
         self.assertTrue(dialog._stage_activators[self.STAGE_OCR].button.isChecked())
         dialog.reject()
 
-    def test_mainwindow_run_opens_run_configuration_without_opening_sidebar(self):
+    def test_mainwindow_run_opens_run_configuration_without_sidebar(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
 
         from ui.mainwindow import MainWindow
         window = SimpleNamespace(refresh_module_selector_status=Mock(),
                                  run_pipeline_dialog=Mock(isVisible=lambda: False),
-                                 _sync_run_dialog_translator=Mock(),
-                                 leftBar=SimpleNamespace(workbenchChecker=Mock()),
-                                 on_set_workbench_widget=Mock())
+                                 _sync_run_dialog_translator=Mock())
         MainWindow.run_imgtrans(window)
         window.run_pipeline_dialog.refresh_project_state.assert_called_once_with()
         window.run_pipeline_dialog.sync_runtime_options.assert_called_once_with()
         window._sync_run_dialog_translator.assert_called_once_with(window.run_pipeline_dialog)
         window.run_pipeline_dialog.show.assert_called_once_with()
-        window.leftBar.workbenchChecker.setChecked.assert_not_called()
-        window.on_set_workbench_widget.assert_not_called()
         window.run_pipeline_dialog.sync_runtime_options.reset_mock()
         window.run_pipeline_dialog.isVisible = lambda: True
         MainWindow.run_imgtrans(window)

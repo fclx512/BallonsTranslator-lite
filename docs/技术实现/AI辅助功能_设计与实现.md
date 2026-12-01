@@ -1,13 +1,14 @@
 # AI 辅助功能 · 设计与实现
 
-> **本文是三合一的唯一设计文档**：AI 辅助功能（标签体系 + 框级动作）与工作台（术语／剧情任务 + 泛用批量任务）。
-> 前身三份文档（AI 辅助功能规划、术语剧情工作台交接、泛用工作台规划）已删除并登记于 `scripts/audit_registry.json`，
-> 其中仍然有效的内容全部收进本文。**翻译 agent 的架构基线另见** [翻译agent化_设计方案](翻译agent化_设计方案.md)——
-> 本文只在体系总览（§2）与术语供给链（§9）处引用它。
-> 状态：标签与框级动作批次 A–D 已落地（2026-09-13 结单）；工作台与批量任务全部落地（2026-09-18）；
-> **2026-09-26 工作台语义批次**：导航收成扁平六项、批量框扩张退役、加入两个非删除待办队列、
-> 标签前台收成「两个人工待办 + 两个持久翻译指示」（旧 ID 只读兼容）——**已通过用户验收**。
-> 余项集中在 §16／§17；**改这块之前先读 §18 易错点**。代码注释里的「设计 §X」即指本文节号。
+> **本文是 AI 辅助功能的唯一设计文档**：框级动作、低置信度标签、菜单工具与泛用工作台。
+> 前身文档已删除并登记于 `scripts/audit_registry.json`，仍有效的内容收进本文。
+> **翻译 agent 的架构基线另见** [翻译agent化_设计方案](翻译agent化_设计方案.md)。
+>
+> 状态（2026-12-01）：标签体系收敛为**只有一个程序标签 `ocr_low_conf`**；人工待办、
+> 手写/拟声指示、误识别筛选器、两个待办队列与误识别批量删除**整体退役**；
+> 工作台只保留「合并相邻文本框」「简单背景修复」两个批量任务 + 取色调板 + 翻译准备；
+> 左侧常驻翻译准备侧栏已拆除，翻译准备改由 Tools 工具窗口打开。
+> 代码注释里的「设计 §X」即指本文节号。
 
 ---
 
@@ -15,441 +16,221 @@
 
 1. **不做通用 chat 对话。** 对话形态必然过度承诺：散文是合法出口 → 模型总能给出一段像样的回答 → 用户按「能说」的广度推断「能做」的广度 → 撞墙时落差极大。
    **能力边界必须由形态自证**（按钮本身就自证了边界），不能靠 prompt 里写自我限定。
-2. **AI 只做定点单轮判断，筛选与信息组装由代码承担。** 置信度、正则、几何这类确定性判据一律程序算；AI 的每次调用都是「固定 prompt 骨架 + 精选上下文 + 单一出口」。
-3. **读写分离。** AI 的写只有一个收口（翻译侧 `submit_translations`、工作台侧两个 patch 工具），且**只写草稿、零写盘**；落盘一律经人工确认。
-4. **人审查优先。** 除明确可完全放心交由代码处理的事务，都应由用户确认，不擅自修改；批量行为一律弹窗告知后果。
+2. **AI 只做定点单轮判断，筛选与信息组装由代码承担。** 正则、几何这类确定性判据一律程序算；AI 的每次调用都是「固定 prompt 骨架 + 精选上下文 + 单一出口」。
+3. **读写分离。** AI 的写只有一个收口（翻译侧 `submit_translations`、工作台侧 patch 工具），且**只写草稿、零写盘**；落盘一律经人工确认。
+4. **人审查优先。** 除明确可完全放心交由代码处理的事务，都应由用户确认；批量行为一律弹窗告知后果。
 5. **细致调整永远留给人**（措辞语气、单框间距、存疑行取舍），AI 只标注、不代劳。
 
-**已明确不做**（不再重新提议）：外部宿主与 MCP（评估结论见 §2）、通用对话／自由探索入口、把置信度分数喂给模型、标签进右侧文本区。
-「不做通用对话」是这套设计的起点，不是限制条件——§3 的标签、§5 的框级动作都是它的落地形态。
+**已明确不做**（不再重新提议）：外部宿主与 MCP、通用对话／自由探索入口、把置信度分数喂给模型、块标签进右侧文本区。
 
 ## 2. 体系总览
 
 ```text
-   项目原文 ──只读工具──▶ ┌──────────────────────┐
-                         │ 工作台会话 agent      │──两个 patch 工具──▶ 草稿表 ──人审＋Apply──▶ 落盘
-                         │ （术语／剧情两个任务） │   （只写草稿，零写盘）                │
-                         └──────────────────────┘                                       │
-                                                                                        ▼
-   人打标定靶 ──▶ 框级动作（无工具、单轮）──写回原文/译文（进全局撤销栈）        术语表 JSON ＋ 项目内 每页摘要/全局梗概
-                                                                                        │
-                                                                                        ▼
-                                                       翻译 agent（见 翻译agent化_设计方案）按页消费：术语命中 + 梗概 + 前页历史
+   项目原文 ──只读工具──▶ 工作台会话 agent ──两个 patch 工具──▶ 草稿表 ──人审＋Apply──▶ 落盘
+   （术语／剧情两个任务）                      （只写草稿，零写盘）        │
+                                                                          ▼
+                                                     术语表 JSON ＋ 项目内每页摘要/全局梗概
+                                                                          │
+                                                       翻译 agent 按页消费：术语命中 + 梗概 + 前页历史
 
-   程序筛选器（OCR 后处理钩子）──自动挂标──▶ 标签体系 ◀──人工打标── 画布四件套入口
-                                                    │
-                                                    ▼
-                                     泛用工作台的「问题清理」三个批量任务 + 两个待办队列（人审 → 一次执行 → 整批可撤）
+   OCR 分数 ──▶ 低置信度程序标签（ocr_low_conf）──▶ 画布徽标
+   人看到可疑块 ──▶ 右键「校对原文／重译」──▶ 单轮 AI 草稿 ──▶ 确认卡 ──▶ 写回（进全局撤销栈）
 ```
 
-三方分工是这套体系的骨架：**程序做筛选（零 AI 消耗）→ AI 做判断（定点单轮）→ 人做取舍（确认／驳回）**。
+三方分工：**程序做筛选（零 AI 消耗）→ AI 做判断（定点单轮）→ 人做取舍（确认／驳回）**。
 
-**MCP 评估结论（留档，不再重议）**：MCP 是传输与复用协议、不是能力；能力上限等于工具面有多大。当前两条硬需求里，R1「状态感知」项目内直接读内存更容易；R2「适时介入」是决定性的——外部宿主是拉模式，无从知道用户何时刚调完一个气泡，而「适时」的前提恰恰是应用自己知道那个时机。故不采用。
+## 3. 低置信度标签
 
-### 用户工作流与痛点（这四件事决定了上面四条总纲）
+标签 = `utils/textblock.py::TextBlock` 的 `tags` 字段（dict），随项目 JSON 自动持久化。
+当前只声明一个程序标签：
 
-| 步骤 | 用户做法 | 痛点／优化机会 |
-|---|---|---|
-| 概览 + 选默认样式 | 概览全文、选原文最常用的字体样式作项目默认样式 | 无（自述为省后续功夫）；vision 辅助样式推荐低优先、不做 |
-| 检测 + OCR | 跑管线 | — |
-| **逐页人工审校 OCR** | 误识别删除；手写字补全；错误分隔的文本合并 | 惯用检测模型**一行一框**（竖排则一列一框），**合并量极大** → 批量合并相邻框；另需给渲染留空间 → 曾做批量框扩张，**2026-09-26 已退役**（无可靠自动排版消费，见 D47） |
-| **清理原图嵌字** | 因修复管线不可控，基本纯手动 | 希望**只对「简单背景」一键纯色覆盖**，复杂背景保留手动 |
-| 术语表 + 剧情概览 | 导出原文 → 外部 agent 生成 → 一到两轮人工补充 | 项目内功能还不够好；翻译功能项太多太杂、难以判断用哪个 |
-| 审查译文 + 调样式 | 逐页审查译文、精细调字号间距 | 最费力；**最折磨：原文／译文文本量差异大 → 气泡填不满／塞不下** |
+| id | 语义 | 来源 | 界面 |
+|---|---|---|---|
+| `ocr_low_conf` | OCR 报的分数低于阈值（条目内带 `score`） | 程序 | 画布徽标（`pcfg.show_tag_badge` 可关） |
 
-**结构性观察**：把这条工作流过一遍，AI 真正非它不可的只有两处——手写字猜测、词不达意的重译；其余全部是「程序筛选 → 人看一眼 → 确认／驳回」。故本体系的定位比「AI 交互入口」更冷一档：**问题队列 + 人机确认台**。
+- **唯一写入点** `utils/block_tags.py::apply_ocr_confidence_tag`：分数取该块各行的**最差**值，由 `modules/ocr/ocr_onnx.py` 在 OCR 后写入；不覆写旧项目里人工来源的同名条目。
+- **人工编辑即知情**：原文被改写后清除该块全部程序标签（`utils/block_tags.py::prune_program_tags_after_source_edit`；写原文的框级动作直接调 `utils/block_tags.py::clear_program_tags`）。译文编辑不清。
+- **没有人工打标入口、没有待办队列、没有 `reviewed` 表态**；重跑 OCR 即刷新分数与标签。
+- 旧工程里的历史 id（人工待办、误识别、手写/拟声）**读取时忽略、原样保留不重写**——界面不显示，也不做批量迁移。`utils/block_tags.py::sorted_tag_ids` 只返回 `ocr_low_conf`。
+- 低置信度只在报分数的 OCR 引擎下出现（如 `paddleocr_v6_onnx`）；PaddleOCR-VL 生成式 OCR 没有可信分数，不会产生该标签。
 
----
+## 4. 框级动作
 
-## Part I · 标签体系与框级动作
-
-### 3. 标签数据模型
-
-标签 = `utils/textblock.py::TextBlock` 的 `tags` 字段（dict，键为类型 id），随项目 JSON 自动持久化（`to_dict` 是 `vars` 全量导出，加载侧无字段白名单，旧项目靠默认值兼容）。
-
-**类型注册表**（`utils/block_tags.py` 的 `TagDef` / `TAG_DEFS`）：**前台只有四项**——两个人工待办（`REVIEW_PENDING_IDS`）与两个持久翻译指示（`MANUAL_TAG_IDS`，即工具栏/右键菜单/快捷键的全集）；程序问题与旧 id 仍在注册表里，但没有人工打标入口。
-
-| 阶段 | id | 语义 | AI 动作出口 | 性质 | 来源 |
-|---|---|---|---|---|---|
-| OCR | `ocr_review_pending` | 我看过一眼，**稍后校对原文** | 视觉 AI 看图校正（现场即时入口，不要求先挂它） | 疑点 | 人工 |
-| 翻译 | `trans_review_pending` | **稍后重译** | 结合上下文重译（现场即时入口，同上） | 疑点 | 人工 |
-| OCR | `handwritten` | 手写体且 OCR 几乎不可识别 | 翻译指令：结合上下文猜内容 | 指示 | 人工 |
-| 翻译 | `onomatopoeia` | 无实际含义，按发声直译 | 翻译指令：发声直译 | 指示 | 人工 |
-| OCR | `ocr_low_conf` | 程序判定的内容不准确／缺失（带 `score`） | 视觉 AI 看图校正（现场入口不要求先挂它） | 疑点 | **程序**（人工来源的旧条目读侧算「稍后校对」） |
-| OCR | `ocr_misread` | 程序按正则判定的四类误识别 | **无**（AI 看图也认不出「纯数字框是什么内容」） | 疑点 | **仅程序**（`program_only`） |
-| 翻译 | `trans_confusing` / `trans_polish` | 旧项目的译文疑点（两个并存也只算一条） | 读侧归一为一条「稍后重译」 | 疑点 | 人工（**只读兼容**） |
-
-**旧 ID 兼容契约（2026-09-26）**：人工来源的 `ocr_low_conf` 读作「稍后校对」，`trans_confusing`／`trans_polish` 读作同一条「稍后重译」——徽标也跟着归一（`utils/block_tags.py::sorted_tag_ids` 里的 `_display_id`，同一个待办不画两条）。**加载时不静默重写整本项目**：只在用户真去取消那条待办时顺手清旧 id（`utils/block_tags.py::set_manual_tag` 的 `_clear_legacy_review`），所以**人工写入口只有 `set_manual_tag`／`toggle_on_blocks` 一个**（工具栏、右键菜单、饼菜单、快捷键全走它）。
-
-**条目形态**：`{"source": "program"|"manual"|"ai", ...}`，扩展字段随类型语义自由携带、不进注册表——`score`（OCR 分数，**只存不喂 AI**）、`subtypes`（误识别子类型）、`reviewed`（审阅表态）。
-
-**两类标签的区分**（决定了审阅语义）：**疑点标签**是一次性任务，AI 处理并确认后消除；**指示标签**是块的持久属性，处理不消除，且会被**批量管线翻译消费**（`modules/translators/trans_agent.py` 组装块 prompt 时纳入其指示标签）——标签体系由此不止是疑点队列，还是**逐块翻译指令的载体**。
-
-**多标签共存**：异类按阶段各自消费、互不干扰；同类并挂取更保守动作（迷惑 + 润色并存按迷惑处理）。
-
-**程序专用标签（`program_only`）**：「误识别文本」不进标签工具栏、不进右键菜单、不进自定义菜单可选列表——判据是这条声明，**不是 `source`**（`ocr_low_conf` 的 source 同为 program，却仍可人工打标）。
-⚠️ 它挡的是**菜单入口**，不是全量注册点：`ui/mainwindow.py::MainWindow` 仍会对 `TAG_REGISTRY` 全量注册快捷键盘位（当前不可达，因为默认快捷键表与 `ui/context_menu_config.py::DEFAULT_ORDER` 都不含该 id）。新增这类标签时要连这个注册点一起检查。
-
-**审阅表态 `reviewed`**（`utils/block_tags.py::set_tags_reviewed`）：布尔、**可逆**、**粒度＝一条程序问题**（带 `tag_id`；不传是旧调用方的块级全量语义）。驳回后条目仍在，**从活动集合移除**但不从队列消失；挂标处对带 `reviewed` 的条目跳过，故**重跑 OCR 不会让驳回复活**。
-粒度必须收到「一个问题」上（2026-09-26 修订，原为块级）：否则驳回一条误框误报会把同一块的低置信度建议一起永久冻结，两轴再也分不开。`utils/block_tags.py::_program_entry_writable` 的重算防覆写仍是逐标签的——它尊重「人工误报」的驳回记忆，但不阻止同块其它问题重新计算。
-状态模型只有这一个持久表态字段——**不存在「已确认通过」态，未驳回即待处理**。
-
-**活动待处理问题**（`utils/block_tags.py::active_review_ids` / `has_active_review` / `iter_active_review_blocks`）是「还有没有活要干」的唯一判据，E/Q 跳转、右键菜单可用性都由它给答案（**不再用 `if blk.tags`**）。它**不含持久翻译指示**：手写字／拟声词处理完也不消失，拿它当跳转靶子会把用户反复送回同一批块；也不含已驳回与被人工改过原文而失效的条目。
-
-**人工编辑即知情**：人工改写某块**原文**后，清除该块全部程序标签（整条删除、不区分是否带 `reviewed`），不做自动重判；**译文编辑不清**（两个程序标签判的都是原文的 OCR 结果）。落点：原文面板链路走 `utils/block_tags.py::prune_program_tags_after_source_edit`，写原文的框级动作命令直接调 `utils/block_tags.py::clear_program_tags`。标签不进撤销栈——撤销文本编辑不会恢复被清标签（可接受：重跑 OCR 会重算）。
-
-### 4. 程序筛选器
-
-**落点＝OCR 后处理钩子**：`ui/module_manager.py` 对 `modules/ocr/base.py::OCRBase` 注册一次即覆盖全部 OCR 模块（`register_postprocess_hooks` 是 classmethod，含零标签的 LLM OCR），零遍历代码。
-**回调必须短路 `none_ocr`**：钩子遍历在 `run_ocr` 的 none_ocr 分支之外，而 none_ocr 的语义是「保留已有文本」，不短路会在「用户选择不 OCR」的项目上凭空挂出一批空文本／纯符号标签。
-
-**四类判定**（`utils/block_tags.py::classify_misread_text`，存条目内 `subtypes`，一块可命中多类）：
-
-- `empty` 空文本（单独短路，否则「无假名无汉字」会被空块平凡命中、把队列灌满）；
-- `numeric` 纯数字；`symbolic` 纯符号；`no_japanese` 无假名无汉字（疑似 OCR 乱码，**会误伤漫画中真实存在的拉丁文本**——英文拟声词、外来语，这正是「人审查误杀」的必要性所在，也是四类里最需要人工过滤的一类）。
-
-数字判据刻意**不用** `str.isdigit()`／`str.isalnum()`：两者都把 `①`（Unicode 类别 No）算作数字，会让「纯符号」漏判；`str.isdecimal()` 恰只认十进制数字。
-
-**误框队列口径**（工作台「可疑框清理」的数据源，`utils/block_tags.py::iter_misread_blocks`）：带 `ocr_misread` 标签的块，**按块去重**；`ocr_low_conf` **不进这个队列**——它的出口是框级「校对原文」动作，以及在「原文待校对」页单独一区的**程序建议**（`utils/block_tags.py::has_ocr_suggestion`）。`待处理计数 = 队列内块数 − 已驳回块数`（`utils/block_tags.py::misread_queue_summary`）。
-
-**置信度现状**：分数已透传并落 `score` 字段（本地两个 OCR 模型本来就在算，只是过去算完即弃）；`modules/ocr/ocr_llm_api.py` 的 LLM OCR 无真置信度，宁缺勿滥。
-**分档阈值仍是未落地项**（见 §17）：现只有猜测值，且**没有设置入口**；不同模型的分数分布不可横向比较，阈值须按模型分设、按实机分数分布定。方向明确：**分数存下来做分档标注（信息无损），而不是调高硬丢弃阈值**（调高会直接丢行导致缺文本）。
-
-### 5. 框级动作
-
-**结构比翻译 agent 更轻一级**：**无工具、单轮、预组装上下文、固定出口**。边界不靠 prompt 自我限定，靠「根本没有工具」在结构上保证。
-三方分工：人给靶心（打标选动作）→ 代码按固定规则组装信息包（该框原文／图裁剪、同页相邻块、页摘要与全局梗概、术语表命中项）→ AI 只做单轮判断。
+结构比翻译 agent 更轻：**无工具、单轮、预组装上下文、固定出口**。
 
 | 动作 | 出口 | 上下文 |
 |---|---|---|
-| 疑难 OCR（视觉 AI 看图猜内容） | 草稿就地确认后写回**原文** | 块图裁剪 + 上下文 |
-| 单块重译（按术语表与前后文重译） | 草稿就地确认后写回**译文** | 同页邻近块 + 术语命中 |
+| `act_ocr_fix` 疑难 OCR（视觉 AI 看图猜内容） | 确认后写回**原文** | 块图裁剪 + 相邻块 + 页面/剧情上下文 |
+| `act_retranslate` 单块重译 | 确认后写回**译文** | 相邻块 + 术语命中 + 上下文 |
 
-- **两个动作对任何单选块都开放**（2026-09-26，交接 §4.1）：现场看到可疑就走「校对原文／重译」，**不需要先挂任何标签**——挂标曾是前置动作，等于让用户先做一遍分类才准用 AI，现改为标签只服务「稍后处理」与持久指示。
-- **动作 → 清哪些记录**：`utils/block_actions.py` 的 `BlockActionDef.consumes` 声明应用这份草稿后算处理完的问题 ID（含旧 id，好让老项目的旧标记也一次清掉）。`ocr_misread` 不在任何 `consumes` 里——AI 看图也认不出「纯数字框是什么内容」，它只有人工审阅这一条出口。持久翻译指示也不在 `consumes` 里：处理原文不消除手写／拟声指示。
-- **注册表驱动**：`utils/block_actions.py` 是动作注册表 + vision 调用 + 选中跟随工具栏的载荷组装；执行器 `ui/block_action_runner.py`、确认卡 `ui/block_action_card.py`、写回撤销命令 `ui/textedit_commands.py::ApplyBlockTextCommand`（**进全局撤销栈**）。
-- **动作在白名单内**：每加一项必须有唯一明确出口；「自由提问」入口永不添加（防打标入口膨胀成第二个聊天框）。
-- **视觉 profile 依赖**：需要 `vision_support` 点亮的 profile；无可用时明确引导用户点亮。
-
-### 6. 入口与展现
-
-**四件套，各司其职**（打标是轻量元数据，**不进撤销栈**——误点再点即撤，进栈只制造噪音）：
-
-入口按「现场处理 / 稍后处理 / 持久指示」分工（2026-09-26 收口，交接 §4.1）：
-
-| 入口 | 定位 | 落点 |
-|---|---|---|
-| 选中跟随浮动工具栏 | 选中态常驻主入口：单选即出**现场处理两钮**（校对原文／重译），另有四个人工标记钮（稍后校对／稍后重译／手写字／拟声词） | `ui/tag_toolbar.py`；显示/重锚由 `ui/canvas.py::Canvas` 的选中变化信号驱动 |
-| 右键命令 / 饼菜单 | 不改变焦点的最短路径：同一批固定项（两个现场动作 ＋ 四个标记） | `ui/context_menu_config.py::COMMAND_REGISTRY` |
-| 画布徽标 | 静息态状态显示（`pcfg.show_tag_badge` 开关）；旧人工待办 id 归一到新 id，同一件事只画一条 | `ui/textitem.py::TextBlkItem` 的 `refresh_tag_badge`（全仓唯一组装标签列表处） |
-| 跨页跳转（E／Q） | 「上一个／下一个**活动待处理问题**」，与徽标配合成「扫过去 → 跳过去 → 处理掉」的闭环；靶子不含持久翻译指示与已驳回条目 | `ui/mainwindow.py::MainWindow` 的 `jump_to_tagged_block` |
-| 快捷键 | 记为 `tag_<id>` 四项（旧 id 与程序专用标签不占键位），统一走 `set_manual_tag`／`toggle_on_blocks` | `ui/configpanel.py::DEFAULT_SHORTCUTS`、`ui/mainwindow.py::MainWindow` 的 `_install_shortcuts` |
-
-**撤销一致性**：接受 AI 草稿时，「文字写回」与「问题记录出队」必须是**同一条撤销命令**（`ui/textedit_commands.py::ApplyBlockTextCommand` 的 `consumed_tags`）——否则会出现「文字退回去了、待办却永久丢了」的无声状态。持久翻译指示不在这条清除范围里。
-
-**徽标行为不受 `reviewed` 影响**：驳回只在工作台界面与跨页跳转里呈现，画布照常显示该块的标签徽标。
-
-### 7. Part I 落点与测试护网
-
-| 关注点 | 落点 |
-|---|---|
-| 类型注册与读写 | `utils/block_tags.py`（`TagDef`／`TAG_DEFS`／`set_tag`／`remove_tag`）；**人工写入口唯一**＝`utils/block_tags.py::set_manual_tag`／`toggle_on_blocks` |
-| 程序挂标 | `utils/block_tags.py::apply_ocr_confidence_tag`、`utils/block_tags.py::apply_misread_tag` |
-| 审阅与清理 | `utils/block_tags.py::set_tags_reviewed`（带 `tag_id`）／`clear_program_tags`／`prune_program_tags_after_source_edit` |
-| 活动问题查询 | `utils/block_tags.py::active_review_ids`／`has_active_review`／`iter_active_review_blocks` |
-| 误框队列查询 | `utils/block_tags.py::iter_misread_blocks`／`misread_queue_summary`／`misread_subtype_counts` |
-| 待办队列查询 | `utils/block_tags.py::has_ocr_review_pending`／`has_trans_review_pending`／`has_ocr_suggestion` |
-| 框级动作 | `utils/block_actions.py`＋`ui/block_action_runner.py`＋`ui/block_action_card.py`＋`ui/textedit_commands.py::ApplyBlockTextCommand` |
-| 标签工具栏 | `ui/tag_toolbar.py`、`ui/textitem.py`、`ui/context_menu_config.py` |
-
-**测试**：`tests/test_block_tags.py`（挂标三分支／`reviewed` 粒度／四类判定／新旧 id 兼容与活动问题查询）、`tests/test_tag_toolbar.py`（四项前台标记、单选即出两个现场动作、程序专用标签不出现在入口）、`tests/test_tag_prune_on_source_edit.py`（D29 两条链路的接线）、`tests/test_block_actions.py`（动作注册与 `consumes` 契约）。
-
-⚠️ **新增一个标签类型必须同步四处**：`utils/block_tags.py` 的 `TAG_DEFS`、`ui/context_menu_config.py` 的 `DEFAULT_ORDER`、`translate/zh_CN.ts`、`tests/test_tag_toolbar.py`（`_merge_default_order` 会把新条目自动补进老用户的右键菜单，所以「加进 DEFAULT_ORDER」是必要条件）。
-**但标签进注册表 ≠ 进前台**（2026-09-26）：前台集合是白名单（`utils/block_tags.py::MANUAL_TAG_IDS`），工具栏、右键菜单、快捷键都按它生成——只要没加进白名单，它就是个纯数据/只读兼容 id（旧 `trans_confusing`／`trans_polish` 与程序问题就是这一类）。给程序问题开人工入口时也别绕开这条：工作台是它们的审阅面。
-
----
+- **两个动作对任何单选块都开放**，不需要先挂标签；入口只有画布右键菜单（`ui/context_menu_config.py`）。
+- 注册表 `utils/block_actions.py::ACTION_REGISTRY`；执行器 `ui/block_action_runner.py`；确认卡 `ui/block_action_card.py`；写回撤销命令 `ui/textedit_commands.py::ApplyBlockTextCommand`（**进全局撤销栈**）。
+- `BlockActionDef.consumes` 只声明应用后清哪条问题记录：原文校正清 `ocr_low_conf`；重译不清任何记录。
+- 视觉动作依赖 `vision_support` 点亮的 LLM Profile，无可用时明确引导用户配置。
 
 ## Part II · 菜单工具
 
-### 8. 容器与菜单入口
+### 5. 容器与菜单入口
 
-容器＝`ui/glossary_agent_panel.py::GlossaryAgentPanel`。2026-10-22 起桌面端使用 `menu_mode`，隐藏旧七项导航，由 `ui/mainwindow.py::open_workbench_tool` 在持久的非模态工具窗口中选择单个任务。左栏工作台只呈现翻译准备，菜单“翻译资料”也打开这一侧栏；任务、范围和启动归底部“运行”的 `ui/run_pipeline_dialog.py::PipelineRunDialog`。准备页由 `ui/glossary_agent_panel.py::TranslationPreparationPanel` 固定承载，初始化后不再移动；工具容器唯一持有 worker 与草稿写入口，两个视图可同时可见，主窗口 owner 不变，固定两行导航保留给兼容调用和旧演练台。各工具的标题、候选／草稿、操作区与活动记录仍保留，批量执行前仍走既有告知弹窗。关窗口会收起审批预览、解除取色，切工具与重开窗口不销毁草稿。
-「批处理与审批是同一任务的两端，不分家」——D20 定的就是这个。
+容器＝`ui/glossary_agent_panel.py::GlossaryAgentPanel`，桌面端以 `menu_mode=True` 放在持久的非模态工具窗口中，由 `ui/mainwindow.py::open_workbench_tool` 打开单个工具。
 
-**工具编号**（`ui/glossary_agent_panel.py::WORKBENCH_ORDER` 保留稳定编号，不再表示必做流程）：
-① 可疑文本框清理 → ② 合并相邻文本框 → ③ 原文待校对 → ④ 简单背景修复 → ⑤ 取色调板 → ⑥ 翻译准备（术语 ＋ 剧情）→ ⑦ 译文待重译。
+`ui/glossary_agent_panel.py::WORKBENCH_ORDER`（导航顺序，仅兼容保留；菜单模式隐藏导航）：
 
-菜单归属：①②④ 在“工具 → 批量处理”，③⑦ 在“工具 → 待办”，⑥ 是“翻译资料”，⑤ 是“取色与角色”。字体样式管理／整本对齐／整理换行归“文字与样式”，路径重排／无字图配对归“页面与图像”，软键盘仍是同菜单下的开关。无字图配对独立导出素材，主程序使用工程修复图或原图合成结果。取色入口同时放在文字颜色旁，说话人赋名放在取色工具中，仍只生成建议。
+1. 合并相邻文本框
+2. 简单背景修复
+3. 取色调板
+4. 翻译准备（术语 ＋ 剧情）
 
-**两类队列的机制不同，别互相套用**：
+菜单归属（`ui/mainwindowbars.py::TitleBar`）：合并与简单修复在「工具 → 批量处理」，翻译准备是「翻译资料」，取色是「取色与角色」。翻译准备不再有左侧常驻侧栏，也不再在侧栏宽度上做动画。
 
-| # | 任务 | 性质 | 数据侧 | 出口 |
-|---|---|---|---|---|
-| ①②④ | 批量任务 | 只读 `plan` ＋ 整批 `apply` ＋ 版本快照 | `ui/workbench_tasks.py` 的 `MisreadTask`／`MergeTask`／`SimpleInpaintTask` | 勾选 → D27 告知窗 → 执行（可整批撤回） |
-| ③⑦ | 待办队列 | **没有删除、没有整批写回、没有版本** | `ui/workbench_tasks.py` 的 `OcrReviewTask`／`TransReviewTask` | 「跳画布」／「直接开同一张确认卡」（两条并列的现场处理出口）与「从列表移除／忽略」 |
-| ⑥ | 翻译准备 | 一个入口，两块**独立草稿**与显式应用 | `ui/glossary_agent_panel.py::GlossaryAgentWorker` | 同一「应用草稿…」同时提交两份草稿（不进批量撤销池） |
+**两类工具机制不同**：
 
-③ 的分区（`ui/workbench_tasks.py::ReviewSection`）：**人工记下的**在前（用户明确承诺的工作，可取消记录），**程序低置信度建议**在后（可安全忽略，不冒充用户承诺）。程序建议只在真报分数的 OCR 引擎下出现——缺分数不编造 0.6，也不当"低"处理。⑦ 只列人工待办，**不假装能自动检测词不达意**，也不与长度比例混成 AI 判断。
+| 工具 | 性质 | 数据侧 | 出口 |
+|---|---|---|---|
+| 合并 / 简单背景修复 | 只读 `plan` ＋ 整批 `apply` ＋ 版本快照 | `ui/workbench_tasks.py::build_batch_tasks` 建出的 `MergeTask`／`SimpleInpaintTask` | 勾选 → D27 告知窗 → 执行（可整批撤回） |
+| 翻译准备 | 一个入口，两块**独立草稿**与显式应用 | `ui/glossary_agent_panel.py::GlossaryAgentWorker` | 同一「应用草稿…」同时提交两份草稿（不进批量撤销池） |
 
-**计数口径**：桌面端在打开工具菜单时，经 `ui/glossary_agent_panel.py::tool_count` 只统计两类人工待办；程序建议不冒充人工承诺，也不混加块／组／页。批量候选数量在具体工具打开或刷新时由只读规划计算，菜单模式不为隐藏导航扫描整本。兼容导航仍通过 `ui/workbench_tasks.py::count_label` 和 `ui/glossary_agent_panel.py::_CHEAP_COUNT_TASKS` 保留原计数口径。`canvas.content_modified` 继续把已规划列表标为可能过时；工具没有执行顺序门禁。
+**队列刷新＝惰性查询**：面板持「标脏任务集」，切到某任务时才跑它的只读 `plan`；批量写回与回滚后重新标脏。过时提示只在已规划过的页上亮灯，出口是各页刷新钮（`ui/workbench_batch_view.py::BatchTaskView`）。
 
-**队列刷新＝惰性查询**：面板持一个「标脏任务集」，切到某任务时才跑它的只读 `plan`；批量写回与回滚后把所有任务重新标脏。过时提示（「列表可能过时」）只在已规划过的页上亮灯，出口是各页刷新钮（`ui/workbench_review_view.py::ReviewQueueView` 与批量视图同款口径）。
+**空态与原因可见**：`plan` 除 `rows/summary/options_hint` 外可返回 `detail`，由批量视图显示为独立说明行；各引擎的 `skipped` 原因码经 `ui/workbench_tasks.py::_format_skipped` 聚合成「跳过：N 页 · 原因」。
 
-**空态与原因可见**（2026-09-26）：`plan` 除 `rows/summary/options_hint` 外可返回 `detail`，由 `ui/workbench_batch_view.py::BatchTaskView`（或 `ui/workbench_review_view.py::ReviewQueueView`）显示为页面上的独立说明行（原先藏在 summary 的 tooltip 里）；各引擎的 `skipped` 原因码经 `ui/workbench_tasks.py::_format_skipped` 聚合成"跳过：N 页 · 原因"文案（原因码仍是引擎常量、工作台层映射，不改码值）。可疑框队列的 `detail` 照实说明来源＝OCR 后处理规则、列表为空的四种可能（未跑 OCR／已关闭／none_ocr／无命中）——项目里没有"OCR 已运行"标记，不做伪判定。
+**入口与跳转**：`ui/mainwindow.py::on_workbench_jump` 走含脏页惰性重渲的页链路并隐藏工具窗口。主窗口持有容器 owner；审批预览以原比例显示在画布浮层。
 
-**入口＝工具菜单**（`ui/mainwindowbars.py::TitleBar`），跳转走 `ui/mainwindow.py::on_workbench_jump` 并隐藏工具窗口，继续复用含脏页惰性重渲的页链路。主窗口持有工具容器的 owner 引用，批量落盘、取色与审批预览始终寻址主窗口；准备侧栏的独立活动区只接收准备任务的日志，两个视图共用一个 worker 和停止口。翻译准备侧栏宽度为 340；其他工具窗口初始尺寸 680×650，审批图仍以原比例显示在画布浮层。
+**空态限制**：判据 `ui/glossary_agent_panel.py::has_project`（`proj.directory` 非空）；面板根是 QStackedWidget，page 0 空态、page 1 内容页。
 
-**空态限制**：判据 `ui/glossary_agent_panel.py::has_project`（`proj.directory` 非空）；面板根是 QStackedWidget，page 0 空态提示页（objectName `WorkbenchEmptyHint`）、page 1 内容页 ⇒ 空态时天然禁用全部交互。刷新点在 `ui/mainwindow.py::MainWindow` 的 `openDir`／`openJsonProj` 成功路径末尾。
+### 6. 术语表与剧情供给链
 
-### 9. 术语表供给链
-
-术语表是**项目级一致性资产**，三方共治：提取器供给、人工编辑裁决、agent 翻译消费。这是读写分离的自然延伸——**agent 不直接写术语表文件**。
+术语表是**项目级一致性资产**：提取器供给、人工编辑裁决、agent 翻译消费。**agent 不直接写术语表文件**。
 
 ```text
-词频预填充（零 AI）／agent 会话整合候选  ──▶ 草稿表（带来源标记，只落内存草稿）
+词频预填充（零 AI）／agent 会话整合候选 ──▶ 草稿表（带来源标记，只落内存）
                                                 │ 人工编辑／裁决冲突行
                                                 ▼
                                     「Apply draft…」唯一落盘出口
-                                       ├── 术语 json（utils/config.py::ModuleConfig 的 llm_glossary_path）
+                                       ├── 术语 json（ModuleConfig.llm_glossary_path）
                                        └── 剧情：项目内存（随项目保存）
-                                                │
-                        ┌───────────────────────┼───────────────────────┐
-                 编排器自动注入保底        按需全表查询（工具）      出口校验·术语残留检测
-                 （翻译 agent，见其文档）  （翻译 agent）           （翻译 agent 校验器）
 ```
 
-- **草稿保护（不要破坏的契约）**：`modules/context_agent/draft.py` 的 patch 规则——用户手编行（origin=user）与基底行（origin=existing）**受保护**，AI 提议冲突时返回 conflict 行而不是应用，AI 只能改自己创建的行。`origin` 三态经 `ui/glossary_agent_panel.py` 的展示映射为 base／AI／you 显示并着色。**不要把「AI 直接覆盖用户行」当优化点——这是设计。**
-- **两个使用时机**：翻译前（通读 src 产候选，人工校对后入库）；翻译后（基于实际 src/trans 整合，准确度更高）。
-- **沉淀回流**：整本翻译完成后用频次统计对**本次新产生的译文**跑增量统计（出现 ≥2 次且译法一致）产候选，带来源标记进草稿表、人工确认才入库。设计取向是**拉模式**（打开工作台时载入数据为草稿基底），不做后台常驻统计线程。
-- **翻译准备**：`ui/glossary_agent_panel.py::_on_prepare` = 词频 prefill（零 AI）+ 组合 AI 指令（补术语 + 补缺失摘要 + 更新梗概）。属耗时／耗费操作，执行前经确认弹窗说明步骤与 API 花销；「不再询问」写 `workbench_confirm_costly`（默认 True），恢复入口在设置面板「应用 → Workbench」。
+- **草稿保护**：`modules/context_agent/draft.py` 的 patch 规则——用户手编行（origin=user）与基底行（origin=existing）**受保护**，AI 提议冲突时返回 conflict 行；**不要把「AI 直接覆盖用户行」当优化点**。
+- 两个使用时机：翻译前（通读 src 产候选）；翻译后（基于实际 src/trans 整合）。沉淀回流用频次统计产候选，人工确认才入库。
+- 翻译准备：`ui/glossary_agent_panel.py` 的 `_on_prepare` = 词频 prefill（零 AI）+ AI 指令（补术语 + 补缺失摘要 + 更新梗概）。属耗时/耗费操作，执行前经确认弹窗；「不再询问」写 `workbench_confirm_costly`，恢复入口在设置面板「Workbench」。
+- 剧情数据：每页摘要存 `proj._image_info[页名]["llm_visual_summary"]`，全局梗概存项目 `llm_compact_memory`（键常量在 `modules/context_agent/story.py`）；翻译时是否注入由 `ModuleConfig.llm_story_context` 控制。
+- 已知缺口：全书视野。现有多轮只读工具读完全书需 ≥19 次调用，结构性做不到；修法是启动前预取全书原文注入会话（待办，见 §9）。
 
-### 10. 剧情摘要数据流
+### 7. 线程模型（契约，改动前必读）
 
-| 数据 | 存储位置 | 写入时机 |
-|---|---|---|
-| 术语表 | json 文件，路径取 `utils/config.py::ModuleConfig` 的 `llm_glossary_path` | 工作台 Apply（`ui/glossary_agent_panel.py::GlossaryAgentPanel`）；翻译设置区 Browse 只改路径 |
-| 每页剧情摘要 | `proj._image_info[页名]["llm_visual_summary"]`（键常量 `modules/context_agent/story.py::PAGE_SUMMARY_KEY`） | 工作台 Apply → 随项目保存持久化 |
-| 全局梗概 | `proj` 的 `llm_compact_memory`（`modules/context_agent/story.py::SYNOPSIS_KEY`） | 同上。**注意**：曾因 setattr 不落 `to_dict` 导致「保存即丢」，已修 |
-| 翻译时用不用剧情 | 布尔开关 `utils/config.py::ModuleConfig` 的 `llm_story_context` | 翻译设置区 checkbox |
-| 草稿（内存态） | `modules/context_agent/draft.py::GlossaryDraft`／`modules/context_agent/draft.py::StoryDraft`，worker 线程内为权威副本 | 打开面板时从上述存储载入基底 |
+`ui/glossary_agent_panel.py::GlossaryAgentWorker` 是 QObject，`moveToThread` 到自有 QThread。**只能经信号／槽执行（跨线程 QueuedConnection）**——直接方法调用会在主线程同步执行，长任务冻结 UI。
 
-**已知缺口（待办）**：全书视野。现有实现是多轮只读工具（读页工具单次上限 5 页、单结果 24000 字，轮数软限 12）⇒ 读完全书 94 页需 ≥19 次调用，**结构性做不到**。修法是启动前预取全书原文注入会话 + 页名格式归一化（AI 输出时按映射还原）；规模可行（全书原文实测仅 8756 字）。见 §17。
+- 面板 → worker 的入口全部是 `*_requested` 系列信号；**唯一例外**是 `request_stop`（只写取消标志）。
+- worker → UI 是单向信号刷新；UI 永不直接读 worker 状态（busy 判据是布尔字段，GIL 下安全）。
+- **批量/跨页回调按 `(pagename, block_idx)` 寻址，不得持有块对象引用**——跨页期间用户可能切页，块对象会重建。
+- worker 懒创建（面板 showEvent 且已打开项目）；项目切换时先 shutdown 再按需重建。
+- 翻译 agent 跑在管线线程，与本面板无关，不要耦合。
 
-### 11. 线程模型（契约，改动前必读）
+### 8. UI 结构与 i18n
 
-`ui/glossary_agent_panel.py::GlossaryAgentWorker` 是 QObject、`moveToThread` 到自有 QThread。**它通过信号／槽（跨线程自动 QueuedConnection）执行，不能直接方法调用**——直接调用会在调用者（主）线程同步执行，长任务冻结 UI（历史 bug，已修）。
+- **面板底色**：内容页与任务页（objectName `WorkbenchSurface`）涂 `@emptyContentBackgroundColor`；规则在 `config/stylesheet.css`「泛用工作台」段。
+- **底部状态条**：`ui/glossary_agent_panel.py::WorkbenchStatusLabel` 显示当前任务最近状态；「活动记录」展开近期记录（纯文本插入，最多 200 块）。项目切换清空。
+- **审批预览浮层**（D44，`ui/workbench_preview.py::WorkbenchPreviewPanel`）：in-window child of `MainWindow.centralStackWidget`，拖标题条移动、四边四角拉伸。尺寸随图自适应（上限 620×520），用户调过尺寸后不再自动改。**临时浮层，不设关闭钮**：点画布或 Esc 即关；换任务/重规划也关。**默认 100% 原比例**，滚轮以光标为锚点缩放、左键拖拽平移、双击适应窗口。
+- **容器底色必须先开 `WA_StyledBackground`**：纯 `QWidget` 不上屏 QSS 的 background/border，`ui/glossary_agent_panel.py` 的 `_styled` 统一打开；漏了规则静默失效。
+- **表格样式**：「Item views: tables」段是 Windows 10/11 原生 style 绘制分歧的修复，不要移除。
+- 所有颜色走主题占位符（`ui/misc.py::build_stylesheet_from_dict` 替换），禁止硬编码。
+- **i18n**：实例方法内的 `self.tr()` 正常走扫描；模块级翻译表在字面量定义处用 `QCoreApplication.translate` 显式标注上下文。
 
-- 面板 → worker 的入口全部是 `*_requested` 系列信号（`instruction_requested`／`prefill_requested`／`glossary_edit_requested`／`glossary_remove_requested`／`synopsis_edit_requested`／`summary_edit_requested`／`summary_remove_requested`／`glossary_apply_requested`／`story_apply_requested`），在 `ui/glossary_agent_panel.py::GlossaryAgentPanel` 的接线处连接。
-- **唯一例外**：`request_stop` 直调（只写取消标志，越早生效越好）。
-- worker → UI 是单向信号刷新（`log_line`／`glossary_synced`／`story_synced`／`round_finished`／`round_failed`／`applied`／`busy_changed`）；UI 永不直接读 worker 状态（busy 判据是 worker 的布尔字段，GIL 下安全）。
-- **批量 worker 的回调寻址原则**：批量／跨页编排的完成回调必须按 `(pagename, block_idx)` 寻址，**不得持有块对象引用**——跨页处理期间用户可能切页，块对象会重建。
-- **日志落点**：worker 日志与任务回执保留任务归属，底部默认只显示当前任务最近状态。展开活动记录可阅读所有任务的最近 200 个文本块；超过上限丢最旧内容，用户向上阅读时新消息不强制滚到底部。项目切换清空旧项目记录。
-- worker 生命周期：懒创建（面板 showEvent 且已打开项目）；项目切换时先 shutdown 再按需重建。
-- **翻译 agent 路径的线程语义不同**：它跑在管线线程（`ui/io_thread.py`），与本面板无关，不要耦合。
-- **流式能力当前无消费方**：`modules/translators/trans_agent.py::AgentTranslator` 的 `_agent_chat` 支持 `on_delta` 流式回调、`modules/context_agent/session.py::run_agent_session` 也有 `stream_cb` 参数，但**砍掉 Chat（D19）之后没有任何调用方传入**——两条链路都是非流式。将来若要恢复逐字显示，接这里即可（`modules/translators/trans_agent.py::_consume_agent_stream` 已实现增量聚合与端点不兼容时的自动降级）。
+### 9. 泛用工作台：两个批量任务
 
-### 12. UI 结构与 i18n
-
-- **面板底色**：内容页与各任务页（objectName `WorkbenchSurface`）涂 `@emptyContentBackgroundColor`（比画布页深一档）以保持与主页面的边界，页内 QLabel 显式透明透出底色；规则在 `config/stylesheet.css`「泛用工作台」段。
-- **底部状态条**：`ui/glossary_agent_panel.py::WorkbenchStatusLabel` 显示当前任务最近状态，长文本省略并保留全文 tooltip；「活动记录」切换完整近期记录的可见性。`ui/glossary_agent_panel.py::_append_log` 使用纯文本插入，避免模型回复中的 HTML 被解释为界面内容。翻译准备与调板分别署名，批量撤销仍只在有版本的批量页出现。
-- **审批预览浮层**（D44，`ui/workbench_preview.py::WorkbenchPreviewPanel`）：in-window child of `MainWindow.centralStackWidget`（与 `ui/custom_widget/rail_dock_panel.py::RailDockPanel` 同款做法：跟着窗口走、盖在画布页上），拖标题条移动、四边四角拉伸。**尺寸随图自适应**（图片 + 标题条 + 边距，上限 620×520：单气泡截图 134×43 不该泡在满屏空底里白占画布），用户调过尺寸之后就不再自动改。**它是临时浮层，不设关闭钮**：点画布（宿主区域）或 Esc 即关（换任务／重规划也关——旧图对应的行可能已经不存在了），这两个关法都不吞事件，画布自己的 Esc 语义不受影响。**默认 100% 原比例**（D23 的口径不变），滚轮以光标为锚点缩放、左键拖拽平移、双击「适应窗口」。标题只报「哪一页的哪个框」（`ui/workbench_tasks.py::row_caption`，各任务按自己的行粒度覆盖）——图尺寸对审阅没有意义。原先它嵌在任务页里（固定 120~280px 高）——大图看不全，用户实测 433×395px 就被截，故搬出。
-- **容器底色必须先开 `WA_StyledBackground`**：纯 `QWidget` 不上屏 QSS 的 background／border，`WorkbenchSurface`／`WorkbenchTaskNav`／`WorkbenchStatusBar` 都经 `ui/glossary_agent_panel.py::_styled` 打开（仓库既有做法见 `ui/tag_toolbar.py`）。**不加这一句，那几条底色／分隔线规则静默失效**——离屏截图看不出（离屏连字体库都是空的），只能实机看。
-- **表格样式**：`config/stylesheet.css`「Item views: tables」段（QTableWidget／QHeaderView::section／QTableCornerButton 全套主题化）**是 Windows 10/11 原生 style 绘制分歧的修复**（Win10 windowsvista 与 Win11 windows11 画法不同导致表格融入背景）——不要移除。
-- **Origin 列**只读、文字按来源着色（base 灰／AI 强调色／you 绿，走 `ui/misc.py` 的主题变量解析，同步时计算——主题切换后需下次同步才刷新，可接受）。
-- 所有颜色走主题占位符（`ui/misc.py::build_stylesheet_from_dict` 替换），禁止硬编码色值。
-- **i18n**：面板实例方法内的 `self.tr()` 正常走扫描；模块级翻译表（`ui/glossary_agent_panel.py` 的 `_STOP_REASONS`／`_ORIGIN_LABELS` 等）在字面量定义处用 `QCoreApplication.translate` 显式标注上下文。同步命令 `python scripts/ts_auto_fill.py --fill-missing --apply`，译文手工补（注意 XML 转义差异：脚本写 `"`、手工用 `&quot;`）。
-
-### 13. 泛用工作台：三个批量任务 ＋ 两个待办队列
-
-**批量任务**是同一形状：只读 `plan` ＋ 整批 `apply`（+ 需要时出审批材料）。界面只做三件事——调 `plan` 填列表／算数字 → 收勾选 → 把标识传回 `apply`。
-**界面不写几何、不碰 `proj.pages`、不绕开 `ui/batch_ops.py`**；引擎不塞 UI 逻辑（这样才好被裸脚本调用做复算）。
+**批量任务是同一形状**：只读 `plan` ＋ 整批 `apply`（+ 需要时出审批材料）。界面只做三件事——调 `plan` 填列表/算数字 → 收勾选 → 把标识传回 `apply`。**界面不写几何、不碰 `proj.pages`、不绕开 `ui/batch_ops.py`**；引擎不塞 UI 逻辑。
 
 | 任务 | 引擎 | 界面数据侧 | 出口 |
 |---|---|---|---|
-| 可疑文本框清理 | `ui/batch_delete.py::BatchDeleteMisread` | `ui/workbench_tasks.py::MisreadTask` | 误报标记／一键批量删除已确认 |
 | 合并相邻文本框 | `ui/batch_merge.py::BatchMerge` | `ui/workbench_tasks.py::MergeTask` | 合并建议（组级、列表级审批） |
 | 简单背景修复 | `ui/batch_inpaint.py::BatchSimpleInpaint` | `ui/workbench_tasks.py::SimpleInpaintTask` | 简单块纯色覆盖 |
 
-数据侧收在 `ui/workbench_tasks.py::BatchTask`（Qt-free），界面是共用视图 `ui/workbench_batch_view.py::BatchTaskView`（勾选列 + 参数控件 + 执行行）；选中行的审批图经 `preview_requested` 交给**工作台之外的浮层** `ui/workbench_preview.py::WorkbenchPreviewPanel`（D44：可缩放/平移/拉伸，不占工作台宽度与纵向空间）。
+数据侧收在 `ui/workbench_tasks.py::BatchTask`（Qt-free），界面是共用视图 `ui/workbench_batch_view.py::BatchTaskView`（勾选列 + 参数控件 + 执行行）；审批图经 `preview_requested` 交给浮层。
 
-**待办队列（原文待校对／译文待重译）不走这条路**：数据侧是 `ui/workbench_tasks.py::ReviewQueueTask` 族，界面是 `ui/workbench_review_view.py::ReviewQueueView`。行是人工记下的待办或程序建议，**没有删除、没有整批写回、没有版本快照**，「勾选」只表示选中这条、不表示要执行——把待办塞进 `BatchTask.apply` 会立刻变成"批量删除"的误读面。现场处理有两条并列出口，共用同一行的寻址：**跳画布**（切页 + 选中 + 居中，之后你自己决定）与 **直接开那张确认卡**（`ReviewQueueView.action_requested` → `ui/mainwindow.py::MainWindow` 的 `on_workbench_action`：先走同一条跳转链路再交给现有的框级动作入口，卡片仍落在画布的选中块上）。第三条出口是把这条从列表移除／忽略——只动这份记录本身：不改原文、不改译文、不清持久翻译指示。三个出口都不写数据，写回永远要人在卡片上点「应用」。
-
-- **简单背景修复**：只覆盖「简单背景」的框，**复杂块完全不动**（不加载修复模型）；判据**一律算原图**（防手动修过的复杂块在 `inpainted` 图上被误判为简单而遭覆盖）；只写 `inpainted/` 层、跑完重载当前页。
-- **合并相邻框**：几何聚类 → 排除带**未驳回**误识别标签的框（已驳回的视同普通框参与，否则「审批现场转人工」的出口会被卡死）→ 组级方向判定 → 列表级审批。
-  **方向判定三级**：主判＝组内 `src_is_vertical` 多数；交叉验证＝块顺序一致性（不一致只在该审批行标「顺序存疑」，**不改判定、不自动剔除**）；兜底＝组内无有效值时用块顺序，整页判不出才用全文投票。审批界面提供**「反转该组方向」**。
-  写回细则：`text` **逐行展开**为默认（可选按块分段）、样式来源＝**索引最小的成员**、`tags` 取成员**并集**（不静默洗白低置信）、误聚组**默认不勾选 + 警示标**（不静默剔除）。
+- **简单背景修复**：只覆盖「简单背景」的框，**复杂块完全不动**（不加载修复模型）；判据**一律算原图**（防手动修过的复杂块在 `inpainted` 图上被误判）；只写 `inpainted/` 层、跑完重载当前页。
+- **合并相邻框**：几何聚类 → 组级方向判定 → 列表级审批。
+  **方向判定三级**：主判＝组内 `src_is_vertical` 多数；交叉验证＝块顺序一致性（不一致只在审批行标「顺序存疑」，**不改判定、不自动剔除**）；兜底＝组内无有效值时用块顺序，整页判不出才用全文投票。审批界面提供**「反转该组方向」**。
+  写回细则：`text` **逐行展开**为默认（可选按块分段）、样式来源＝**索引最小的成员**、`tags` 只保留低置信度程序标签（分数取成员最差）、误聚组**默认不勾选 + 警示标**。
   审批截图＝成员**并集虚拟框** + 外扩（短边 50%、遇邻框即停），**必须 100% 原始比例**。
-  ⚠️ **缺口**：原决策里「审批现场若确认某组有问题，就地给成员块打误识别标签、送进清理队列消化」这一半**未实现**（把块送进队列的唯一入口是 OCR 钩子）——见 §17。
-- ~~**框扩张**~~：**已退役（2026-09-26）**。它只有机械几何写入（`_bounding_rect`／`xyxy` 外扩），**没有可靠的自动排版消费**——用户实测结论是"扩了也不解决填不满／塞不下"，而按 OCR 几何中心锚定是另一条研究线（§15 末尾的延后项）。引擎、工作台适配、设置项 `workbench_expand_px`、复算台 `expand` 子命令、导航项与那条真机探针一并删除，登记见 `scripts/audit_registry.json`；`utils/block_geometry.py::expand_limited`（"碰到邻框即停"）保留给审批截图，单块 Alt 拖拽缩放（`ui/texteditshapecontrol.py`）不在退役范围。
-- **可疑文本框清理**：队列＝带 `ocr_misread` 标签的块；缺省只删**未驳回**的块，且**命中 `no_japanese`（无假名/汉字）的行默认不勾选**——这一类最容易误伤漫画里真实存在的拉丁文本、外来语与拟声词，含多子类型时以含它为准，界面上那行写「确认后删除」而不是「默认删除」（交接 §4.2①；默认勾选只影响勾选，不改「待审校条数」）；其余口径不变（显式勾选不受驳回限制——「误报标记」＝「标签判错、框是正常文本」，勾选＝「框本身该删」，两轴正交；UI 措辞 2026-09-26 改为「标记/取消误报」与「默认删除／误报，保留」，把两轴含义写到界面上）；**只删文本框层**，不碰遮罩与修复图（弹窗须照实说：已留在 `inpainted/` 的修复痕迹不会因此还原）；跨页批量**不能复用** `ui/scenetext_manager.py` 的单页删除命令（它按 `idx` 索引当前页 widget 与图像缓冲、且带「顺手修复该区域」的支路）。
-  **审批现场可用的动作只有「标记／取消误报」**（`ui/workbench_tasks.py::MisreadTask` 的 `run_action`）。
 
-**`apply()` 的报告字段与错误码**（界面据此给反馈，别自己猜含义）：
+**`apply()` 的报告字段与错误码**：`started`（假＝没执行）／`version`（撤回用它的 `seq`）／`writeback`（`verified` 为假即 §10 判据没过）／各自的计数；`error` 取值 `cancelled`／`stale`（标识对不上，应重新 `plan`）／`no-groups`／`commit before snapshot failed`、`batch version not written`（落盘失败，须提示且**不要重试写数据**）。
 
-- 报告：`started`（假＝没执行、数据未动）／`version`（撤回要用它的 `seq`）／`writeback`（其 `verified` 为假即 §14 的判据没过，属缺陷）／各自的计数（`groups`／`blocks`／`deleted`／`pages`／`stale`）；
-- `error` 取值：`cancelled`（用户取消）／`stale`（传回的标识已对不上，应重新 `plan`）／`no-groups`（没有可合并的组）／`empty-queue`（队列空）／`commit before snapshot failed`、`batch version not written`（落盘失败，须提示用户且**不要重试写数据**）。
-
-### 14. 批量写回契约与撤销
+### 10. 批量写回契约与撤销
 
 **三条契约**（`ui/batch_ops.py::BatchOperation`）：
 
-1. **同序**：新块的 `text`／`rich_text`／`lines` 必须同序一致（「反转该组方向」同时改三者）；
+1. **同序**：新块的 `text`／`rich_text`／`lines` 必须同序一致；
 2. **`rich_text` 必须重建**（渲染实际消费它，留旧值会导致渲染与数据不一致）；
-3. **形态澄清**：`utils/textblock.py::TextBlock` 的 `get_text()` 是**空串拼接**（仅字母边界补空格、不插换行），故「逐行展开／按块分段」的差异体现在**列表结构与导出、编辑框**上，不在渲染。
+3. **形态澄清**：`utils/textblock.py::TextBlock` 的 `get_text()` 是空串拼接，故逐行展开/按块分段的差异体现在列表结构与编辑框，不在渲染。
 
-**五步顺序（不可交错）**：① 前置对齐（主窗口的数据一致性修复；内部按判据决定是否写回）→ ② 只改 `proj.pages` → ③ 页代数（动图像时加图像代数）→ ④ 当前页重建视觉层（数据 → UI 方向）→ ⑤ **此后禁止**再调 `ui/scenetext_manager.py` 的 `updateTextBlkList`（UI → 数据方向：用旧面板值覆盖新数据、并把逐行列表折叠成单元素）。
-**可验证判据**：操作完成后 `utils/block_actions.py::page_data_needs_sync` 必须为假。
-**为何第 ④ 步必须紧接**：该判据只比长度与对象身份、不比内容——数据层换成新块对象后视觉层仍是旧对象，此时任何后续框级动作都会触发前置对齐、从而**用旧视觉层整页覆盖刚写的数据**。
+**五步顺序（不可交错）**：① 前置对齐（主窗口的数据一致性修复）→ ② 只改 `proj.pages` → ③ 页代数 → ④ 当前页重建视觉层 → ⑤ **此后禁止**再调 `ui/scenetext_manager.py::SceneTextManager` 的 `updateTextBlkList`。
+**可验证判据**：完成后 `utils/block_actions.py::page_data_needs_sync` 必须为假。
 
-**不标脏**：批量修复照搬管线路径——**不**调 `utils/proj_imgtrans.py::mark_page_needs_rerender`，也不更新 `result/`（前期流程在产出译文前不主动处理脏页，后续管线迟早推进覆盖）。
+**不标脏**：批量修复照搬管线路径——不调 `utils/proj_imgtrans.py::ProjImgTrans` 的 `mark_page_needs_rerender`，也不更新 `result/`。
 
-**撤销**：单框小操作留内存（沿用 `QUndoStack`、步数上限）；**批量操作一律落盘、整体一条撤回**（`utils/batch_versions.py::BatchVersionStore`，**仓库唯一的批量备份口**）：
+**撤销**：单框小操作留内存（`QUndoStack`）；**批量操作一律落盘、整体一条撤回**（`utils/batch_versions.py::BatchVersionStore`，仓库唯一的批量备份口）：
 
-- 版本轮转制（不分任务类型，避免交叉编辑冲突）：执行前写入一版（项目数据 + 受影响矩形的**像素前图**）到**项目目录内**子目录，撤销＝取最新版本覆盖并消耗掉它；
-- 版本数取 `utils/config.py::ProgramConfig` 的 `batch_backup_versions`（默认 1、上限 5），跨会话随项目保留；
-- 查找替换（`ui/global_search_widget.py`）与工作台**三个批量任务**共用同一套（两个待办队列没有版本快照）——**不要再新增第二套快照／回滚机制**；
-- 像素路径必须自己拼精确路径（`utils/batch_versions.py::_exact_inpainted_path`），`ProjImgTrans.get_inpainted_path` 有按页序的模糊兜底会删错文件；共用版本池 ⇒ 一律用版本号校验，宁可拒绝也不撤错。
-- 像素版本记录精确页文件名。历史绝对路径只取文件名，在当前工程内按页验证。恢复先验证全部裁片和目标，再无损写回并保留透明通道。修复图写回失败时恢复已改的图片，版本留待重试。
+- 执行前写入一版（项目数据 + 受影响矩形像素前图）到项目目录内，撤销＝取最新版覆盖并消耗；
+- 版本数取 `ProgramConfig.batch_backup_versions`（默认 1、上限 5），跨会话随项目保留；
+- 查找替换与两个批量任务共用同一套——**不要再新增第二套快照/回滚机制**；
+- 像素路径必须拼精确路径（`utils/batch_versions.py` 的 `_exact_inpainted_path`），共用版本池一律用版本号校验，宁可拒绝也不撤错。
 
-**所有批量行为须弹窗告知确认后的行为**（`ui/workbench_batch_view.py::BatchTaskView` 统一弹，正文由各任务的 `confirm_html` 提供）。
-
-### 15. 决策一览（D1–D49）
-
-编号体系保留：代码注释与 commit 信息按这套编号引用。
-
-**问题载体与标签**（D1／D2／D9／D15／D17／D28／D29／D38／D39／D46）
-
-| 编号 | 结论 |
-|---|---|
-| D1 | 问题载体**在标签体系上扩建**（现 8 个 id：前台 4 个 ＋ 程序 2 个 ＋ 只读兼容 2 个）。 |
-| D2 | 误识别类**纯程序化**：OCR 跑完正则自动挂标；**不提供人工打标入口**。 |
-| D9 | 问题框按四类实现（空文本／纯数字／纯符号／无假名汉字），人工只审查误杀。 |
-| D15 | 审阅状态的展示**仅约束工作台界面**；画布徽标行为完全不变；工作台内不逐个堆叠程序标签（现为「子类型合并成一格 + 审阅状态一列」）。 |
-| D17 | 标签二分：临时标签（OCR／译文问题）程序与用户共同维护消费；持久标签（手写、拟声词）完全由用户标注。 |
-| D28 | 审阅表态＝`reviewed`（布尔、可逆）；**粒度＝一条程序问题**（2026-09-26 由块级收窄，见 D46）；挂标处跳过已驳回条目 ⇒ 重跑 OCR 后驳回记忆存活；**不存在「已确认通过」态**。 |
-| D29 | **人工编辑即知情**：原文被改写后清除该块全部程序标签（整条删除），不做自动重判；译文编辑不清。接受 AI 草稿也算人工改定，且这条清除**与文字写回同进退**（同一条撤销命令）。 |
-| D38 | 误识别＝**1 个标签 + 条目内子类型字段**（一块可命中多类），而非 4 个 id；配套加「程序专用」声明。 |
-| D39 | 程序筛选器**走 OCR postprocess hook**（对 `OCRBase` 注册一次覆盖全部；**必须短路 `none_ocr`**）。 |
-
-**三个批量任务**（D3／D5／D7／D8／D16／D30／D31／D32／D33／D34／D36／D41／D45／D47）
-
-| 编号 | 结论 |
-|---|---|
-| D3／D34 | 批量简单背景修复：只覆盖简单块、复杂块完全不动（默认关闭的入口，不改管线既有行为）；判据算原图、只写 `inpainted/` 层、跑完重载当前页。 |
-| D7／D16 | **手动排序为准**（合并重建不得自动重排）；执行顺序上**合并排在误识别清理之后**。 |
-| D8／D32 | 组级方向判定三级（主判 `src_is_vertical` 多数 / 顺序交叉验证只标注 / 全文投票兜底）；审批界面提供「反转该组方向」。**注**：本决策的另一半——现场打误识别标签转人工——未实现；2026-09-26 起由「合并时保留成员的人工待办与持久指示」兜住不丢，转人工仍走画布，见 §17。 |
-| D30 | 合并**排除带「未驳回」误识别标签的框**（判据 `reviewed != True`）；`ocr_low_conf` 不排除。 |
-| D31 | 审批截图＝并集虚拟框 + 外扩（短边 50%、遇邻框即停），**必须 100% 原始比例**。 |
-| D33 | 写回细则：`text` 逐行展开／按块分段可选；样式来源＝索引最小的成员；`tags` 取并集（**含成员的人工待办与持久翻译指示**，并集后同一件事只留一条）；误聚阈值默认「包围盒任一边超页面对应边 85%」（设置项可调），超限组默认不勾选 + 警示标。 |
-| D5／D36 | ~~框扩张~~**已退役（D47）**；单块 Alt + 拖拽＝以框中心为基准缩放（即时修饰键，语义同 PS）保留，不在退役范围。 |
-| D45 | **简单背景判据补两条**（D3／D34 的下游修正，阈值不动）：①「块局部遮罩」——按连通域只留与本块矩形相交的遮罩，邻块遮罩不再把包围盒撑成跨块并集；②裁剪区分析前外补 3px（遮罩补 0），兜底外框不再被贴边遮罩擦掉。只影响「判得出／判不出」，颜色统计与阈值原样。 |
-| D41 | **不修 `utils/textblock.py::sort_regions`**（它被两个检测器调用，改动即变更所有检测器的初始顺序），只自建组级判定；其两处缺陷就地登记。 |
-
-**批量骨架与撤销**（D4／D10／D18／D21／D27／D35／D40）
-
-| 编号 | 结论 |
-|---|---|
-| D4／D21 | 撤销按操作类型分：单框留内存、**批量一律落盘**、整体一条撤回。 |
-| D18 | 沿用现有步数上限，**不新增**「撤销占用上限」设置项。 |
-| D10 | 批量修复的撤销只要可用、**优先低内存**。 |
-| D35 | 版本轮转制（默认 1、上限 5、项目目录内、含受影响矩形像素前图）；`BatchVersionStore` 是仓库唯一批量备份口。 |
-| D27 | 误框清理提供一键批量删除已确认；**所有批量行为弹窗告知**；「勾选待删除」是会话内界面态、不落盘，与驳回两轴正交。**2026-09-26 补默认口径**：命中 `no_japanese` 的行默认不勾选（该类误伤真实拉丁文本与拟声词最多），含多子类型时以含它为准。 |
-| D40 | 批量写回三条契约 + 五步顺序（详见 §14）。 |
-
-**容器与界面**（D12／D19／D20／D22／D23／D24／D25／D26／D37／D42／D43／D44）
-
-| 编号 | 结论 |
-|---|---|
-| D12／D24 | 容器在左侧工作台重做、**适度加宽**：以能否 100% 全幅显示审批图为唯一判据，宽度定稿 460。 |
-| D19 | **砍掉 Chat tab**；人工提示词入口降级为「消费临时标签时在窗口内提供纠正入口」；worker 日志落面板底部日志条。 |
-| D20／D23 | 三段式 + 审批预览**在列表下方展开**（不并排、不弹窗），100% 原比例。 |
-| D22／D25 | 一级导航**复用主窗口左侧 48px 图标栏**，**只设一个「工作台」入口**。 |
-| D26 | 队列跳转只对条目所在的页与块负责，面板内不做翻页控件。 |
-| D37 | **不强制步骤**：顺序是推荐而非门禁。~~跳步弹提示、可勾选不再提示~~ **已删（D49，2026-09-26）**——导航顺序本身就是提示，不做跳步拦截。 |
-| D42 | 导航原两级方案已于 2026-09-26 扁平化（D49），2026-10-15 再改为固定两行七项。分组不参与选择，各任务保留自己的数量口径；详情见 §8。 |
-| D43 | 底部状态条：2026-10-15 改为当前任务最近状态＋可展开的跨任务活动记录，最多保留 200 个文本块；批量撤销入口保持原范围。 |
-| D44 | **审批预览是工作台之外的浮层**：任务页里只留列表，选中行经信号把图交给中央区上的浮层；浮层默认 100%（D23 不变），滚轮缩放、拖拽平移、可移动可拉伸——把纵向空间还给列表，也解决"固定高度看不全大图"。**形态按用户 2026-09-18 的拍板收口**：尺寸随图自适应（上限 620×520）、去掉关闭钮（点画布或 Esc 关，是临时浮层）、标题条动作钮带描边（只留灰字与右侧缩放读数分不开）、标题只说"哪一页的哪个框"。 |
-
-**待办闭环与导航**（D46／D47／D48／D49）
-
-| 编号 | 结论 |
-|---|---|
-| D46 | **标签前台白名单**（2026-09-26）：`MANUAL_TAG_IDS`＝两个人工待办（`ocr_review_pending` 稍后校对／`trans_review_pending` 稍后重译）+ 两个持久翻译指示；旧 id（`ocr_low_conf` 人工来源／`trans_confusing`／`trans_polish`）**只读兼容**、不静默迁移，取消那条待办时才清；`reviewed` 粒度收窄到一条问题（D28 修订）。人工写入口唯一＝`utils/block_tags.py::set_manual_tag`／`toggle_on_blocks`（工具栏、右键菜单、饼菜单、快捷键全走它）。 |
-| D47 | **批量框扩张退役**：无可靠自动排版消费，机械几何写入不再保留；引擎、适配、设置项、复算子命令、导航项与探针一并删除（登记见 `scripts/audit_registry.json`）。 |
-| D48 | **两个非删除待办队列**（原文待校对／译文待重译）：分区呈现（人工待办／程序建议），**没有删除与整批写回**，出口只有跳画布与出队／忽略；导航计数只数人工承诺的条目，程序建议不冒充待办；程序建议只在真报分数的引擎下出现。 |
-| D49 | 导航扁平化、不做跳步门禁；原 chip 伸缩换行方案已于 2026-10-15 替换为固定两行。E／Q 跳活动待处理问题及菜单可用性同源语义不变。 |
-
-**延后**：D6／§6.5 翻译策略「自动」档（先规则化、AI 只兜底真模糊项；启用后必须界面备注其可能执行的行为）、§6.6 自动排版（框内锚定 + 字号上下限内自适应 + 溢出／欠满检测；**注意「极端不匹配」是译文长短问题，排版解决不了**）、D14 概览阶段不做 vision 推荐。
-
----
+**所有批量行为须弹窗告知**（`ui/workbench_batch_view.py::BatchTaskView` 统一弹，正文由各任务的 `confirm_html` 提供）。
 
 ## Part III · 调参与待办
 
-### 16. 长期需要实测调整的参数
+### 11. 长期需要实测调整的参数
 
-这些参数都是「测出来的」，换样本、换检测器、换框的粒度都会漂。**改判据或改默认值前后各跑一次复算台**（常驻只读工具，末尾自证样本 mtime 未变）：
+这些参数都是测出来的，换样本、换检测器、换框粒度都会漂。**改判据或默认值前后各跑一次复算台**：
 
 ```bash
-./ballontrans_pylibs_win/python.exe scripts/workbench_recalc.py <merge|c1|queue|review|hook|list> --project <项目目录> [--sweep]
+./ballontrans_pylibs_win/python.exe scripts/workbench_recalc.py <merge|c1|list> --project <项目目录> [--sweep]
 ```
 
-| 参数 | 现值／落点 | 依据与调参方向 |
+| 参数 | 现值/落点 | 依据与调参方向 |
 |---|---|---|
-| 误识别四类判定 | `utils/block_tags.py::classify_misread_text` | 「无假名汉字」必然误伤真实拉丁文本（拟声词、外来语）——这正是人工审查误杀的必要性所在，也是清理队列里**这一类默认不勾选**的理由（`ui/workbench_tasks.py::_NO_JAPANESE`）。数字判据用 `isdecimal`（`isdigit` 会把 `①` 算作数字）。 |
-| 简单背景判据命中率 | `modules/inpaint/base.py::classify_simple` | 判据要求裁剪区内有**一条闭合气泡轮廓盖住全部遮罩像素**，故命中率**与框的粒度绑定**：逐行框仅 **8.3%**，**合并后升到 51.3%**（401 简单／131 复杂／250 判不出）⇒ **「先合并、后修简单背景」才是正确用法，阈值不用改**。**D45 已落地**「块局部遮罩 + 裁剪区外补 3px」两条补充（只改"判得出／判不出"，不动阈值与颜色统计）：合成失败场景里「判不出」4/4 → 0/4，其中紧邻框的纯色气泡由"判不出"变"简单"，渐变对照块仍判复杂（未被放过）。上面那组 401／131／250 是**改前**基线，改后请在真工程上跑 `workbench_recalc.py c1` 重取；预期 250 里的"邻块撑大包围盒"与"遮罩压裁剪边界"两类往简单／复杂分流。剩余仍判不出的主要是"窗口内根本没有遮罩像素"（框与遮罩已错位）——那要修的是数据一致性，不是判据。 |
-| 合并分组判据三条 | `ui/batch_merge.py::MergeConfig`（判据只有 `ui/batch_merge.py::_pair_axis` 一处） | 投影重叠 ≥ 0.6、另一轴尺寸比 ≥ 0.6、同轴间隙 ≤ 一个自身交叉尺寸（没有第三条整页同带框会一路连通）。样本 94 页／1565 框：旧口径 435 组／排除后 393 组／**默认 380 组**；36 组合阈值扫描落在 346~394（**无跳变**）。调参顺序：先 `max_gap_ratio`，再 `size_ratio_min`（**唯一有实质影响的门限**），最后 `overlap_min`（几乎无影响）。 |
-| 误聚阈值 | 设置项 `workbench_merge_oversize_ratio`，默认 **0.85** | 「组包围盒任一边超页面对应边 85%」即误聚（默认不勾选 + 警示标）。实测仅命中 1 组（跨栏气泡），**阈值不敏感**（≥50% 4 组、≥90% 0 组），无需精调。 |
-| 审批截图外扩量 | `ui/workbench_tasks.py` 的预览外扩比例＝短边 **0.5** | 组到邻框间隙中位 300+ px、p10 约 80~93 px、最小 0~1 px（相邻气泡会贴住）⇒ 取短边 50%（约 40 px）、硬上限「碰到邻框即停」。外扩后截图宽 min／中位／p90／max＝64／164／256／2063 px，**超 460 px 的只有 14/380（3.7%）**且都是跨栏大组（本就默认不勾选）。 |
-| 备份版本数 | 设置项 `batch_backup_versions`，默认 1、上限 5 | 即「可连续撤销的批量操作步数」。像素版只存前图，约 43 MB/版；`inpainted/` 全量 140.6 MB（1.53 MB/页）。 |
-| 队列规模基线 | 样本 94 页 → **128 块／51 页**（每页 1.36 块） | 子类型命中合计 163（无假名汉字 92／空文本 36／纯数字 20／纯符号 15，约 35 块跨类）。**合并前后队列不变**。换样本后先跑 `queue` 复核量级，再定列表信息密度。 |
-| 翻译准备侧栏宽度 | `ui/mainwindow.py::MainWindow` 的 `WORKBENCH_WIDTH = 340` | 准备页固定在侧栏；其他任务使用独立工具窗口，不隐藏或移动准备页。 |
-| 菜单工具窗口 | 初始 680×650，可调整尺寸；旧导航隐藏 | 容器与活动记录保留，关闭不销毁草稿；审批预览仍在画布中以 100% 打开。 |
-| 置信度分档阈值 | **未落地**（无设置入口） | 见 §17。方向＝存分数做分档，不调高硬丢弃阈值。 |
-| 审批截图比例 | **硬约束、不是参数** | 必须 100% 原始比例：**打开与换图都回到 100%**，不自动缩到适应窗口；缩放／平移只能由用户显式发起（D44 的浮层满足这条——滚轮缩放是「看得更清」，不是「缩着看」）。 |
-| 单块 Alt 缩放 | `ui/texteditshapecontrol.py::TextBlkShapeControl` | 手动版**不套**「碰到邻框即停」（那是批量外扩的保护）。修改注意：reshape 走几何控制器，不能直接改 `xyxy`。批量框扩张已退役（D47），这里不再与它配套。 |
+| 简单背景判据命中率 | `modules/inpaint/base.py::classify_simple` | 判据要求裁剪区内有闭合气泡轮廓盖住全部遮罩像素，命中率与框粒度绑定：逐行框 **8.3%**，**合并后升到 51.3%** ⇒ **先合并、后修简单背景**。D45 已补「块局部遮罩 + 裁剪区外补 3px」，只改判得出/判不出、不动阈值。 |
+| 合并分组判据三条 | `ui/batch_merge.py::MergeConfig`（判据只有 `_pair_axis` 一处） | 投影重叠 ≥ 0.6、另一轴尺寸比 ≥ 0.6、同轴间隙 ≤ 自身交叉尺寸。样本 94 页/1565 框：默认 380 组；调参顺序先 `max_gap_ratio`，再 `size_ratio_min`（唯一有实质影响），最后 `overlap_min`。 |
+| 误聚阈值 | 设置项 `workbench_merge_oversize_ratio`，默认 **0.85** | 组包围盒任一边超页面对应边 85% 即误聚（默认不勾选 + 警示）。实测仅命中 1 组，阈值不敏感。 |
+| 审批截图外扩量 | `ui/workbench_tasks.py::PREVIEW_EXPAND_RATIO`＝短边 **0.5** | 组到邻框间隙中位 300+ px、p10 约 80~93 px ⇒ 取短边 50%，硬上限「碰到邻框即停」。 |
+| 备份版本数 | 设置项 `batch_backup_versions`，默认 1、上限 5 | 即「可连续撤销的批量操作步数」；像素版只存前图，约 43 MB/版。 |
+| 低置信度阈值 | OCR 模块参数（`ocr_onnx` 的置信度阈值） | 分数只落 `score` 字段、不喂 AI；不同模型分数分布不可横向比较。 |
+| 菜单工具窗口 | 初始 680×650，可调整 | 容器与活动记录保留，关闭不销毁草稿；审批预览仍在画布中以 100% 打开。 |
+| 审批截图比例 | **硬约束、不是参数** | 必须 100% 原始比例；打开与换图都回到 100%，不自动缩到适应窗口。 |
+| 单块 Alt 缩放 | `ui/texteditshapecontrol.py::TextBlkShapeControl` | 手动版**不套**「碰到邻框即停」；reshape 走几何控制器，不能直接改 `xyxy`。 |
 
-**样本与复算前提**：真机复算用 `D:\汉化\施工区\` 的 94 页样本（**只读**；可写副本在 `施工区副本\`，测写只在副本做）。该样本全部页的 `det_model` 是 `ppocrv6_onnx`；合并前的项目快照留在副本的 `.bt_batch_backup` 目录里（v00001，1565 框）。**跨版本比对先看每块的 `det_model`。**
+**样本与复算前提**：真机复算用 `D:\汉化\施工区\` 的 94 页样本（只读；可写副本在 `施工区副本\`，测写只在副本做）。跨版本比对先看每块的 `det_model`。
 
-### 17. 未落地与待办
+### 12. 未落地与待办
 
 | # | 事项 | 状态 |
 |---|---|---|
-| 1 | **全书视野**：术语／剧情任务改为「启动前预取全书原文注入会话」+ 页名格式归一化（AI 输出时按映射还原） | **待办（用户 2026-09-18 拍板）**。现状是多轮只读工具，读完全书需 ≥19 次调用（§10）。规模可行：全书原文实测 8756 字，`TextBlock.text` 是**逐行列表**不是字符串。落点：`modules/context_agent/prompts.py::build_system_prompt` 的注入位与工具面。 |
-| 2 | **合并审批现场「打误识别标签转人工」** | **仍待拍板**。原决策（D32／D33）留了这条出口——现场发现问题块就把它送进清理队列消化；现状**只有「反转方向」一个动作**，把块送进队列的唯一入口是 OCR 钩子，而 D2 又挡住人工打标途径 ⇒ 没有第二条通道。2026-09-26 的缓解是「合并不得丢成员的人工待办与持久指示」（D33，已有回归用例），现场发现问题仍回画布处理，未新增审批内动作。 |
-| 2b | **双检测器（ppocrv6_onnx ＋ ysgyolo）互补接入** | **仅为离线实验，未接入默认流程，2026-09-26 结论**。已做的只读调查（九页离线 A／B，`ppocrv6_onnx` 既存框 vs 同图真实 `ysgyolo` 检测）：ppocr 130 框／ysg 51 框，53/130 个 ppocr 框几乎完全落在 ysg 区域之外，其中 38 个带现有 OCR 问题标记——**但带标是规则代理信号、不是人工真值**，外部框里 27 个含日文也不等于都正确。人工看图已确认 ysg 会漏掉真文字（`047.jpeg` 的黑底拟声与台词、`063.jpg` 的手机聊天文字），同时在 `005.jpeg` 证明它能滤掉大片噪声；`048.jpg` 的误识别都在 ysg 区域内，说明**检测层的几何对照解决不了 OCR 层的错误**。⇒ 没有人工小样本真值（真文字保留率／误删风险／合并建议正确率）就没有接入依据，本轮**不加**用户配置、不改默认检测／OCR 流程、不拿 ysg 缺席当删除依据；九页图与指标在 gitignore 的 `tmp/det_ab/`，不保证长期存在。要推进须先按「人工小样本真值 ＋ 明确错误类型」的口径建真值（样本与覆盖页见交接计划 §6）。 |
-| 3 | 置信度分档阈值与设置入口 | 未做（§4）。需按模型实机跑分数分布后定。 |
-| 4 | 单块 Alt 拖拽的手感 | 只能人验（灵敏度、有没有「想撤销却发现撤不动」的场景）。**2026-09-26 澄清**：D5／D36 的**批量**扩张已随 D47 退役，这项只说保留的单块 Alt 拖拽缩放（`ui/texteditshapecontrol.py::TextBlkShapeControl`）。 |
-| 5 | 设置页「工作台」页唯一的数值项（误聚阈值）是否即时生效 | 只能实机验（该页已于 2026-09-21 去掉「临时」字样、作为正式页保留；2026-09-26 扩张量退役后只剩这一项数值参数）。 |
-| 6 | ~~设置页「工作台（临时）」页的排版归并~~ | **已结（2026-09-21）**：用户拍板**保留为正式页「工作台」**——不并入应用页（批量任务参数与那页两条提示开关不同族），只去掉「临时」字样，并把 `note=` 收成一句话（实测数字本来就在上面的「参数已实测定」表里）。**2026-09-26 补**：跳步提示开关随跳步门禁一起删除，该页的「应用 → Workbench Prompts」段只剩「耗时操作确认」一项。 |
-| 7 | §15 末尾的延后项（翻译「自动」档、自动排版） | 明确延后，涉及新增功能。 |
-| 8 | 长尾未做项 | 多选批量打标与行级标签、交付门禁（导出前检查残留疑点标签）、指示标签被管线消费时的可视化、处理中锁定工具栏失焦隐藏、逐行 OCR 校正不做可疑行预选。 |
-| 9 | **工作台 UI 统一**（2026-10-15） | 固定两行七项导航、紧凑候选行、标题与摘要层级、可展开操作说明、生成建议与应用草稿分区、当前任务最近状态及可展开活动记录。隐藏任务页不再撑高当前页；较小窗口通过内容滚动保留控件。删除／合并／修复的确认与批量撤销、待办三种出口、两份草稿的显式应用语义保持不变。尚未涉及预览位置记忆与参数 180ms 防抖策略。 |
-| 10 | 术语／剧情侧已知薄弱点 | 表格全量重建（术语上千行时可能卡顿，可做增量 diff）；流式降级只覆盖报错含 stream 的端点；`llm_glossary_path` 为空时 Apply 走文件对话框，用户取消会连剧情草稿一起不应用（两个 apply 是原子批）；表格与工作面边界观感在 Win10/Win11 双检。 |
+| 1 | 全书视野：术语/剧情任务改为启动前预取全书原文注入会话 + 页名归一化 | 待办（用户 2026-09-18 拍板）。规模可行：全书原文实测 8756 字。 |
+| 2 | 置信度分档阈值与设置入口 | 未做（§3）。需按模型实机分数分布定。 |
+| 3 | 单块 Alt 拖拽手感 | 只能人验。 |
+| 4 | 设置页「工作台」页唯一的数值项（误聚阈值）是否即时生效 | 只能实机验。 |
+| 5 | 术语/剧情侧薄弱点 | 表格全量重建（上千行可能卡顿）；流式降级只覆盖报错含 stream 的端点；`llm_glossary_path` 为空时 Apply 走文件对话框，取消会连剧情草稿一起不应用。 |
+| 6 | ~~修的两段式翻译~~ | 设计冻结，见 `docs/技术实现/翻译agent化_设计方案.md` §15；不要当已落地能力引用。 |
+| 7 | 误识别/人工待办退役后的旧数据 | 旧工程里的历史标签原样保留、界面不显示；如需彻底清理须另做一次性迁移（当前不做）。 |
 
-### 18. 易错点与纪律
+### 13. 易错点与纪律
 
-1. **`updateTextBlkList` 是 UI→数据方向**，会用面板旧值覆盖数据、并把 `blk.text` 折叠成单元素 ⇒ 批量写回后**禁止再调它**（§14 第 ⑤ 步）。
+1. **`updateTextBlkList` 是 UI→数据方向**，会用面板旧值覆盖数据、并把 `blk.text` 折叠成单元素 ⇒ 批量写回后**禁止再调它**（§10 第 ⑤ 步）。
 2. **数据一致性检查只比长度与对象身份、不比内容** ⇒ 换新块对象后若不同步重建视觉层，后续任何框级动作都会用旧视觉层整页覆盖新数据。
-3. **`set_tag` 是覆盖写**、`remove_tag` 是整条删除 ⇒ 给标签加持久状态必须**先保证条目存在**。**人工写标签一律走 `utils/block_tags.py::set_manual_tag`**（新 ID ＋旧 ID 一起处理），自己写 `set_tag`／`remove_tag` 会让旧项目的待办取消不掉。
-4. **OCR 钩子的遍历在 `none_ocr` 分支之外** ⇒ 回调不短路它，会在「不跑 OCR」的项目上凭空挂标。
-4b. **驳回表态必须带问题 ID**（`set_tags_reviewed(blk, True, tag_id)`）：不带 ID 是块级全量语义、只留给旧调用方——在"驳回误报"的路径上用它，会把同块的低置信度建议一并永久冻结。
-5. **worker 只能经信号／槽调用**（跨线程 QueuedConnection），直调会冻结 UI；唯一例外是 `request_stop`。
-6. **`utils/io_utils.py::imread` 走 PIL 返回 RGB（不是 BGR）**，文件不存在返回 `None` ⇒ 批量截图须自检并对 `None` 兜底。
-7. **`TextBlock.vertical` ≠ `src_is_vertical`**：前者是渲染方向（用户可改）、后者是检测产物（原文方向）⇒ 判「竖排」一律取后者。
-8. **不要在批量路径里原地改块对象**：合并换新对象、其它批量改写副本——原对象要留给版本快照，否则撤销失效。
-9. **不要给引擎塞 UI 逻辑**、**不要给合并判据加「自动剔除组」**（存疑只标注）。
-10. **不要为某个任务另写审批面板**（共用三段式）；**不要绕开 `ui/batch_ops.py`** 自己写回。
-11. **左栏互斥是不对称的**：两个展示函数内部各自隐藏工作台，而工作台自己不隐藏任何面板；改互斥时按「2 个展示函数 + 3 个槽」的位置分布去改。
-12. **新增标签类型须同步四处**（见 §7）；**但注册表 ≠ 前台**——前台是白名单 `utils/block_tags.py::MANUAL_TAG_IDS`，快捷键、工具栏、右键菜单都按它生成（原先按 `TAG_REGISTRY` 全量注册，会给只读兼容与程序专用 id 留下一排打不中的键）。
-13. **i18n 两条硬规则**：`scripts/i18n_common.py` 的提取器**跳过含 `{` 的字符串**、**不剥注释** ⇒ 占位符一律用 `%1`／`%2` + `.replace`，字面量后面必须紧跟 `)`；注释里别写翻译调用的字面形态。
-14. **性能点**：右键菜单「跳转上／下一个活动待处理问题」的可用性判定是**全量遍历所有页所有块**的扫描，程序批量挂标后块数级增长，需留意。
-15. **改动工作台批量任务时，验收判据是 `utils/block_actions.py::page_data_needs_sync` 为假**（§14）。
-16. **别把待办队列塞进批量那套语义**：`ReviewQueueView` 里没有删除、没有整批写回、没有版本快照，「勾选」只表示选中这条——复用 `BatchTask.apply` 会把「稍后处理」显示成「勾选＝要删」。反之，批量任务也不该借待办队列的分区样式（那是两种纪律）。
-17. **接受 AI 草稿时，「文字写回」与「问题记录出队」必须是同一条撤销命令**（`ui/textedit_commands.py::ApplyBlockTextCommand` 的 `consumed_tags`）：分开写就会出现「Ctrl+Z 文字退回去了、待办却永久丢了」的无声状态（§6）。持久翻译指示（手写字／拟声词）不在出队范围。
+3. **`set_tag` 是覆盖写**、`remove_tag` 是整条删除 ⇒ 给标签加持久状态必须先保证条目存在。当前唯一程序写入点是 `utils/block_tags.py::apply_ocr_confidence_tag`。
+4. **worker 只能经信号/槽调用**；唯一例外是 `request_stop`。
+5. **`utils/io_utils.py::imread` 走 PIL 返回 RGB（不是 BGR）**，文件不存在返回 `None` ⇒ 批量截图须自检并兜底。
+6. **`TextBlock.vertical` ≠ `src_is_vertical`**：前者是渲染方向（用户可改）、后者是检测产物（原文方向）⇒ 判「竖排」一律取后者。
+7. **不要在批量路径里原地改块对象**：合并换新对象、其它批量改写副本——原对象要留给版本快照，否则撤销失效。
+8. **不要给引擎塞 UI 逻辑**、**不要给合并判据加「自动剔除组」**（存疑只标注）。
+9. **不要为某个任务另写审批面板**（共用三段式）；**不要绕开 `ui/batch_ops.py`** 自己写回。
+10. **改动工作台批量任务时，验收判据是 `utils/block_actions.py::page_data_needs_sync` 为假**。
+11. **i18n 两条硬规则**：`scripts/i18n_common.py` 的提取器跳过含 `{` 的字符串、不剥注释 ⇒ 占位符一律用 `%1`／`%2` + `.replace`，字面量后面必须紧跟 `)`。
 
-### 19. 关联文档
+### 14. 关联文档
 
-- [翻译agent化_设计方案](翻译agent化_设计方案.md)：翻译 agent 的架构基线（护栏体系／回退链／工具面／编排注入），本体系的下游消费者。
-- [AI辅助标签体系使用说明](../基础速查/AI辅助标签体系使用说明.md)：标签清单的功能地图与逐项测试清单。
+- [翻译agent化_设计方案](翻译agent化_设计方案.md)：翻译 agent 架构基线（护栏/回退链/工具面/编排注入），本体系的下游消费者。
 - [设置面板概述](设置面板概述.md)：管线选项与「工作台」页（`workbench_temp`）的接线现状。
 - [区域再检测_设计与实现_存档](区域再检测_设计与实现_存档.md)：同期的另一条「画布内局部 AI 处理」链路（不是工作台任务）。
+- [气泡自动排版_规划](气泡自动排版_规划.md)：气泡轮廓内流式排版与锚点编辑。

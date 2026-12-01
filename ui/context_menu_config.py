@@ -33,14 +33,6 @@ from qtpy.QtWidgets import (
 )
 
 from utils.block_actions import BLOCK_ACTIONS
-from utils.block_tags import (
-    MANUAL_TAG_DEFS,
-    TAG_REGISTRY,
-    has_active_review,
-    has_tag,
-    set_manual_tag,
-    toggle_on_blocks,
-)
 from utils.config import pcfg, save_config
 
 # ── Default layout (mirrors the current hardcoded order) ────
@@ -58,7 +50,6 @@ DEFAULT_ORDER: List[str] = [
     "---",
     QCoreApplication.translate("Canvas", "translate"), "ocr", "ocr_translate", "ocr_translate_inpaint",
     "---",
-    "tags",
     "act_ocr_fix", "act_retranslate",
 ]
 
@@ -70,7 +61,7 @@ CAT_TEXT = "text"          # reset_angle / squeeze / align directions
 CAT_PIPELINE = "pipeline"  # translate / ocr / ocr_translate ...
 CAT_VIEW = "view"          # fit to window / zoom / page navigation
 CAT_TOGGLE = "toggle"      # checkbox-form canvas options (Snap Alignment ...)
-CAT_TAGS = "tags"          # 块标签打标切换（utils/block_tags.py 标签体系）
+CAT_TAGS = "tags"          # 块级 AI 动作（校对原文／重译）
 
 
 # ── Command definition ──────────────────────────────────────
@@ -455,17 +446,6 @@ _reg(CmdDef("tag_badge", QCoreApplication.translate("Canvas", "Tag Badge"),
     category=CAT_TOGGLE))
 
 
-def _tag_toolbar_run(mw):
-    mw.on_tag_toolbar_menu_toggled(not pcfg.show_tag_toolbar)
-
-
-_reg(CmdDef("tag_toolbar", QCoreApplication.translate("Canvas", "Tag Toolbar"),
-    run_fn=_tag_toolbar_run,
-    checked_fn=lambda mw: bool(pcfg.show_tag_toolbar),
-    is_toggle=True,
-    hidden_in_customize=True,
-    category=CAT_TOGGLE))
-
 _reg(CmdDef("clip_overflow", QCoreApplication.translate("Canvas", "Overflow Clip"),
     run_fn=_clip_overflow_run,
     checked_fn=lambda mw: bool(pcfg.clip_text_overflow),
@@ -479,77 +459,6 @@ _reg(CmdDef("overflow_mode", QCoreApplication.translate("Canvas", "Overflow Mode
     is_toggle=True,
     hidden_in_customize=True,
     category=CAT_TOGGLE))
-
-
-# --- Block tag toggles (right-click menu + pie palette, batch B) ---
-# 打标作用于当前选中块；多选翻转语义（非全员带→全挂，否则全摘）。
-# 标签显示名直接复用 TAG_REGISTRY 里已在字面量定义处翻译过的值。
-def _make_tag_cmd(tag_id: str):
-    def _run(mw):
-        items = mw.canvas.selected_text_items()
-        if not items:
-            return
-        toggle_on_blocks([it.blk for it in items], tag_id)
-        for it in items:
-            it.refresh_tag_badge()
-        mw.canvas.setProjSaveState(True)
-        toolbar = getattr(mw, "tagToolbar", None)
-        if toolbar is not None:
-            toolbar.sync_from_canvas()
-
-    def _checked(mw) -> bool:
-        items = mw.canvas.selected_text_items()
-        return bool(items) and all(has_tag(it.blk, tag_id) for it in items)
-
-    def _build(menu, canvas):
-        items = canvas.selected_text_items()
-        _act(menu, canvas, TAG_REGISTRY[tag_id].name,
-             checkable=True,
-             checked=bool(items) and all(has_tag(it.blk, tag_id) for it in items),
-             enabled=bool(items),
-             connect=lambda checked, tid=tag_id: _run_tag_checked(canvas, tid, checked))
-
-    return CmdDef(f"tag_{tag_id}", TAG_REGISTRY[tag_id].name,
-                  build_fn=_build,
-                  run_fn=_run,
-                  enabled_fn=lambda mw: bool(mw.canvas.selected_text_items()),
-                  checked_fn=_checked,
-                  is_toggle=True,
-                  category=CAT_TAGS)
-
-
-def _run_tag_checked(canvas, tag_id: str, checked: bool):
-    """右键菜单勾选路径：按动作携带的目标值写入（非翻转）。
-
-    写入统一走 ``utils/block_tags.py::set_manual_tag``：人工待办取消时连旧
-    ID 一起清，否则旧项目里取消过、队列和徽标却还留着那条待办。
-    """
-    items = canvas.selected_text_items()
-    if not items:
-        return
-    for it in items:
-        set_manual_tag(it.blk, tag_id, checked)
-        it.refresh_tag_badge()
-    canvas.setProjSaveState(True)
-
-
-for _tag in MANUAL_TAG_DEFS:
-    # 程序专用标签（TagDef.program_only）不注册人工打标命令：不进右键菜单、
-    # 也不进自定义菜单的可选列表（规划 D2／D38）
-    _reg(_make_tag_cmd(_tag.id))
-
-
-def _build_tags(menu: QMenu, canvas):
-    """「打标」子菜单——五个标签切换收纳进一层，右键菜单尾部不再平铺。"""
-    sub = menu.addMenu(QCoreApplication.translate("Canvas", "Tags"))
-    for _tag in MANUAL_TAG_DEFS:
-        cmd = COMMAND_REGISTRY.get(f"tag_{_tag.id}")
-        if cmd is not None and cmd.build_fn is not None:
-            cmd.build_fn(sub, canvas)
-
-
-_reg(CmdDef("tags", QCoreApplication.translate("Canvas", "Tags"),
-    build_fn=_build_tags))
 
 
 # --- Block AI actions (frame-level, single-round; batch C) ---
@@ -589,31 +498,6 @@ def _run_from_canvas(canvas, action_id: str):
 for _action in BLOCK_ACTIONS:
     _reg(_make_action_cmd(_action))
 
-
-# --- Pending-problem navigation (review loop, §8.6: scan → jump → resolve) ---
-# 靶子＝活动待处理问题（人工待办 + 未驳回的程序问题），不是"块上有没有 tags"
-# ——持久翻译指示不该被反复跳回来，已驳回/已完成的也不该再出现（交接 §4.1）。
-_reg(CmdDef("next_tagged_block",
-            QCoreApplication.translate("Canvas", "Next Pending Problem"),
-    run_fn=lambda mw: mw.jump_to_tagged_block(backward=False),
-    enabled_fn=lambda mw: any(
-        has_active_review(blk)
-        for blks in mw.imgtrans_proj.pages.values()
-        for blk in blks
-    ),
-    hidden_in_customize=True,
-    category=CAT_TAGS))
-
-_reg(CmdDef("prev_tagged_block",
-            QCoreApplication.translate("Canvas", "Previous Pending Problem"),
-    run_fn=lambda mw: mw.jump_to_tagged_block(backward=True),
-    enabled_fn=lambda mw: any(
-        has_active_review(blk)
-        for blks in mw.imgtrans_proj.pages.values()
-        for blk in blks
-    ),
-    hidden_in_customize=True,
-    category=CAT_TAGS))
 
 _reg(CmdDef("drag_decorations", QCoreApplication.translate("Canvas", "Show decorations while resizing"),
     run_fn=_drag_decorations_run,
