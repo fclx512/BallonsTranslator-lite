@@ -93,6 +93,7 @@ from utils.block_tags import (
 from utils.config import (
     FontFormat,
     ProgramConfig,
+    RunStatus,
     load_textstyle_from,
     pcfg,
     save_config,
@@ -3845,6 +3846,15 @@ class MainWindow(mainwindow_cls):
             or pcfg.module.enable_ocr
             or pcfg.module.enable_translate
         )
+        # A failed request can reach this handler with old translations still in
+        # the blocks. Check only the translation bit before fitting them: the
+        # default progress check also requires every other enabled stage.
+        translation_failed = pcfg.module.enable_translate and not (
+            self.imgtrans_proj.get_page_progress(
+                self.imgtrans_proj.idx2pagename(page_index),
+                RunStatus.FIN_TRANSLATE,
+            )
+        )
 
         if not inpaint_only:
             for ii, blk in enumerate(blk_list):
@@ -3922,11 +3932,30 @@ class MainWindow(mainwindow_cls):
             self.st_manager.updateSceneTextitems()
 
         if (
+            pcfg.let_autolayout_flag
+            and not inpaint_only
+            and not translation_failed
+        ):
+            for blkitem in self.st_manager.textblk_item_list:
+                self.st_manager.layout_textblk(blkitem)
+
+        if (
             pcfg.auto_squeeze_after_run
             and not pcfg.module.enable_detect
             and pcfg.module.enable_translate
         ):
             for blkitem in self.st_manager.textblk_item_list:
+                blk = blkitem.blk
+                # Empty translations must not collapse; measured contour frames
+                # would be reshaped by a rectangular squeeze.
+                if not (blk.translation or "").strip() or not blk.get_text().strip():
+                    continue
+                if (
+                    pcfg.let_autolayout_flag
+                    and not translation_failed
+                    and (blk.bubble_layout or blk.det_model == "koharu")
+                ):
+                    continue
                 blkitem.squeezeBoundingRect()
 
         # save proj file on page trans finished

@@ -415,6 +415,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         return max(0.0, self.x_offset_lst[0] - self.layout_left)
 
     def _alignment_column_shift(self) -> float:
+        if self.flow_profile is not None:
+            # Contour slots already place each column; translating the settled
+            # columns would undo that placement.
+            return 0.0
         slack = max(0.0, self.available_width - self._column_content_width())
         if self.fontformat.alignment == TextAlignment.Left:
             target_left = self._effect_padding
@@ -426,6 +430,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
     def apply_alignment(self) -> bool:
         """Translate settled columns without reshaping or resizing the box."""
+        if self.flow_profile is not None:
+            # Column x positions are owned by the contour slots, so a full
+            # re-layout is the only way to apply a new alignment.
+            self.reLayout()
+            return True
         x_shift = self._alignment_column_shift()
         if abs(x_shift) <= 1e-9:
             return False
@@ -527,30 +536,38 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def reLayout(self):
         self._begin_layout_generation()
         self._selection_geometry_cache.clear()
-        self.min_height = 0
-        self.layout_left = 0
-        self.line_spaces_lst = []
-        self.per_char_records = []
-        self.text_combine_ranges = []
-        self._ruby_metrics = []
-        self.shrink_height = 0
-        self.shrink_width = 0
-        self.text_padding = 0
         doc = self.document()
         doc_margin = self._effect_padding
-        block = doc.firstBlock()
-        while block.isValid():
-            self.layoutBlock(block)
-            block = block.next()
+        # With a bubble flow profile every pass tries a different number of
+        # contour bands, so Qt has to consume the whole document each time.
+        for _ in self.flow_layout_passes(vertical=True):
+            self.min_height = 0
+            self.layout_left = 0
+            self.line_spaces_lst = []
+            self.per_char_records = []
+            self.text_combine_ranges = []
+            self._ruby_metrics = []
+            self.shrink_height = 0
+            self.shrink_width = 0
+            self.text_padding = 0
+            block = doc.firstBlock()
+            while block.isValid():
+                self.layoutBlock(block)
+                block = block.next()
 
         enlarged = False
         x_shift = 0
-        if self.layout_left < doc_margin:
+        # A contour layout keeps the established frame: the document must not
+        # grow past the bubble it was fitted into.
+        if self.layout_left < doc_margin and self.flow_profile is None:
             x_shift = doc_margin - self.layout_left
             self.max_width += x_shift
             self.available_width = self.max_width - 2*doc_margin
             enlarged = True
-        if self.min_height - doc_margin > self.available_height:
+        if (
+            self.min_height - doc_margin > self.available_height
+            and self.flow_profile is None
+        ):
             self.available_height = self.min_height - doc_margin
             self.max_height = self.available_height + doc_margin * 2
             enlarged = True
@@ -561,7 +578,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self.updateDrawOffsets()
         self._refresh_base_ink_bounds()
         self._refresh_annotation_ink_bounds()
-        self._resize_layout_max_width = self.max_width
+        # A contour layout cannot seed the rectangular resize shortcut after
+        # disabling it.
+        self._resize_layout_max_width = (
+            self.max_width if self.flow_profile is None else None
+        )
         self._resize_layout_available_height = self.available_height
         self._resize_layout_padding = self._effect_padding
         self.documentSizeChanged.emit(QSizeF(self.max_width, self.max_height))
@@ -569,7 +590,8 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def reLayoutForResize(self):
         """Translate a width-only resize; height changes still reflow columns."""
         if (
-            self._resize_layout_max_width is None
+            self.flow_profile is not None
+            or self._resize_layout_max_width is None
             or self.available_height
             != self._resize_layout_available_height
             or self._effect_padding != self._resize_layout_padding
@@ -1110,7 +1132,12 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 if placement is None:
                     continue
                 line, offset, orientation = placement
-                if orientation.isIdentity():
+                # Bubble flow keeps its frame, so upright column ink can
+                # overflow the logical box and must stay repaintable.
+                if (
+                    self.flow_profile is None
+                    and orientation.isIdentity()
+                ):
                     continue
                 candidate = glyph_geometry(
                     line,
@@ -1879,6 +1906,9 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         clear_horizontal_ruby_layout(block)
         doc_margin = self._effect_padding
         line_y_offset = doc_margin
+        if self.flow_profile is not None:
+            # Column start follows the current contour slot.
+            line_y_offset += self.flow_rect(self.flow_line).top()
         blk_char_yoffset = []
         blk_line_spaces = []
 
@@ -2014,6 +2044,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                         inseparable_run_range = (run_start, run_end)
 
             available_height = self.available_height + doc_margin
+            if self.flow_profile is not None:
+                # The current contour slot owns the column's bottom edge.
+                available_height = (
+                    doc_margin + self.flow_rect(self.flow_line).bottom()
+                )
             text_len = line.textLength()
             end_char = char_idx + text_len >= blk_text_len
             if active_ruby_metric is None:
@@ -2045,8 +2080,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                 ruby_metric is not None
                 and char_idx == ruby_unit_start
                 and line_y_offset > doc_margin + 1e-6
-                and line_y_offset + ruby_metric.extent
-                > self.available_height + doc_margin
+                and line_y_offset + ruby_metric.extent > available_height
             )
 
             is_first_lbracket = False
@@ -2228,8 +2262,15 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             blk_line_spaces.append([num_rspaces, num_lspaces, char_yoffset_lst, char_idx - num_lspaces])
 
             char_bottom = char_yoffset_lst[-1] + tbr_h
+            planned_break = (
+                self.flow_breaks is not None
+                and self.flow_line < len(self.flow_breaks)
+                and block.position() + char_idx
+                >= self.flow_breaks[self.flow_line]
+            )
             out_of_vspace = (
                 force_ruby_wrap
+                or planned_break
                 or (
                     not group_ruby
                     and char_bottom + ruby_trailing
@@ -2242,6 +2283,10 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     self.min_height = doc_margin + tbr_h
 
                 line_y_offset = doc_margin
+                if self.flow_profile is not None:
+                    line_y_offset += self.flow_rect(
+                        self.flow_line + 1
+                    ).top()
                 line_position_y = line_y_offset + ruby_leading
                 char_yoffset_lst[-1] = line_position_y
                 char_yoffset_lst.append(line_position_y + tbr_h)
@@ -2279,6 +2324,13 @@ class VerticalTextDocumentLayout(SceneTextLayout):
 
             ypos_list.append(line_position_y)
             line_not_set.append(line)
+            if (
+                self.flow_profile is not None
+                and out_of_vspace
+                and len(line_not_set) == 1
+            ):
+                # A planned column must hold at least one unit.
+                self.flow_overflow = True
             if out_of_vspace or end_char:
                 if is_first_line:
                     line_spacing = self.identity_linespacing(
@@ -2330,13 +2382,29 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                     })
                 line_char_ids = []
 
-                x_offset = _stable_column_x(
-                    x_offset - self.calculate_line_spacing(
-                        idea_line_width,
-                        line_spacing,
-                        block_line_spacing_type,
+                if self.flow_profile is not None:
+                    slot = self.flow_rect(self.flow_line)
+                    x_offset = doc_margin + slot.left()
+                    if idea_line_width > slot.width() + 0.1:
+                        self.flow_overflow = True
+                    self.flow_line += 1
+                    self.flow_actual_ends.append(
+                        block.position()
+                        + end_line.textStart()
+                        + (
+                            0
+                            if out_of_vspace
+                            else end_line.textLength()
+                        )
                     )
-                )
+                else:
+                    x_offset = _stable_column_x(
+                        x_offset - self.calculate_line_spacing(
+                            idea_line_width,
+                            line_spacing,
+                            block_line_spacing_type,
+                        )
+                    )
 
                 for line, ypos in zip(line_not_set[:-1], ypos_list[:-1]):
                     line.setPosition(QPointF(x_offset, ypos))
@@ -2357,6 +2425,17 @@ class VerticalTextDocumentLayout(SceneTextLayout):
                                     block_line_spacing,
                                     block_line_spacing_type,
                                 )
+                            )
+                        if self.flow_profile is not None:
+                            x_offset = (
+                                doc_margin
+                                + self.flow_rect(self.flow_line).left()
+                            )
+                            self.flow_line += 1
+                            self.flow_actual_ends.append(
+                                block.position()
+                                + end_line.textStart()
+                                + end_line.textLength()
                             )
                         end_line.setPosition(QPointF(x_offset, end_ypos))
                         char_records.setdefault(end_char_id, {}).update({

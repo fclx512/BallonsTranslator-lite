@@ -1724,6 +1724,9 @@ class TextEffectRenderer:
             )
         else:
             layout = HorizontalTextDocumentLayout(doc, self.fontformat)
+        # Share the live bubble raster: a fresh layout without the profile
+        # wraps rect-style, so stroke ink would leave the contour.
+        layout.flow_profile = self.layout.flow_profile
         layout._draw_offset = self.layout._draw_offset
         layout._is_painting_stroke = True
         layout.setMaxSize(self.layout.max_width, self.layout.max_height, False)

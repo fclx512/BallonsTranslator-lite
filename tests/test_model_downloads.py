@@ -354,7 +354,11 @@ class TestEnsureModuleDeps(unittest.TestCase):
     def test_starts_background_task_and_returns_true(self):
         from ui import module_manager
 
-        with mock.patch("ui.model_downloads.model_downloads") as getter:
+        # The GPU gate depends on the host build (a CPU-only dev env legitimately
+        # refuses PaddleOCR-VL); this case pins the download dispatch contract.
+        with mock.patch(
+            "ui.model_downloads.gpu_requirement_block", return_value=""
+        ), mock.patch("ui.model_downloads.model_downloads") as getter:
             self.assertTrue(
                 module_manager._ensure_module_deps("ocr", "paddleocr_vl_1_6")
             )

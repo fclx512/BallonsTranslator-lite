@@ -1,13 +1,13 @@
 """Undo commands for the ported text engine (Stage 4).
 
-Port of upstream v1.5.9 ``text_engine/editing/commands.py`` — only
-``SetTextTransformCommand`` is in scope (route map §7). The command is
-snapshot-based: it never touches the QTextDocument undo stack.
+Port of upstream ``text_engine/editing/commands.py`` (v1.5.23 for
+``SetBubbleShapeCommand``, v1.5.9 for the older snapshots). The commands are
+snapshot-based: they never touch the QTextDocument undo stack.
 """
 
-from typing import Callable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple
 
-from qtpy.QtCore import QCoreApplication
+from qtpy.QtCore import QCoreApplication, QRectF
 
 try:
     from qtpy.QtWidgets import QUndoCommand
@@ -17,6 +17,39 @@ except ImportError:
 from ui.textitem import TextBlkItem
 from utils.fontformat import TextTransformState
 from utils.text_effects import TextEffectStack
+
+if TYPE_CHECKING:
+    # BubbleShape pulls in cv2/shapely; keep startup imports untouched.
+    from utils.bubble_shape import BubbleShape
+
+BubbleShapeState = Tuple[
+    Optional["BubbleShape"], bool, Tuple[float, float, float, float]
+]
+
+
+class SetBubbleShapeCommand(QUndoCommand):
+    """Restore constraint activation, cubic nodes and logical frame together."""
+
+    def __init__(
+        self,
+        items: Sequence[TextBlkItem],
+        before: Sequence[BubbleShapeState],
+        after: Sequence[BubbleShapeState],
+    ) -> None:
+        super().__init__()
+        self.items, self.before, self.after = tuple(items), tuple(before), tuple(after)
+        if len(self.items) != len(self.before) or len(self.items) != len(self.after):
+            raise ValueError("bubble edit state must match its targets")
+
+    def _apply(self, states: Sequence[BubbleShapeState]) -> None:
+        for item, (shape, enabled, rect) in zip(self.items, states):
+            item.set_bubble_shape(shape, enabled, QRectF(*rect))
+
+    def redo(self) -> None:
+        self._apply(self.after)
+
+    def undo(self) -> None:
+        self._apply(self.before)
 
 
 class SetTextTransformCommand(QUndoCommand):

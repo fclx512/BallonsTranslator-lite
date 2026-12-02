@@ -484,11 +484,18 @@ class ProjImgTrans:
             if len(self.pages) > 0:
                 self.set_current_img_byidx(0)
 
-    def get_page_progress(self, pagename: str):
+    def get_page_progress(self, pagename: str, finish_code: Optional[int] = None) -> bool:
+        """Return whether the page has finished every stage in the requested mask.
+
+        Omitting the mask checks all currently enabled stages. Pass a specific
+        bit such as RunStatus.FIN_TRANSLATE to check that stage independently.
+        """
         # 逐页问「跑完没有」是本方法的唯一用法（运行窗口的区间轨），缺条目
         # 的页当面报 KeyError 会让整个对话框开不出来，按未跑完处理即可。
+        if finish_code is None:
+            finish_code = pcfg.module.finish_code
         fin_code = self._image_info.get(pagename, {}).get("finish_code", 0)
-        return (fin_code & pcfg.module.finish_code) == pcfg.module.finish_code
+        return (fin_code & finish_code) == finish_code
 
     def set_page_progress(self, pagename, code):
         self._image_info[pagename]["finish_code"] = code

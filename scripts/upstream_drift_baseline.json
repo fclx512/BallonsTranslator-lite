@@ -1,5 +1,5 @@
 {
-  "generated": "2026-10-03 16:41:14",
+  "generated": "2026-11-22 21:35:49",
   "upstream_root": "D:\\ruanjian\\BallonsTranslator\\ballontranslator",
   "diff": {
     "fields": {
@@ -12,6 +12,10 @@
           "tags"
         ],
         "changed": {
+          "bubble_shape.annotation": {
+            "upstream": "Optional[BubbleShape]",
+            "fork": "object"
+          },
           "text_layout_version.default": {
             "upstream": "0",
             "fork": "1"
@@ -32,6 +36,10 @@
           "font_weight.annotation": {
             "upstream": "FontWeight",
             "fork": "int"
+          },
+          "vertical_alignment.default": {
+            "upstream": "VerticalAlignment.Top",
+            "fork": "VerticalAlignment.Center"
           }
         }
       }

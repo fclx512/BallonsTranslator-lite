@@ -445,6 +445,7 @@ class Canvas(QGraphicsScene):
     paste_src_signal = Signal()
 
     format_textblks = Signal()
+    layout_textblks = Signal()
     reset_angle = Signal()
     squeeze_blk = Signal()
 
@@ -476,6 +477,9 @@ class Canvas(QGraphicsScene):
     # 只靠 proj_savestate_changed 的状态翻转会漏报
     content_modified = Signal()
     textstack_changed = Signal()
+    # 气泡锚点手势开始（bubble_control._capture）：让格式面板把悬开的
+    # 变换/效果数值先落账，锚点手势的快照才是最终态。
+    bubble_edit_started = Signal()
     drop_open_folder = Signal(str)
     drop_images = Signal(list)  # list of image file paths from drag-drop
     context_menu_requested = Signal(QPoint, bool)
@@ -756,7 +760,7 @@ class Canvas(QGraphicsScene):
         self.setSceneRect(self._overflow_scene_rect())
 
     def render_result_img(self):
-
+        self.cancel_bubble_drag()
         self.inpaintLayer.hide()
         tlayer_opacity_before = self.textLayer.opacity()
         tlayer_visible = self.textLayer.isVisible()
@@ -879,6 +883,9 @@ class Canvas(QGraphicsScene):
         s_f = np.clip(s_f, CANVAS_SCALE_MIN, CANVAS_SCALE_MAX)
 
         scale_changed = self.scale_factor != s_f
+        if scale_changed:
+            # 锚点手势在场景坐标里跟着缩放走，换缩放前先把预览落账。
+            self.cancel_bubble_drag()
         self.scale_factor = s_f
         self.baseLayer.setScale(self.scale_factor)
         self.txtblkShapeControl.updateScale(self.scale_factor)
@@ -986,6 +993,7 @@ class Canvas(QGraphicsScene):
 
     def _clear_canvas(self):
         """Clear visual content from the canvas when the project is no longer valid."""
+        self.cancel_bubble_drag()
         self.editing_textblkitem = None
         self.stroke_img_item = None
         self.erase_img_key = None
@@ -1028,6 +1036,7 @@ class Canvas(QGraphicsScene):
         Dispatched from ``TextTransformEditSession._sync_transform_controller``
         whenever the selected transform card is a Grid transform.
         """
+        self.cancel_bubble_drag()
         self.textGridControl.bind(
             item,
             stack_index,
@@ -1040,10 +1049,47 @@ class Canvas(QGraphicsScene):
 
     def clear_text_transform_controls(self):
         """Detach and hide the Grid overlay (session dispatch)."""
+        self.cancel_bubble_drag()
         self.textGridControl.clear()
+
+    # ── Bubble anchor overlay (气泡锚点) ─────────────────────────
+    # 锚点/曲线项由 ui/text_engine/bubble_control.py 自绘，形状控件只做宿主。
+    # 画布这一层只补三件事：按键路由、右键命中不落成画布右键菜单、生命周期
+    # 边界取消进行中的锚点拖拽。
+
+    def _bubble_control(self):
+        """当前形状控件上的气泡锚点控制器；未接线时为 None。"""
+        return getattr(self.txtblkShapeControl, "bubble_control", None)
+
+    def _handle_bubble_shortcut(self, key, modifiers) -> bool:
+        """把按键先交给气泡锚点（选中锚点后的方向键/Delete/Esc）。"""
+        control = self._bubble_control()
+        if control is None or self.editing_textblkitem is not None:
+            return False
+        blk_item = self.txtblkShapeControl.blk_item
+        if blk_item is None or blk_item.layout.flow_profile is None:
+            return False
+        return bool(control.handle_shortcut(key, modifiers))
+
+    def _bubble_at(self, scene_pos: QPointF):
+        """落点下的气泡锚点/曲线项所属控制器；未命中返回 None。"""
+        control = self._bubble_control()
+        if control is None or not control.isVisible():
+            return None
+        hit = self.itemAt(scene_pos, self.gv.viewportTransform())
+        if hit is control or (hit is not None and control.isAncestorOf(hit)):
+            return control
+        return None
+
+    def cancel_bubble_drag(self) -> None:
+        """取消进行中的气泡锚点拖拽（换页/换工具/撤销前的生命周期口）。"""
+        control = self._bubble_control()
+        if control is not None:
+            control.cancel_drag()
 
     def on_selection_changed(self):
         # 选区变化 = 编辑会话边界：键入会话/格式化手势各落一条快照命令
+        self.cancel_bubble_drag()
         self.commit_edit_sessions()
         if self.txtblkShapeControl.isVisible():
             blk_item = self.txtblkShapeControl.blk_item
@@ -1062,6 +1108,12 @@ class Canvas(QGraphicsScene):
         key = event.key()
 
         modifiers = event.modifiers()
+        # 气泡锚点手势比块级快捷键更近一层：选中锚点后方向键挪的是锚点、
+        # Delete 删的是锚点，不能落成「移动文本框」。必须在下面「文字编辑中
+        # 提前返回」与方向键分支之前，否则永远轮不到它。
+        if self._handle_bubble_shortcut(key, modifiers):
+            event.accept()
+            return
         if (
             (modifiers == Qt.KeyboardModifier.AltModifier)
             and not key == QKEY.Key_Alt
@@ -1606,6 +1658,14 @@ class Canvas(QGraphicsScene):
         # that still slips through for any reason (2026-08-18).
         self._dismiss_open_pie_menu()
 
+        # 气泡锚点接管自己的右键：锚点项自己的 release 会弹菜单（加/删锚点），
+        # 这里若再落一次画布右键路径就会「一次右键弹两个菜单」/顺手建框。
+        if (
+            btn == Qt.MouseButton.RightButton
+            and self._bubble_at(event.scenePos()) is not None
+        ):
+            return super().mousePressEvent(event)
+
         # Whole-book align mode — 抓线拖动 / 点块取对齐边 / 点空白落线
         if self.is_align_mode() and btn == Qt.MouseButton.LeftButton:
             pos = event.scenePos()
@@ -1721,6 +1781,13 @@ class Canvas(QGraphicsScene):
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         btn = event.button()
 
+        # 气泡锚点上的右键归 bubble_control（它自己在 release 里弹菜单）。
+        if (
+            btn == Qt.MouseButton.RightButton
+            and self._bubble_at(event.scenePos()) is not None
+        ):
+            return super().mouseReleaseEvent(event)
+
         # Whole-book align mode — end guide drag
         if self.is_align_mode() and btn == Qt.MouseButton.LeftButton:
             self._align_dragging = False
@@ -1761,6 +1828,8 @@ class Canvas(QGraphicsScene):
         return super().mouseReleaseEvent(event)
 
     def updateCanvas(self):
+        # 换页/重扫：场景整体重建，锚点拖拽的预览不能带到新页上。
+        self.cancel_bubble_drag()
         self.editing_textblkitem = None
         self.stroke_img_item = None
         self.erase_img_key = None
@@ -1898,12 +1967,17 @@ class Canvas(QGraphicsScene):
         resize/rotate, grid node) keep their own drag, and a block being
         text-edited keeps the text cursor.
         """
+        bubble = self._bubble_control()
         items_at = self.items(scene_pos)
         if any(
             isinstance(item, (ControlBlockItem, GridControlPointItem))
+            or (
+                bubble is not None
+                and (item is bubble or bubble.isAncestorOf(item))
+            )
             for item in items_at
         ):
-            return  # control handles keep their own drag
+            return  # control handles (rect / grid / bubble anchors) keep their own drag
         if any(isinstance(item, TextBlkItem) for item in items_at):
             return  # block press = move gesture — native ItemIsMovable drag
         self.rubber_band_origin = scene_pos
@@ -1970,6 +2044,8 @@ class Canvas(QGraphicsScene):
                 self.editing_textblkitem = blk_item
 
     def clear_states(self):
+        # 失焦/隐藏画布/换工具：进行中的锚点拖拽就地取消（预览还原）。
+        self.cancel_bubble_drag()
         if self._text_creation_cursor_active:
             self._clear_text_creation_cursor()
         if self.creating_textblock:
@@ -2476,6 +2552,8 @@ class Canvas(QGraphicsScene):
             self.on_drawstack_changed()
 
     def push_text_command(self, command: QUndoCommand, update_pushed_step=True):
+        # 锚点手势的预览必须先落账/收掉，命令快照才是它们的最终态。
+        self.cancel_bubble_drag()
         self.commit_edit_sessions()
         self._disarm_cross_undo()
         if command is not None:
@@ -2527,6 +2605,7 @@ class Canvas(QGraphicsScene):
         """全局栈重做一步（跨页门在重放前拦截）。图像命令（修复）按
         不变量同步图像脏计数器：num_imgstep = 栈内 [0, index) 的图像
         命令数，redo 越过图像命令 +1。"""
+        self.cancel_bubble_drag()
         stack = self.text_undo_stack
         stale = False
         consumed = None
@@ -2550,6 +2629,7 @@ class Canvas(QGraphicsScene):
     def _text_undo_step(self, auto_cross_page=False):
         """全局栈撤销一步（跨页门在重放前拦截）。图像命令（修复）按
         不变量同步图像脏计数器：undo 越过图像命令 -1。"""
+        self.cancel_bubble_drag()
         stack = self.text_undo_stack
         stale = False
         if stack.index() > 0:
@@ -2702,6 +2782,7 @@ class Canvas(QGraphicsScene):
         self.apply_undo_limit()
 
     def clear_text_stack(self):
+        self.cancel_bubble_drag()
         self._drop_edit_sessions()
         self._disarm_cross_undo()
         self.text_undo_stack.clear()

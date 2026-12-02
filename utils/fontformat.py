@@ -683,6 +683,22 @@ class TextAlignment(enum.IntEnum):
     Right = 2
 
 
+class VerticalAlignment(enum.IntEnum):
+    """Along-column alignment for vertical writing (upstream field)."""
+
+    Top = 0
+    Center = 1
+    Bottom = 2
+
+
+def coerce_vertical_alignment(value: object) -> VerticalAlignment:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            'vertical alignment requires Top (0), Center (1), or Bottom (2)'
+        )
+    return VerticalAlignment(value)
+
+
 class PunctuationPosition(enum.IntEnum):
     Traditional = 0  # 繁体中文/日文：横排居中 / 竖排居中 (matches old Center=0)
     Simplified = 1  # 简体中文：横排底部 / 竖排右上 (matches old UpperRight=1)
@@ -1150,6 +1166,11 @@ class FontFormat(Config):
     strikeout: bool = False
     italic: bool = False
     alignment: int = 0
+    # Along-column alignment for vertical text (upstream v1.5.22 field). The
+    # fork's flow layout treats Center as the historical behavior, so the field
+    # defaults to Center instead of upstream's Top; explicit Top/Bottom in a
+    # project still round-trips and drives ui/text_engine/layout.py.
+    vertical_alignment: VerticalAlignment = VerticalAlignment.Center
     vertical: bool = False
     standard_vertical_roman_alignment: bool = True
     font_weight: int = None
@@ -1272,6 +1293,8 @@ class FontFormat(Config):
 
     def __setattr__(self, name: str, value: object) -> None:
         data = object.__getattribute__(self, "__dict__")
+        if name == "vertical_alignment" and name in data:
+            value = coerce_vertical_alignment(value)
         stack = data.get("text_effects")
         if name == "text_effects" and "text_effects" in data:
             if not isinstance(value, TextEffectStack):
@@ -1363,6 +1386,16 @@ class FontFormat(Config):
 
         # 竖排罗马字对齐与四个连字/旧体数字开关是枚举量：上游对非法值回默认
         # 并告警，这里照做，避免非法值一路带进渲染。
+        try:
+            self.vertical_alignment = coerce_vertical_alignment(
+                self.vertical_alignment
+            )
+        except (TypeError, ValueError):
+            LOGGER.warning(
+                'Ignoring invalid vertical alignment value (%r); using Center.',
+                self.vertical_alignment,
+            )
+            self.vertical_alignment = VerticalAlignment.Center
         if not isinstance(self.standard_vertical_roman_alignment, bool):
             LOGGER.warning(
                 'Ignoring invalid standard vertical Roman alignment value '

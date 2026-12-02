@@ -439,6 +439,9 @@ class ProgramConfig(Config):
     quick_insert_characters: str = "『』「」♥♡★☆※♩♬"
     let_uppercase_flag: bool = True
     auto_squeeze_after_run: bool = True
+    # 管线跑完后把 Koharu/气泡块按气泡轮廓重新拟合（字号+折行）；关闭只保留
+    # 检测阶段给出的框，不自动改排版。非气泡块仍走 auto_squeeze_after_run。
+    let_autolayout_flag: bool = True
     # 描边色自动跟随文字反色（黑字白边/白字黑边）全局开关；关闭后未手动指定的
     # 块描边色按存档 srgb 渲染，不再随字体颜色联动。
     stroke_auto_follow: bool = True

@@ -1,7 +1,7 @@
 """
 Quick menu (ring + vertical list) for the canvas.
 
-Interaction (see ``docs/技术实现/环形菜单_Blender样式复刻方案.md``):
+Interaction (see ``docs/技术实现/快捷菜单_实现总结.md``):
 
 - Tab (held) pops the menu at the cursor; the hovered command is armed by
   mouse direction and committed on release (spring-loaded, ``>= 250 ms``).

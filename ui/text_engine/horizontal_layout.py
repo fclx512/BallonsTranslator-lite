@@ -800,30 +800,31 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._begin_layout_generation()
         doc = self.document()
         doc_margin = self._effect_padding
-        self.text_padding = 0
-        self.shrink_height = 0
-        self.shrink_width = 0
-        self._space_rows = []
-        self._relocated_spaces = []
-        self._space_caret_rects = {}
-        self._ruby_metrics = []
-        self._annotation_ink_bounds = QRectF()
-        self._last_row_advance = None
-        block = doc.firstBlock()
-        while block.isValid():
-            self.layoutBlock(block)
-            block = block.next()
+        for _ in self.flow_layout_passes():
+            self.text_padding = 0
+            self.shrink_height = 0
+            self.shrink_width = 0
+            self._space_rows = []
+            self._relocated_spaces = []
+            self._space_caret_rects = {}
+            self._ruby_metrics = []
+            self._annotation_ink_bounds = QRectF()
+            self._last_row_advance = None
+            block = doc.firstBlock()
+            while block.isValid():
+                self.layoutBlock(block)
+                block = block.next()
 
         if len(self.y_offset_lst) > 0:
             new_height = self.shrink_height
         else:
             new_height = doc_margin
-        if new_height > self.available_height:
+        if new_height > self.available_height and self.flow_profile is None:
             self.max_height = new_height + doc_margin * 2
             self.available_height = new_height
             self._emit_size_enlarged()
 
-        if doc.defaultTextOption().alignment() == Qt.AlignmentFlag.AlignCenter:
+        if self.flow_profile is None and doc.defaultTextOption().alignment() == Qt.AlignmentFlag.AlignCenter:
             block = doc.firstBlock()
             y_offset = (self.max_height - new_height) / 2 - doc_margin
             while block.isValid():
@@ -977,14 +978,52 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 )
             ):
                 shared_space_row = None
-                line.setLineWidth(self.available_width)
+                width = (
+                    max(self.flow_rect(self.flow_line).width(), 1.)
+                    if self.flow_profile is not None
+                    else self.available_width
+                )
+                line.setLineWidth(width)
+                if (
+                    self.flow_breaks
+                    and self.flow_line < len(self.flow_breaks)
+                ):
+                    block_text = block.text()
+                    end = (
+                        self.flow_breaks[self.flow_line] - block.position()
+                    )
+                    if line.textStart() < end <= _utf16_length(block_text):
+                        length = end - line.textStart()
+                        columns = len(_grapheme_ranges(
+                            _utf16_slice(
+                                block_text, line.textStart(), length
+                            )
+                        ))
+                        low, high = 1, length
+                        # Qt columns are shaped clusters, not UTF-16 offsets.
+                        while low <= high:
+                            line.setNumColumns(columns, width)
+                            actual_end = (
+                                line.textStart() + line.textLength()
+                            )
+                            if actual_end == end:
+                                break
+                            if actual_end < end:
+                                low = columns + 1
+                            else:
+                                high = columns - 1
+                            columns = (low + high) // 2
             protect_horizontal_ruby_wrap(block, line, ruby_metrics)
             self._settle_horizontal_ruby_wrap(block, line, ruby_metrics)
             nchar = line.textLength()
 
             dy = 0
             idea_height = -1
-            if nchar > 0:
+            if self.flow_ink is not None:
+                # Use one actual-text ink band for planning and placement.
+                idea_height = self.flow_ink.height()
+                dy = -self.flow_ink.top() - line.ascent()
+            elif nchar > 0:
                 tgt_cfmt = None
                 tgt_size = -1
                 for ii in range(nchar):
@@ -1026,7 +1065,22 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 else y_offset
             )
             line_y_offset += over_margin
-            line.setPosition(QPointF(doc_margin, line_y_offset + dy))
+            line_x_offset = doc_margin
+            if self.flow_profile is not None:
+                slot = self.flow_rect(self.flow_line)
+                line_x_offset += slot.left()
+                line_y_offset = doc_margin + slot.top() + over_margin
+                if (
+                    line.naturalTextWidth() > slot.width() + .1
+                    or idea_height + over_margin + under_margin
+                    > slot.height() + .1
+                ):
+                    self.flow_overflow = True
+                self.flow_line += 1
+                self.flow_actual_ends.append(
+                    block.position() + line.textStart() + line.textLength()
+                )
+            line.setPosition(QPointF(line_x_offset, line_y_offset + dy))
             relocated_start, relocated_spaces = self._trailing_space_layout(
                 block, line
             )

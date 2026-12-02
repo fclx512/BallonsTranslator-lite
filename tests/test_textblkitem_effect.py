@@ -409,6 +409,64 @@ class TextBlkItemEffectTest(unittest.TestCase):
         item.setGradientAttribute("gradient_end_color", [220, 80, 40])
         self.assertNotEqual(_scene_bytes(), baseline)
 
+    # ── bubble flow constraint survives the stroke raster pass ───────────
+
+    def test_bubble_stroke_stays_inside_contour(self):
+        """The stroke pass builds a fresh layout; it must share flow_profile.
+
+        Without the shared profile the temporary document wraps to the
+        rectangular box, so most stroke pixels land outside the bubble.
+        """
+        from qtpy.QtCore import QPointF
+        from utils.bubble_shape import BubbleShape
+        from utils.textblock import TextBlock
+
+        frame = (0, 0, 320, 240)
+        shape = BubbleShape(frame, (
+            (.5, 0, .223858, 0, .776142, 0),
+            (1, .5, 1, .223858, 1, .776142),
+            (.5, 1, .776142, 1, .223858, 1),
+            (0, .5, 0, .776142, 0, .223858),
+        ))
+        blk = TextBlock(
+            [0, 0, 320, 240],
+            _bounding_rect=[0, 0, 320, 240],
+            translation="这是用来测试气泡轮廓内描边是否越界的一段很长很长的译文内容，需要换行。",
+            bubble_shape=shape,
+            bubble_layout=True,
+            text_layout_version=1,
+        )
+        blk.fontformat.font_size = 24
+        blk.fontformat.stroke_width = 0.1
+        blk.fontformat.srgb = [255, 0, 0]
+        blk.fontformat.frgb = [255, 255, 255]
+        item = self.TextBlkItem(blk=blk, idx=0)
+        self.scene.addItem(item)
+
+        renderer = item.effect_renderer
+        arr = self.misc.pixmap2ndarray(renderer.background_pixmap)
+        height, width = arr.shape[:2]
+        rect = renderer.boundingRect()
+        path = item.geometry_controller.bubble_outline_in_item()
+        self.assertFalse(path.isEmpty())
+
+        red = (arr[..., 0] > 200) & (arr[..., 1] < 100) & (arr[..., 2] < 100)
+        ys, xs = np.nonzero(red)
+        self.assertGreater(len(xs), 500, "expected red stroke pixels")
+        inside = sum(
+            1
+            for y, x in zip(ys, xs)
+            if path.contains(QPointF(
+                rect.x() + (x + .5) * rect.width() / width,
+                rect.y() + (y + .5) * rect.height() / height,
+            ))
+        )
+        outside_ratio = 1 - inside / len(xs)
+        self.assertLess(
+            outside_ratio, 0.05,
+            f"{outside_ratio:.1%} of stroke pixels fall outside the bubble",
+        )
+
     # ── release_caches drops every raster cache ──────────────────────────
 
     def test_release_clears_caches(self):

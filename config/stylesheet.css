@@ -619,6 +619,14 @@ QFontChecker#FontRomanAlignmentChecker::indicator:checked {
     image: url(icons/fontfmt_roman_alignment_activate.svg);
 }
 
+QFontChecker#FontBubbleShapeChecker::indicator {
+    image: url(icons/fontfmt_bubble_shape.svg);
+}
+
+QFontChecker#FontBubbleShapeChecker::indicator:checked {
+    image: url(icons/fontfmt_bubble_shape_activate.svg);
+}
+
 TextEditListScrollArea {
     border-style: none;
 }

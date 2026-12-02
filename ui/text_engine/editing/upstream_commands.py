@@ -1,7 +1,7 @@
 from difflib import SequenceMatcher
-from typing import Callable, List, Optional, Sequence, Union
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
-from qtpy.QtCore import QPointF
+from qtpy.QtCore import QPointF, QRectF
 from qtpy.QtGui import QTextCharFormat, QTextCursor, QTextDocument
 
 try:
@@ -319,35 +319,55 @@ class RotateItemCommand(QUndoCommand):
 
 
 class AutoLayoutCommand(QUndoCommand):
-    def __init__(self, items: List[TextBlkItem], old_rect_lst: List, old_html_lst: List, trans_widget_lst: List[TransTextEdit]):
-        super(AutoLayoutCommand, self).__init__()
-        self.items = items
-        self.old_html_lst = old_html_lst
-        self.old_rect_lst = old_rect_lst
-        self.trans_widget_lst = trans_widget_lst
-        self.new_rect_lst = []
-        self.new_html_lst = []
-        for item in items:
-            self.new_html_lst.append(item.toHtml())
-            self.new_rect_lst.append(item.absBoundingRect(qrect=True))
+    """Refit selected blocks and restore their documents and frames on undo.
+
+    The fork keeps Qt's per-item document history disabled, so this command
+    snapshots rich text, frame and font size instead of replaying document
+    undo steps. ``layout`` only changes layout, never the text itself.
+
+    >>> callable(AutoLayoutCommand.undo)
+    True
+    """
+
+    def __init__(
+        self,
+        items: Sequence[TextBlkItem],
+        layout: Callable[[TextBlkItem], Optional[bool]],
+    ) -> None:
+        super().__init__()
+        self.items = tuple(items)
+
+        def snapshot(item: TextBlkItem) -> Tuple[str, QRectF, float, int]:
+            return (
+                item.toHtml(),
+                item.absBoundingRect(qrect=True),
+                item.fontformat.font_size,
+                int(item.fontformat.alignment),
+            )
+
+        self.before = [snapshot(item) for item in self.items]
+        for item in self.items:
+            layout(item)
+        self.after = [snapshot(item) for item in self.items]
         self.counter = 0
 
-    def redo(self):
+    def _restore(self, states: Sequence[Tuple[str, QRectF, float, int]]) -> None:
+        for item, (html, rect, size, alignment) in zip(self.items, states):
+            item.setPlainText("")
+            item.setRect(rect, repaint=False)
+            item.load_rich_text_html(html)
+            item.fontformat.font_size = size
+            item.setAlignment(alignment, repaint_background=False)
+            item.repaint_background()
+
+    def redo(self) -> None:
         self.counter += 1
         if self.counter <= 1:
             return
-        for item, trans_widget, html, rect  in zip(self.items, self.trans_widget_lst, self.new_html_lst, self.new_rect_lst):
-            trans_widget.setPlainText(item.toPlainText())
-            item.setPlainText('')
-            item.setRect(rect, repaint=False)
-            item.load_rich_text_html(html)
+        self._restore(self.after)
 
-    def undo(self):
-        for item, trans_widget, html, rect  in zip(self.items, self.trans_widget_lst, self.old_html_lst, self.old_rect_lst):
-            trans_widget.setPlainText(item.toPlainText())
-            item.setPlainText('')
-            item.setRect(rect, repaint=False)
-            item.load_rich_text_html(html)
+    def undo(self) -> None:
+        self._restore(self.before)
 
 
 class SqueezeCommand(QUndoCommand):

@@ -335,6 +335,15 @@ class TextBlkShapeControl(QGraphicsRectItem):
         self._proxy_pointer_device_start = None
         self._proxy_actual_scene_start = None
         self.ctrlblock_group = [ControlBlockItem(self, idx) for idx in range(8)]
+        # 气泡锚点控制器（lazy import：bubble_control 反过来引用本模块的常量，
+        # 只能在这个时机导入，别挪到模块顶层）。本控件是它的宿主：绑定哪一块、
+        # 何时显示，都由下面的 setBlkItem/updateControlBlocks 决定。
+        from .bubble_control import BubbleShapeControl
+
+        self.bubble_control = BubbleShapeControl(self)
+        # 矩形手柄应该显示吗——文字块进入内联编辑、或画布被别的工具占用时
+        # 置假。updateControlBlocks 每次刷新都按它重设可见性。
+        self._handles_visible = True
 
         pen = QPen(QColor(69, 71, 87), 2, Qt.PenStyle.SolidLine)
         pen.setDashPattern([7, 14])
@@ -417,6 +426,8 @@ class TextBlkShapeControl(QGraphicsRectItem):
             and self.isVisible()
         ):
             return
+        # 旧绑定的气泡锚点必须跟着换绑一起收掉（含进行中的拖拽预览）。
+        self.bubble_control.bind(None)
         if self.blk_item is not None:
             try:
                 self.blk_item.visual_geometry_changed.disconnect(
@@ -433,6 +444,8 @@ class TextBlkShapeControl(QGraphicsRectItem):
             self.blk_item.update()
 
         self.blk_item = blk_item
+        self.bubble_control.bind(blk_item)
+        self._handles_visible = blk_item is None or not blk_item.isEditing()
         if blk_item is None:
             self.resetInteraction()
             self._visual_path = QPainterPath()
@@ -460,7 +473,14 @@ class TextBlkShapeControl(QGraphicsRectItem):
         if self.blk_item is None:
             return
 
-        scene_path = self.blk_item.geometry_controller.visual_outline_in_scene()
+        if self.blk_item.layout.flow_profile is not None:
+            # 气泡排版中：外框跟气泡轮廓（含未落账的锚点预览），矩形手柄在
+            # updateControlBlocks 里让位给锚点。
+            scene_path = self.blk_item.sceneTransform().map(
+                self.blk_item.geometry_controller.bubble_outline_in_item()
+            )
+        else:
+            scene_path = self.blk_item.geometry_controller.visual_outline_in_scene()
         parent = self.parentItem()
         if parent is None:
             parent_path = QPainterPath(scene_path)
@@ -541,7 +561,44 @@ class TextBlkShapeControl(QGraphicsRectItem):
             return
         super().setRotation(angle)
 
+    def _other_tool_active(self) -> bool:
+        """画布上是否有别的编辑工具在占用（锚点让位，避免两套手柄叠着）。
+
+        上游用 ``active_text_transform_control()``/``alpha_mask_edit_session``
+        判断；fork 没有这两个入口（alpha mask 会话已删），对应状态是 Grid
+        变换控件已绑定可见，以及两个独占画布工具（路径重排、整本对齐）。
+        取色/区域再检测/新建框进模式时本来就会解绑形状控件，不在此列。
+        """
+        canvas = self.scene()
+        if canvas is None:
+            return False
+        grid = getattr(canvas, "textGridControl", None)
+        if (
+            grid is not None
+            and getattr(grid, "item", None) is not None
+            and grid.isVisible()
+        ):
+            return True
+        is_align_mode = getattr(canvas, "is_align_mode", None)
+        if callable(is_align_mode) and is_align_mode():
+            return True
+        return bool(getattr(canvas, "_reorder_mode", False))
+
     def updateControlBlocks(self):
+        if (
+            self.blk_item is not None
+            and self.blk_item.layout.flow_profile is not None
+        ):
+            for control in self.ctrlblock_group:
+                control.hide()
+            self.bubble_control.refresh()
+            self.bubble_control.setVisible(
+                self._handles_visible and not self._other_tool_active()
+            )
+            return
+        self.bubble_control.hide()
+        for control in self.ctrlblock_group:
+            control.setVisible(self._handles_visible)
         if self.blk_item is not None:
             true_scene_points = self._item_handle_points_in_scene(self.blk_item)
         else:
@@ -808,6 +865,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
     def resetInteraction(self) -> None:
         """Clear transient state before the control crosses an item/page boundary."""
         self.reshaping = False
+        self.bubble_control.cancel_drag()
         self.finishResize()
         self.finishProxyDrag()
         self.angleLabel.hide()
@@ -948,6 +1006,10 @@ class TextBlkShapeControl(QGraphicsRectItem):
         option: QStyleOptionGraphicsItem,
         widget=...,
     ) -> None:
+        # 气泡轮廓由 bubble_control 自己画（蓝线 + 锚点）；再画虚线外框会
+        # 让两套线重叠成脏乱的一坨。
+        if self.bubble_control.isVisible():
+            return
         painter.save()
         painter.setBrush(QBrush(Qt.BrushStyle.NoBrush))
         path = self._visual_path
@@ -959,24 +1021,21 @@ class TextBlkShapeControl(QGraphicsRectItem):
         painter.restore()
 
     def hideControls(self):
+        self.bubble_control.cancel_drag()
+        self._handles_visible = False
+        self.bubble_control.hide()
         for ctrl in self.ctrlblock_group:
             ctrl.hide()
         self.requestGeometryRefresh()
 
     def showControls(self):
-        for ctrl in self.ctrlblock_group:
-            ctrl.show()
+        self._handles_visible = True
         self.requestGeometryRefresh()
 
     def startEditing(self):
         self.setCursor(Qt.CursorShape.IBeamCursor)
-        for ctrlb in self.ctrlblock_group:
-            ctrlb.hide()
-        self.requestGeometryRefresh()
+        self.hideControls()
 
     def endEditing(self):
         self.setCursor(Qt.CursorShape.SizeAllCursor)
-        if self.isVisible():
-            for ctrlb in self.ctrlblock_group:
-                ctrlb.show()
-        self.requestGeometryRefresh()
+        self.showControls()

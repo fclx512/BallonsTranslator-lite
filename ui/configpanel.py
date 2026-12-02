@@ -1965,6 +1965,20 @@ class ConfigPanel(Widget):
             )
         )
 
+        self.let_autolayout_checker = ConfigCheckBox(
+            self.tr("Fit text inside detected bubbles")
+        )
+        self.let_autolayout_checker.stateChanged.connect(
+            self.on_let_autolayout_changed
+        )
+        ts_layout.addWidget(
+            ConfigFormRow(
+                "",
+                self.let_autolayout_checker,
+                note=self.tr("<p>After a run, refit text in blocks detected by Koharu so the lines follow the bubble outline and the font size shrinks until it fits. Blocks without a bubble outline keep the rectangular behavior.</p>"),
+            )
+        )
+
         self.stroke_auto_follow_checker = ConfigCheckBox(
             self.tr("Stroke color follows text color on creation")
         )
@@ -3352,6 +3366,9 @@ class ConfigPanel(Widget):
     def on_auto_squeeze_changed(self):
         pcfg.auto_squeeze_after_run = self.auto_squeeze_checker.isChecked()
 
+    def on_let_autolayout_changed(self):
+        pcfg.let_autolayout_flag = self.let_autolayout_checker.isChecked()
+
     def on_stroke_auto_follow_changed(self):
         pcfg.stroke_auto_follow = self.stroke_auto_follow_checker.isChecked()
 
@@ -3709,6 +3726,7 @@ class ConfigPanel(Widget):
         self.let_writing_mode_combox.setCurrentIndex(pcfg.let_writing_mode_flag)
         self.let_uppercase_checker.setChecked(pcfg.let_uppercase_flag)
         self.auto_squeeze_checker.setChecked(pcfg.auto_squeeze_after_run)
+        self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
         self.stroke_auto_follow_checker.setChecked(pcfg.stroke_auto_follow)
         self.rst_imgformat_combobox.setCurrentText(
             pcfg.imgsave_ext.replace(".", "").upper()

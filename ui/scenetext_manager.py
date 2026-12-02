@@ -1,5 +1,5 @@
 import copy
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 from qtpy.QtCore import (
@@ -32,7 +32,8 @@ except ImportError:
 
 from utils import shared
 from utils.block_tags import prune_program_tags_after_source_edit
-from utils.fontformat import FontFormat
+from utils.config import pcfg
+from utils.fontformat import FontFormat, TextAlignment
 from utils.imgproc_utils import get_block_mask
 from utils.text_alignment import (
     align_bottom,
@@ -69,6 +70,35 @@ from .textedit_commands import (
     sync_text_by_diff,
 )
 from .textitem import TextBlkItem, TextBlock
+
+
+def source_font_size(blk) -> Optional[float]:
+    """Estimate the original type size (px) from detection geometry.
+
+    Koharu records its merged line-box estimate in ``_detected_font_size``
+    (measured at ~1.0x line thickness on the sample pages). Region fallbacks
+    carry -1 and their single ``lines`` polygon is the whole region, so line
+    thickness is only trusted when the block has several line boxes.
+    """
+    size = getattr(blk, "_detected_font_size", None)
+    if size is not None and size > 0:
+        return float(size)
+    lines = getattr(blk, "lines", None) or []
+    if len(lines) < 2:
+        return None
+    thickness = []
+    for line in lines:
+        points = np.asarray(line, dtype=np.float64).reshape(-1, 2)
+        if len(points) < 2:
+            continue
+        across = (
+            float(np.ptp(points[:, 0]))
+            if blk.vertical
+            else float(np.ptp(points[:, 1]))
+        )
+        if across > 0:
+            thickness.append(across)
+    return float(np.median(thickness)) if thickness else None
 
 
 class CreateItemCommand(QUndoCommand):
@@ -553,6 +583,7 @@ class SceneTextManager(QObject):
         self.canvas.copy_textblks.connect(self.onCopyBlkItems)
         self.canvas.paste_textblks.connect(self.onPasteBlkItems)
         self.canvas.format_textblks.connect(self.onFormatTextblks)
+        self.canvas.layout_textblks.connect(self.onAutoLayoutTextblks)
         self.canvas.reset_angle.connect(self.onResetAngle)
         self.canvas.squeeze_blk.connect(self.onSqueezeBlk)
         self.canvas.align_textblks.connect(self.onAlignTextBlks)
@@ -575,6 +606,14 @@ class SceneTextManager(QObject):
 
         self.formatpanel = textpanel.formatpanel
         self.formatpanel.textstyle_panel.apply_fontfmt.connect(self.onFormatTextblks)
+        # 气泡锚点：手势一开始就把格式面板里悬开的变换/效果数值落账（锚点
+        # 快照才是最终态）；撤销栈变化时回显「气泡约束」开关。
+        self.canvas.bubble_edit_started.connect(
+            self.formatpanel.resolve_text_transform_edits_for_save
+        )
+        self.canvas.textstack_changed.connect(
+            self.formatpanel.sync_bubble_controls
+        )
 
         self.imgtrans_proj = self.canvas.imgtrans_proj
         self.textblk_item_list: List[TextBlkItem] = []
@@ -659,6 +698,9 @@ class SceneTextManager(QObject):
             self.textpanel.show()
             self.canvas.textLayer.show()
         else:
+            # 退出文本框编辑页 = 锚点手势的生命周期边界（bind(None) 也会取消，
+            # 这里显式收一次，别让预览挂在隐藏的文本框层上）。
+            self.canvas.cancel_bubble_drag()
             self.txtblkShapeControl.setBlkItem(None)
             self.textpanel.hide()
             self.textpanel.formatpanel.set_textblk_item()
@@ -680,6 +722,8 @@ class SceneTextManager(QObject):
 
     def clearSceneTextitems(self):
         self.hovering_transwidget = None
+        # 换页/重扫：进行中的锚点拖拽先收掉（物品即将整体销毁）。
+        self.canvas.cancel_bubble_drag()
         self.txtblkShapeControl.setBlkItem(None)
         self.canvas.clear_text_transform_controls()
         for blkitem in self.textblk_item_list:
@@ -1010,6 +1054,57 @@ class SceneTextManager(QObject):
             self.canvas.push_undo_command(
                 SqueezeCommand(selected_blks, self.txtblkShapeControl)
             )
+
+    def layout_textblk(self, blkitem: TextBlkItem) -> Optional[bool]:
+        """Refit a detected block inside its contour (or its region frame).
+
+        Only Koharu blocks and blocks carrying an explicit bubble constraint
+        take this path; everything else keeps the legacy rectangular behavior.
+        """
+        blk = blkitem.blk
+        if blk is None or not (blk.bubble_layout or blk.det_model == "koharu"):
+            return None
+        if not blkitem.toPlainText().strip():
+            return None
+        from .text_engine.bubble_layout import fit_text_in_shape
+
+        # Human-typeset reference pages centre their text inside the bubble
+        # (573 of 616 translated blocks use Center); the detector leaves the
+        # default Left, which hugs the contour edge, most visibly on vertical
+        # columns. Auto layout is an explicit typesetting action, so centre it.
+        if blkitem.fontformat.alignment != TextAlignment.Center:
+            blkitem.setAlignment(TextAlignment.Center, repaint_background=False)
+        source_size = source_font_size(blk)
+        fit_text_in_shape(
+            blkitem,
+            auto_size=pcfg.let_fntsize_flag == 0,
+            # The fork detector records the merged line box as _bounding_rect;
+            # the contour, not that box, is the wrapping area.
+            use_bubble_frame=blk.bubble_layout,
+            # Cap growth at the original's own size: on the human-typeset
+            # reference pages the chosen size is 0.97x the detected size on
+            # median (p25 0.89x, p90 1.17x), so anything above source would
+            # already be heavier than the artist's setting.
+            max_font_size=source_size,
+        )
+        return True
+
+    def onAutoLayoutTextblks(self):
+        """Refit every selected bubble/Koharu block as one undoable command."""
+        selected_blks = [
+            item
+            for item in self.canvas.selected_text_items()
+            if item.blk is not None
+            and (item.blk.bubble_layout or item.blk.det_model == "koharu")
+            and item.toPlainText().strip()
+        ]
+        if not selected_blks:
+            return
+        from .text_engine.editing.upstream_commands import AutoLayoutCommand
+
+        self.canvas.push_undo_command(
+            AutoLayoutCommand(selected_blks, self.layout_textblk)
+        )
 
     def onAlignTextBlks(self, operation: str):
         """Handle batch alignment operations from context menu."""

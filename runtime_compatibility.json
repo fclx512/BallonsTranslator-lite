@@ -7,6 +7,7 @@
     "textdetector:ppocrv6_onnx",
     "textdetector:ysgyolo",
     "textdetector:ysg_ctd",
+    "textdetector:koharu",
     "ocr:paddleocr_v6_onnx",
     "inpainter:patchmatch",
     "inpainter:lama_large_512px"

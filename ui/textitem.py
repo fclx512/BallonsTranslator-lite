@@ -692,6 +692,10 @@ class TextBlkItem(_EngineTextBlkItem):
 
         self._draw_effects_pixmap(painter)
 
+        flow = (
+            self.layout is not None
+            and self.layout.flow_profile is not None
+        )
         draw_rect = self.draw_rect and not self.under_ctrl
         if self._text_overflows and not self.is_editting():
             pen = QPen(
@@ -699,19 +703,30 @@ class TextBlkItem(_EngineTextBlkItem):
             )
             painter.setPen(pen)
             painter.drawRect(self.unpadRect(br))
+        elif flow and self.under_ctrl:
+            pass
         elif self.isSelected() and not self.is_editting():
             pen = QPen(
                 TEXTRECT_SELECTED_COLOR, 3.5 / self.get_scale(), Qt.PenStyle.DashLine
             )
             painter.setPen(pen)
-            painter.drawRect(self.unpadRect(br))
+            self._draw_ui_outline(painter, flow)
         elif draw_rect:
             pen = QPen(
                 _textrect_show_color(), 3 / self.get_scale(), Qt.PenStyle.SolidLine
             )
             painter.setPen(pen)
-            painter.drawRect(self.unpadRect(br))
+            self._draw_ui_outline(painter, flow)
         painter.restore()
+
+    def _draw_ui_outline(self, painter: QPainter, flow: bool) -> None:
+        """Draw the bubble contour while a flow constraint is active."""
+        if flow:
+            outline = self.geometry_controller.bubble_outline_in_item()
+            if not outline.isEmpty():
+                painter.drawPath(outline)
+                return
+        painter.drawRect(self.unpadRect(self.boundingRect()))
 
     def _draw_background_only(self, painter: QPainter):
         """Draw background pixmap only (no border, no badge).
@@ -727,6 +742,10 @@ class TextBlkItem(_EngineTextBlkItem):
         """Draw selection/display border only (no background pixmap)."""
         br = self.boundingRect()
         painter.save()
+        flow = (
+            self.layout is not None
+            and self.layout.flow_profile is not None
+        )
         draw_rect = self.draw_rect and not self.under_ctrl
         if self._text_overflows and not self.is_editting():
             pen = QPen(
@@ -734,18 +753,20 @@ class TextBlkItem(_EngineTextBlkItem):
             )
             painter.setPen(pen)
             painter.drawRect(self.unpadRect(br))
+        elif flow and self.under_ctrl:
+            pass
         elif self.isSelected() and not self.is_editting():
             pen = QPen(
                 TEXTRECT_SELECTED_COLOR, 3.5 / self.get_scale(), Qt.PenStyle.DashLine
             )
             painter.setPen(pen)
-            painter.drawRect(self.unpadRect(br))
+            self._draw_ui_outline(painter, flow)
         elif draw_rect:
             pen = QPen(
                 _textrect_show_color(), 3 / self.get_scale(), Qt.PenStyle.SolidLine
             )
             painter.setPen(pen)
-            painter.drawRect(self.unpadRect(br))
+            self._draw_ui_outline(painter, flow)
         painter.restore()
 
     def padRect(self, rect: QRectF) -> QRectF:

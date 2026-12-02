@@ -312,6 +312,10 @@
             <source>Previous Pending Problem</source>
             <translation>上一个待处理问题</translation>
         </message>
+        <message>
+            <source>Auto layout</source>
+            <translation>自动排版</translation>
+        </message>
     </context>
     <context>
         <name>CategoryCard</name>
@@ -1398,6 +1402,14 @@
             <source>decide by program: Use the color auto-extracted from the source image for each block. Stroke color still follows the global setting.</source>
             <translation>由程序决定：使用从原图自动提取的每块字体颜色。描边色仍随全局设置。</translation>
         </message>
+        <message>
+            <source>&lt;p&gt;After a run, refit text in blocks detected by Koharu so the lines follow the bubble outline and the font size shrinks until it fits. Blocks without a bubble outline keep the rectangular behavior.&lt;/p&gt;</source>
+            <translation>运行结束后，对 Koharu 检测出的块按气泡轮廓重新拟合，让折行跟随气泡边界并自动缩小字号直到放下。没有气泡轮廓的块保持矩形排版。</translation>
+        </message>
+        <message>
+            <source>Fit text inside detected bubbles</source>
+            <translation>按检测出的气泡拟合文字</translation>
+        </message>
     </context>
     <context>
         <name>DependencyDialog</name>
@@ -1871,6 +1883,14 @@ Hide them all? You can move them back later.</source>
         <message>
             <source>Bubble</source>
             <translation>气泡</translation>
+        </message>
+        <message>
+            <source>Bubble constraint</source>
+            <translation>气泡约束</translation>
+        </message>
+        <message>
+            <source>Wrap text along the bubble outline when on; turn off for rectangular wrapping</source>
+            <translation>开启后文字按气泡轮廓折行、分列；关闭则恢复矩形排版</translation>
         </message>
     </context>
     <context>
@@ -3447,18 +3467,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>跳过文字检测，无需模型。</translation>
         </message>
         <message>
-            <source>Blocks decoded per generate() call. Keep 1 unless you want to experiment: batched left-padding with this model's mrope positions is not verified yet, and a wrong batch is silently a wrong result.</source>
-            <translation>每次 generate() 解码的块数。除实验外请保持 1：批量左 padding 与该模型 mrope 位置编码的兼容性尚未验证，批量错了会静默出错。</translation>
-        </message>
-        <message>
-            <source>Maximum tokens to generate per block. 256 is enough for a speech bubble; raise it for dense narration (much slower).</source>
-            <translation>每块最多生成的 token 数。一个对话气泡 256 够用；密集旁白可调大（会明显变慢）。</translation>
-        </message>
-        <message>
-            <source>PaddleOCR-VL-For-Manga — Japanese manga OCR quality-first (generative VLM, GPU strongly recommended)</source>
-            <translation>PaddleOCR-VL-For-Manga —— 日文漫画质量优先识别（生成式 VLM，强烈建议用 GPU）</translation>
-        </message>
-        <message>
             <source>Extract per-block font/background colors from the image (DBNet prob map based)</source>
             <translation>从原图提取每块的字体/背景颜色（基于 DBNet 概率图）</translation>
         </message>
@@ -3497,6 +3505,66 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>PaddleOCR-VL-1.6 — multilingual block recognition using local models; GPU recommended.</source>
             <translation>PaddleOCR-VL-1.6：使用本地模型逐框识别多语种文字，建议使用 GPU。</translation>
+        </message>
+        <message>
+            <source>1152 by default. Larger sizes may recover small text but use more memory.</source>
+            <translation>默认 1152。更大的尺寸可能找回小字，但会占用更多显存。</translation>
+        </message>
+        <message>
+            <source>Confidence threshold forwarded to the line detector.</source>
+            <translation>传给行检测器的置信度阈值。</translation>
+        </message>
+        <message>
+            <source>Conventional detector used on each cropped region to obtain line boxes. none emits one region-level block per proposal.</source>
+            <translation>在每个裁剪区域上运行的常规检测器，用于取得行框；none 表示每个候选区域只输出一块区域级文本框。</translation>
+        </message>
+        <message>
+            <source>Default files download automatically. Custom weights need config.json in the same folder.</source>
+            <translation>默认权重会自动下载；自定义权重需要把 config.json 放在同一目录。</translation>
+        </message>
+        <message>
+            <source>Dilation kernel size for the final text region mask.</source>
+            <translation>最终文字区域蒙版的膨胀核大小。</translation>
+        </message>
+        <message>
+            <source>Extract per-block font colors from the page (classical binarization; this detector has no prob map).</source>
+            <translation>从原图提取每块的字体颜色（经典二值化；本检测器没有概率图）。</translation>
+        </message>
+        <message>
+            <source>Input image size for the line detector.</source>
+            <translation>行检测器的输入图像尺寸。</translation>
+        </message>
+        <message>
+            <source>IoU threshold forwarded to the line detector.</source>
+            <translation>传给行检测器的 IoU 阈值。</translation>
+        </message>
+        <message>
+            <source>Merge adjacent line fragments inside each crop.</source>
+            <translation>合并每个裁剪区内相邻的行片段。</translation>
+        </message>
+        <message>
+            <source>Minimum sound-effect confidence, from 0 to 1.</source>
+            <translation>拟声词最低置信度，0 到 1。</translation>
+        </message>
+        <message>
+            <source>Minimum text confidence, from 0 to 1.</source>
+            <translation>文字最低置信度，0 到 1。</translation>
+        </message>
+        <message>
+            <source>Pixels added around a region before cropping for lines.</source>
+            <translation>裁剪行框前在区域四周外扩的像素数。</translation>
+        </message>
+        <message>
+            <source>RF-DETR localizes text, sound effects and bubbles; a conventional line detector then measures the dialogue lines inside each region.</source>
+            <translation>RF-DETR 定位文字、拟声词和气泡；随后由常规行检测器测量每个区域内的对话行。</translation>
+        </message>
+        <message>
+            <source>Scales the fallback size and the measured line size.</source>
+            <translation>缩放兜底字号和实测行字号。</translation>
+        </message>
+        <message>
+            <source>text: dialogue/captions. onomatopoeia: sound effects. Unchecked types add no blocks or cleanup masks.</source>
+            <translation>text：对话/旁白；onomatopoeia：拟声词。取消勾选的类型不会产生文本框或修复蒙版。</translation>
         </message>
     </context>
     <context>
@@ -4792,12 +4860,6 @@ CPU 可跑、速度快，适合常规黑白漫画对白。</translation>
             <translation>直接调用 LLM API 的单轮翻译：速度快、费用低，但没有全局上下文与审阅流程；新工程建议用翻译 agent。</translation>
         </message>
         <message>
-            <source>Japanese manga specialist, recognizing one text block at a time.
-GPU recommended; about 1.9 GB of model files. Compare it with PaddleOCR-VL-1.6 on the same pages; neither is always more accurate.</source>
-            <translation>日文漫画专用模型，逐个文字框识别。
-建议使用 GPU，模型文件约 1.9 GB。可与 PaddleOCR-VL-1.6 在相同页面上对照，两者各有擅长。</translation>
-        </message>
-        <message>
             <source>PaddleOCR-VL-1.6 multilingual recognition, one detected text block at a time.
 GPU recommended; about 1.9 GB of model files. Use a matching complete package for offline recognition.
 To compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.
@@ -4806,6 +4868,14 @@ Model files: Settings &gt; Models &gt; Model files. Keep the output limit at 256
 建议使用 GPU，模型文件约 1.9 GB；使用匹配的完整包即可离线识别。
 评测时打开“运行”选“识别原文”，关闭“检测文本”、开启“识别原文”，再切换 OCR 引擎对照。OCR 会覆盖原文，请先复制项目。
 模型文件位于“设置 → 模型 → 模型文件”。对话的最大输出长度保持 256；密集文字截断时再调高。生成式 OCR 不提供可靠的置信度。</translation>
+        </message>
+        <message>
+            <source>Koharu Layout HighRes segmentation detector
+Finds dialogue, sound effects and speech bubbles in one pass. Each bubble is then passed to the selected rectangular detector (ysgyolo by default) to recover line boxes for the existing OCR pipeline, and the traced bubble outline is stored as a text-flow constraint.
+Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</source>
+            <translation>Koharu Layout HighRes 分割检测器
+一次检测对话、拟声词和气泡。每个气泡再交给所选的常规矩形检测器（默认 ysgyolo）拉出行框，供现有 OCR 管线使用；描出的气泡轮廓会保存为文本流约束。
+训练数据为日文漫画；模型文件约 178 MB；建议使用 GPU。</translation>
         </message>
     </context>
     <context>
@@ -8975,6 +9045,25 @@ Saved pages stay in the project. Unsaved results and revision candidates will be
         <message>
             <source>Width</source>
             <translation>宽</translation>
+        </message>
+    </context>
+    <context>
+        <name>BubbleShapeControl</name>
+        <message>
+            <source>Add anchor</source>
+            <translation>添加锚点</translation>
+        </message>
+        <message>
+            <source>Delete selected anchors</source>
+            <translation>删除选中锚点</translation>
+        </message>
+        <message>
+            <source>Make corner</source>
+            <translation>改为角点</translation>
+        </message>
+        <message>
+            <source>Make smooth</source>
+            <translation>改为平滑</translation>
         </message>
     </context>
 </TS>

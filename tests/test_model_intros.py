@@ -24,9 +24,9 @@ class ModelIntroTextTest(unittest.TestCase):
             "textdetector:ysgyolo",
             "textdetector:ysg_ctd",
             "textdetector:ppocrv6_onnx",
+            "textdetector:koharu",
             "textdetector:none",
             "ocr:paddleocr_v6_onnx",
-            "ocr:paddleocr_vl_manga",
             "ocr:paddleocr_vl_1_6",
             "ocr:llm_ocr",
             "ocr:none_ocr",
@@ -83,7 +83,7 @@ class ModelIntroPanelTest(unittest.TestCase):
         from ui.module_parse_widgets import OCRConfigPanel, ParamComboBox
 
         modules.init_module_registries()
-        keys = ["paddleocr_vl_manga", "paddleocr_vl_1_6"]
+        keys = ["paddleocr_v6_onnx", "paddleocr_vl_1_6"]
         panel = OCRConfigPanel("OCR", scrollWidget=None)
         panel.addModulesParamWidgets({key: modules.OCR.get_spec(key).params_copy() for key in keys})
         panel.setModule(keys[0])

@@ -48,6 +48,16 @@ class TextBlock:
     det_model: str = None
     label: str = None  # ysg yolo label
 
+    # Bubble-guided typesetting data (upstream v1.5.22 keys). ``bubble_shape``
+    # is the normalized cubic path returned by
+    # ``utils/bubble_shape.py::trace_bubble``; ``bubble_layout`` says whether
+    # text should flow along it. The annotation stays ``object`` on purpose:
+    # nested_dataclass auto-instantiates dataclass-typed fields, which would
+    # import the Qt/shapely path module at startup. ``__post_init__`` loads and
+    # validates the shape lazily, keeping ordinary blocks free of that import.
+    bubble_shape: object = None
+    bubble_layout: bool = False
+
     region_mask: np.ndarray = None
     region_inpaint_dict: Dict = None
 
@@ -230,6 +240,30 @@ class TextBlock:
             self.vec = np.array(self.vec, np.float32)
         if self.src_is_vertical is None:
             self.src_is_vertical = self.vertical
+
+        # Load the bubble flow path only when the block actually carries one, so
+        # ordinary blocks never pay for importing qtpy/shapely. Invalid shapes
+        # degrade to None and a layout flag without a shape is meaningless.
+        if self.bubble_shape is not None or self.bubble_layout:
+            from .bubble_shape import BubbleShape, load_bubble_shape
+
+            shape = load_bubble_shape(self.bubble_shape)
+            if shape is not None and not isinstance(shape, BubbleShape):
+                LOGGER.warning(
+                    "Ignoring invalid bubble shape %r", type(self.bubble_shape)
+                )
+                shape = None
+            self.bubble_shape = shape
+            if not isinstance(self.bubble_layout, bool):
+                LOGGER.warning(
+                    "Ignoring invalid bubble layout flag %r", self.bubble_layout
+                )
+                self.bubble_layout = False
+            if self.bubble_layout and self.bubble_shape is None:
+                LOGGER.warning(
+                    "Disabling bubble layout on a block without a bubble shape"
+                )
+                self.bubble_layout = False
 
         if self.rich_text:
             self.rich_text = fix_fontweight_qt(self.rich_text)
@@ -464,6 +498,15 @@ class TextBlock:
         # 参数全默认」，必须保留（否则画不出纯白矩形气泡）。
         if blk_dict.get("bubble") is None:
             blk_dict.pop("bubble", None)
+        # The flow path is a BubbleShape object, which the JSON encoder cannot
+        # handle; serialize its plain dict form and prune default values so
+        # projects without bubble layout stay byte-identical.
+        if blk_dict.get("bubble_shape") is not None:
+            blk_dict["bubble_shape"] = self.bubble_shape.to_serializable_dict()
+        else:
+            blk_dict.pop("bubble_shape", None)
+        if not blk_dict.get("bubble_layout"):
+            blk_dict.pop("bubble_layout", None)
         if deep_copy:
             blk_dict = copy.deepcopy(blk_dict)
         return blk_dict
@@ -624,6 +667,8 @@ class TextBlock:
         if self._bounding_rect is not None:
             self._bounding_rect[0] += dx
             self._bounding_rect[1] += dy
+        if self.bubble_shape is not None:
+            self.bubble_shape = self.bubble_shape.translated(dx, dy)
 
     def line_coord_valid(self, rect):
         if self.det_model is None:

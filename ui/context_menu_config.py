@@ -50,6 +50,7 @@ DEFAULT_ORDER: List[str] = [
     "copy_src", "paste_src",
     "---",
     "reset_angle", "squeeze",
+    "auto_layout",
     "---",
     "align",
     "merge",
@@ -251,6 +252,13 @@ _reg(CmdDef("squeeze", QCoreApplication.translate("Canvas", "Squeeze"),
     build_fn=lambda m, c: _act(m, c, QCoreApplication.translate("Canvas", "Squeeze"),
         connect=lambda: c.squeeze_blk.emit()),
     run_fn=lambda mw: mw.canvas.squeeze_blk.emit(),
+    enabled_fn=lambda mw: mw.canvas.have_selected_blkitem,
+    category=CAT_TEXT))
+
+_reg(CmdDef("auto_layout", QCoreApplication.translate("Canvas", "Auto layout"),
+    build_fn=lambda m, c: _act(m, c, QCoreApplication.translate("Canvas", "Auto layout"),
+        connect=lambda: c.layout_textblks.emit()),
+    run_fn=lambda mw: mw.canvas.layout_textblks.emit(),
     enabled_fn=lambda mw: mw.canvas.have_selected_blkitem,
     category=CAT_TEXT))
 

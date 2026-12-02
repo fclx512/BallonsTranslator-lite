@@ -12,21 +12,3 @@
 >
 > 仅保留最近 3 天的记录（超出窗口的日期节由 `scripts/trim_daily_log.py` 在提交时经 pre-commit 钩子自动清理，无需手工维护）；被裁掉的日期节仍完整留在提交历史里，用 `git log --grep <关键词>`／`git log --follow -p -- docs/daily_log.md`／`git show <rev>:docs/daily_log.md` 回查。
 
-## 2026-11-10
-
-### 清理区域合并与无字底图，修复配置和批量撤销
-
-**摘要：** 移除上游区域合并工具和无字底图读取入口。配置导出默认清除当前和旧版凭据，启动遇到异常字段时保留其他有效配置。批量撤销按当前工程定位修复图，恢复失败时保留版本供重试。
-**涉及文件：** `ui/mainwindow.py`、`utils/proj_imgtrans.py`、`utils/config.py`、`utils/batch_versions.py`、`scripts/audit_registry.json`、`scripts/check_docs.py`、`scripts/check_anim_cursor.py`
-**验证：** Windows 隔离配置启动、另存为后撤销、透明 PNG/JXL 像素对比和配置导出实测通过。全局样式库允许在干净检出中缺省，动画校验通过临时配置运行。
-
----
-
-### 对齐 YSG、YSG+CTD 和 GPU extra 的 Ultralytics 下限
-
-**摘要：** 两个检测器与 GPU extra 共用 `ultralytics>=8.4.0` 的下限。默认 YOLO26 权重在该版本可完整加载和推理。
-**涉及文件：** `modules/textdetector/detector_ysg.py`、`pyproject.toml`、`docs/基础速查/依赖库说明.md`
-**验证：** 临时解释器中的 8.4.0 在 CPU 和 CUDA 上均完成三张图的推理，文本框和掩膜与 8.4.86 一致。
-
----
-

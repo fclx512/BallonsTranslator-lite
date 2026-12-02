@@ -226,6 +226,7 @@ class TextBlkItem(QGraphicsTextItem):
 
         self.is_formatting = False
         self.in_redo_undo = False
+        self.old_undo_steps = 0
         self.change_from: int = 0
         self.change_removed: int = 0
         self.change_added: int = 0
@@ -369,6 +370,9 @@ class TextBlkItem(QGraphicsTextItem):
         ):
             self.update()
 
+    def updateUndoSteps(self) -> None:
+        self.old_undo_steps = self.document().availableUndoSteps()
+
     def on_content_changed(self):
         self.geometry_controller.invalidate_surface_cache()
         if (self.hasFocus() or self.is_formatting) and not self.pre_editing and not self.block_change_signal:
@@ -471,7 +475,12 @@ class TextBlkItem(QGraphicsTextItem):
         self.geometry_controller.bind_model()
 
         self.setVertical(blk.vertical)
-        self.setRect(blk.bounding_rect(), update_blk_rect=False)
+        initial_rect = (
+            list(blk.bubble_shape.frame)
+            if blk.bubble_layout and blk._bounding_rect is None
+            else blk.bounding_rect()
+        )
+        self.setRect(initial_rect, update_blk_rect=False)
 
         if blk.angle != 0:
             self.setRotation(blk.angle)
@@ -632,6 +641,29 @@ class TextBlkItem(QGraphicsTextItem):
             self._sync_block_xyxy()
         if notify:
             self.visual_geometry_changed.emit()
+
+    def set_bubble_shape(
+        self,
+        shape,
+        enabled: bool,
+        rect: QRectF,
+        *,
+        preview: bool = False,
+    ) -> None:
+        """Apply wrapping geometry without changing text, font size or text history."""
+        from utils.bubble_shape import BubbleShape
+
+        if shape is not None and not isinstance(shape, BubbleShape):
+            raise TypeError("bubble shape must be a BubbleShape or None")
+        if not isinstance(enabled, bool) or enabled and shape is None:
+            raise ValueError("enabled bubble wrapping requires a shape")
+        self.prepareGeometryChange()
+        if not preview:
+            self.blk.bubble_shape = shape
+            self.blk.bubble_layout = enabled
+        self.layout.set_flow_shape(shape if enabled else None)
+        self.setRect(rect, update_blk_rect=not preview)
+        self.update()
 
     def documentSize(self):
         return self.layout.documentSize()
@@ -829,6 +861,10 @@ class TextBlkItem(QGraphicsTextItem):
                 layout = VerticalTextDocumentLayout(doc, self.fontformat)
             else:
                 layout = HorizontalTextDocumentLayout(doc, self.fontformat)
+            if self.blk is not None:
+                layout.set_flow_shape(
+                    self.blk.bubble_shape if self.blk.bubble_layout else None
+                )
             if valid_layout:
                 # setDocumentLayout() immediately announces the existing
                 # document. Defer that provisional zero-size layout and run
@@ -1115,7 +1151,12 @@ class TextBlkItem(QGraphicsTextItem):
         draw_rect = self.draw_rect and not self.under_ctrl
         if not selected and not draw_rect:
             return
-        outline = self.geometry_controller.visual_outline_in_item()
+        if self.layout.flow_profile is not None:
+            if self.under_ctrl:
+                return
+            outline = self.geometry_controller.bubble_outline_in_item()
+        else:
+            outline = self.geometry_controller.visual_outline_in_item()
         if outline.isEmpty():
             return
         painter.save()
@@ -2098,22 +2139,43 @@ class TextBlkItem(QGraphicsTextItem):
         _, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
         doc = self.document()
         cursor = QTextCursor(doc)
+        ranges: List[Tuple[int, int, QTextCharFormat]] = []
+        block_formats: List[Tuple[int, QTextCharFormat]] = []
         block = doc.firstBlock()
         while block.isValid():
+            # Empty paragraphs carry their size on the block format only; font
+            # probes must scale them too or the measured extent stops changing.
+            block_format = block.charFormat()
+            size = block_format.fontPointSize()
+            if size > 0 or not block.text():
+                block_format.setFontPointSize(
+                    round(
+                        (size if size > 0 else doc.defaultFont().pointSizeF())
+                        * value,
+                        2,
+                    )
+                )
+                block_formats.append((block.position(), block_format))
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
                 old_font_size = fragment.charFormat().fontPointSize()
-                new_font_size = round(old_font_size * value,2)
+                new_font_size = round(old_font_size * value, 2)
                 cfmt = fragment.charFormat()
                 cfmt.setFontPointSize(new_font_size)
                 pos1 = fragment.position()
                 pos2 = pos1 + fragment.length()
-                cursor.setPosition(pos1)
-                cursor.setPosition(pos2, QTextCursor.MoveMode.KeepAnchor)
-                cursor.mergeCharFormat(cfmt)
+                ranges.append((pos1, pos2, cfmt))
                 it += 1
             block = block.next()
+        # QTextCursor formatting can invalidate a live fragment iterator.
+        for pos1, pos2, cfmt in ranges:
+            cursor.setPosition(pos1)
+            cursor.setPosition(pos2, QTextCursor.MoveMode.KeepAnchor)
+            cursor.mergeCharFormat(cfmt)
+        for position, cfmt in block_formats:
+            cursor.setPosition(position)
+            cursor.setBlockCharFormat(cfmt)
         self.layout.relayout_on_changed = True
         self.layout.reLayoutEverything()
         self._update_effect_padding()
@@ -2125,7 +2187,8 @@ class TextBlkItem(QGraphicsTextItem):
             )
         ):
             repaint_background = True
-        if clip_size:
+        # Active contours constrain the text; squeezing their frame would reshape them.
+        if clip_size and self.layout.flow_profile is None:
             self.squeezeBoundingRect(True, repaint=False)
 
         self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
@@ -2149,7 +2212,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.layout.relayout_on_changed = True
         self.layout.reLayoutEverything()
         self._update_effect_padding()
-        if clip_size:
+        if clip_size and self.layout.flow_profile is None:
             self.squeezeBoundingRect(cond_on_alignment=True)
 
         self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)

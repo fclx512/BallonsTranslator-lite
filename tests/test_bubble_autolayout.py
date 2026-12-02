@@ -1,0 +1,248 @@
+"""气泡自动排版的引擎契约：约束挂接、轮廓内拟合与命令撤销。
+
+这一层只钉会被后续 UI 与管线碰到的行为：``TextBlkItem.set_bubble_shape``
+切 flow，``fit_text_in_shape`` 只改布局不改文本，``AutoLayoutCommand``
+一次手势一条撤销命令并能还原文本与框。
+
+Run from the repo root:
+    ./ballontrans_pylibs_win/python.exe -m pytest tests/test_bubble_autolayout.py -q
+"""
+
+import os
+import os.path as osp
+import sys
+import unittest
+
+APP_ROOT = osp.dirname(osp.dirname(osp.abspath(__file__)))
+sys.path.insert(0, APP_ROOT)
+os.chdir(APP_ROOT)
+os.environ["QT_API"] = "pyqt6"
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+from qtpy.QtCore import QRectF  # noqa: E402
+from qtpy.QtWidgets import QApplication  # noqa: E402
+
+from utils.bubble_shape import BubbleShape  # noqa: E402
+from utils.textblock import TextBlock  # noqa: E402
+
+RECT_NODES = (
+    (0, 0, 0, 0, 0, 0),
+    (1, 0, 1, 0, 1, 0),
+    (1, 1, 1, 1, 1, 1),
+    (0, 1, 0, 1, 0, 1),
+)
+
+
+class BubbleAutolayoutTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from ui.textitem import TextBlkItem
+
+        cls.TextBlkItem = TextBlkItem
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _make_item(self, frame=(100, 100, 140, 120), text="A short line.", vertical=False):
+        from utils.fontformat import FontFormat
+
+        blk = TextBlock(xyxy=list(frame), translation=text)
+        blk._bounding_rect = list(frame)
+        blk.vertical = vertical
+        blk.fontformat = FontFormat(font_family="DejaVu Sans", font_size=18)
+        blk.fontformat.vertical = vertical
+        blk.bubble_shape = BubbleShape(frame, RECT_NODES)
+        blk.bubble_layout = True
+        return self.TextBlkItem(blk, 0)
+
+    def test_set_bubble_shape_attaches_and_clears_flow(self):
+        item = self._make_item()
+        item.layout.set_flow_shape(None)
+        shape = item.blk.bubble_shape
+        item.set_bubble_shape(shape, True, QRectF(100, 100, 140, 120))
+        self.assertIsNotNone(item.layout.flow_profile)
+        self.assertTrue(item.blk.bubble_layout)
+
+        item.set_bubble_shape(None, False, QRectF(100, 100, 140, 120))
+        self.assertIsNone(item.layout.flow_profile)
+        self.assertFalse(item.blk.bubble_layout)
+        self.assertIsNone(item.blk.bubble_shape)
+
+    def test_fit_text_in_shape_keeps_text_and_sets_flow(self):
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+
+        item = self._make_item(
+            frame=(100, 100, 120, 90),
+            text="A longer sentence that has to wrap inside the bubble.",
+        )
+        before = item.toPlainText()
+        result = fit_text_in_shape(item, auto_size=True, use_bubble_frame=True)
+        self.assertEqual(item.toPlainText(), before)
+        self.assertIsNotNone(item.layout.flow_profile)
+        self.assertGreater(item.layout.flow_line, 1)
+        self.assertLessEqual(result.font_size + 0.1, item.layout.max_font_size(to_px=True) + 0.1)
+        self.assertEqual(
+            item.absBoundingRect(qrect=True), QRectF(100, 100, 120, 90)
+        )
+
+    def test_fit_applies_size_when_block_starts_at_zero(self):
+        """Legacy blocks may carry size 0; relative scaling would be a no-op."""
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+
+        item = self._make_item(
+            frame=(100, 100, 260, 200),
+            text="A sentence that must be fitted into the bubble.",
+        )
+        item.blk.fontformat.font_size = 0
+        item.setFontSize(0)
+        fit_text_in_shape(item, auto_size=True, use_bubble_frame=True)
+        self.assertGreater(item.layout.max_font_size(to_px=True), 1)
+
+    def test_traced_frame_margin_does_not_force_minimum_size(self):
+        """Handles can reach the frame edge while the anchors stay inset."""
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+
+        frame = (0, 0, 200, 260)
+        traced = BubbleShape(
+            frame,
+            (
+                (0.31639, 0.89315, 0.53653, 1.0, 0.09625, 0.78631),
+                (0.1014, 0.30654, 0.0, 0.52367, 0.20281, 0.08941),
+                (0.68361, 0.10685, 0.46347, 0.0, 0.90375, 0.21369),
+                (0.8986, 0.69346, 1.0, 0.47633, 0.79719, 0.91059),
+            ),
+        )
+        for alignment in (0, 1, 2):
+            with self.subTest(alignment=alignment):
+                item = self._make_item(
+                    frame=frame, text="请给我\n一处容身之地", vertical=True
+                )
+                item.blk.bubble_shape = traced
+                item.blk.fontformat.alignment = alignment
+                item.set_bubble_shape(traced, True, QRectF(*frame))
+                result = fit_text_in_shape(item, auto_size=True, use_bubble_frame=True)
+                self.assertFalse(result.overflow)
+                self.assertGreater(result.font_size, 9.0)
+                self.assertTrue(all(slot.height() > 1 for slot in item.layout.flow_slots))
+
+    def test_auto_layout_command_undoes_text_and_frame(self):
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+        from ui.text_engine.editing.upstream_commands import AutoLayoutCommand
+
+        item = self._make_item(
+            frame=(100, 100, 110, 80),
+            text="Another long line that must shrink to fit the frame.",
+        )
+        before_rect = item.absBoundingRect(qrect=True)
+        before_html = item.toHtml()
+        before_size = item.fontformat.font_size
+
+        command = AutoLayoutCommand(
+            [item],
+            lambda target: fit_text_in_shape(target, auto_size=True),
+        )
+        after_rect = item.absBoundingRect(qrect=True)
+        after_size = item.fontformat.font_size
+        self.assertNotEqual(after_size, before_size)
+
+        command.redo()  # QUndoStack applies a newly pushed command once.
+        command.undo()
+        self.assertEqual(item.toHtml(), before_html)
+        self.assertEqual(item.absBoundingRect(qrect=True), before_rect)
+        self.assertAlmostEqual(item.fontformat.font_size, before_size, places=3)
+
+        command.redo()
+        self.assertEqual(item.absBoundingRect(qrect=True), after_rect)
+        self.assertAlmostEqual(item.fontformat.font_size, after_size, places=3)
+
+    def test_fit_caps_size_at_source_prior(self):
+        """A short translation must not balloon past the original's weight."""
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+
+        item = self._make_item(
+            frame=(100, 100, 420, 420), text="短句", vertical=True
+        )
+        uncapped = fit_text_in_shape(
+            item, auto_size=True, use_bubble_frame=True
+        ).font_size
+        self.assertGreater(uncapped, 24.0)
+
+        item = self._make_item(
+            frame=(100, 100, 420, 420), text="短句", vertical=True
+        )
+        capped = fit_text_in_shape(
+            item, auto_size=True, use_bubble_frame=True, max_font_size=23.0
+        ).font_size
+        self.assertLessEqual(capped, 23.5)
+        self.assertGreater(capped, 9.0)
+
+    def test_auto_layout_command_undoes_centering(self):
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+        from ui.text_engine.editing.upstream_commands import AutoLayoutCommand
+
+        item = self._make_item(
+            frame=(100, 100, 160, 200), text="居中", vertical=True
+        )
+        item.fontformat.alignment = 0
+        item.setAlignment(0, repaint_background=False)
+
+        def layout(target):
+            # Production order: centre first, then fit (a refit re-reads the
+            # paragraph alignment from the document and would undo a later set).
+            target.setAlignment(1, repaint_background=False)
+            fit_text_in_shape(target, auto_size=True, use_bubble_frame=True)
+
+        command = AutoLayoutCommand([item], layout)
+        self.assertEqual(int(item.fontformat.alignment), 1)
+        command.redo()  # QUndoStack applies a newly pushed command once.
+        command.undo()
+        self.assertEqual(int(item.fontformat.alignment), 0)
+        command.redo()
+        self.assertEqual(int(item.fontformat.alignment), 1)
+
+    def test_source_font_size_prefers_detected_then_line_thickness(self):
+        from ui.scenetext_manager import source_font_size
+
+        detected = TextBlock(xyxy=[0, 0, 40, 200], translation="x")
+        detected._detected_font_size = 26.0
+        detected.vertical = True
+        self.assertAlmostEqual(source_font_size(detected), 26.0)
+
+        # Region fallback: -1 plus one whole-region polygon is not a line box.
+        region = TextBlock(xyxy=[0, 0, 90, 200], translation="x")
+        region._detected_font_size = -1.0
+        region.vertical = True
+        region.lines = [[[0, 0], [90, 0], [90, 200], [0, 200]]]
+        self.assertIsNone(source_font_size(region))
+
+        lines = TextBlock(xyxy=[0, 0, 90, 200], translation="x")
+        lines._detected_font_size = -1.0
+        lines.vertical = True
+        lines.lines = [
+            [[10, 10], [36, 10], [36, 190], [10, 190]],
+            [[50, 10], [76, 10], [76, 190], [50, 190]],
+        ]
+        self.assertAlmostEqual(source_font_size(lines), 26.0)
+
+    def test_vertical_alignment_field_round_trips(self):
+        from utils.fontformat import FontFormat, VerticalAlignment
+
+        self.assertEqual(
+            int(FontFormat().vertical_alignment), VerticalAlignment.Center
+        )
+        self.assertEqual(
+            int(FontFormat(vertical_alignment=0).vertical_alignment),
+            VerticalAlignment.Top,
+        )
+        self.assertEqual(
+            FontFormat(vertical_alignment=0).to_serializable_dict()[
+                "vertical_alignment"
+            ],
+            0,
+        )
+        self.assertEqual(
+            int(FontFormat(vertical_alignment=7).vertical_alignment),
+            VerticalAlignment.Center,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,6 +25,10 @@ INTRO_TEXTS = {
         "ModelIntros",
         "Runs on CPU and is relatively fast; the default model for region re-detection.\nTends to produce one box per line and is less robust than ysgyolo, so misdetections are more likely.",
     ),
+    "textdetector:koharu": QCoreApplication.translate(
+        "ModelIntros",
+        "Koharu Layout HighRes segmentation detector\nFinds dialogue, sound effects and speech bubbles in one pass. Each bubble is then passed to the selected rectangular detector (ysgyolo by default) to recover line boxes for the existing OCR pipeline, and the traced bubble outline is stored as a text-flow constraint.\nTrained on Japanese manga; about 178 MB of model files; a GPU is recommended.",
+    ),
     "textdetector:none": QCoreApplication.translate(
         "ModelIntros",
         "Skips text detection entirely.",
@@ -33,10 +37,6 @@ INTRO_TEXTS = {
     "ocr:paddleocr_v6_onnx": QCoreApplication.translate(
         "ModelIntros",
         "PP-OCRv6 ONNX recognition\nRuns on CPU and is fast, suitable for conventional black-and-white manga dialogue.",
-    ),
-    "ocr:paddleocr_vl_manga": QCoreApplication.translate(
-        "ModelIntros",
-        "Japanese manga specialist, recognizing one text block at a time.\nGPU recommended; about 1.9 GB of model files. Compare it with PaddleOCR-VL-1.6 on the same pages; neither is always more accurate.",
     ),
     "ocr:paddleocr_vl_1_6": QCoreApplication.translate(
         "ModelIntros",

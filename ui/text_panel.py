@@ -653,6 +653,20 @@ class FontFormatPanel(Widget):
             )
         )
 
+        # 气泡约束（气泡自动排版）：开＝按块的气泡轮廓折行/分列，关＝恢复
+        # 矩形排版。状态是块级数据（``bubble_shape``/``bubble_layout``），
+        # 因此走 SetBubbleShapeCommand，不进格式参数。上游 v1.5.23 同一控件。
+        self.bubbleShapeChecker = QFontChecker(self)
+        self.bubbleShapeChecker.setObjectName("FontBubbleShapeChecker")
+        self.bubbleShapeChecker.setAccessibleName(self.tr("Bubble constraint"))
+        self.bubbleShapeChecker.setToolTip(
+            self.tr(
+                "Wrap text along the bubble outline when on; turn off for rectangular wrapping"
+            )
+        )
+        self.bubbleShapeChecker.setEnabled(False)
+        self.bubbleShapeChecker.clicked.connect(self.on_bubble_shape_changed)
+
         self.letterSpacingBox = SizeComboBox([0, 10], "letter_spacing", self)
         self.letterSpacingBox.addItems([str(v) for v in C.pcfg.letter_spacing_presets])
         self.letterSpacingBox.setToolTip(self.tr("Change letter spacing"))
@@ -806,12 +820,14 @@ class FontFormatPanel(Widget):
         size_and_metrics.setSpacing(shared.WIDGET_SPACING_CLOSE)
 
         # Row 4：行距类型（描边随 2026-09-08 用户拍板退役常驻行、只走效果
-        # 栈卡片，本行只剩行距类型下拉）。
+        # 栈卡片，本行只剩行距类型下拉）。行尾右侧放气泡约束开关——与竖排
+        # 图标同一语义族（决定文本怎么排），但 Row 2 已满，这里借用行尾留白。
         linesptype_row = QHBoxLayout()
         linesptype_row.setAlignment(Qt.AlignmentFlag.AlignLeft)
         linesptype_row.addWidget(SmallParamLabel(self.tr("Line Spacing Type")))
         linesptype_row.addWidget(self.lineSpacingTypeBox)
         linesptype_row.addStretch()
+        linesptype_row.addWidget(self.bubbleShapeChecker)
         linesptype_row.setContentsMargins(2, 0, 2, 0)
         linesptype_row.setSpacing(shared.WIDGET_SPACING_CLOSE)
 
@@ -1372,6 +1388,8 @@ class FontFormatPanel(Widget):
         self._update_appearance_indicator()
         self._sync_annotation_controls()
         self._sync_bubble_controls()
+        # 单选/多选/闲置三条路径都在这里收尾，气泡约束开关只在这一处回显。
+        self.sync_bubble_controls()
 
     def _iter_docks(self):
         """Yield (key, launcher, dock) for the rail docks.
@@ -1643,6 +1661,61 @@ class FontFormatPanel(Widget):
         if self.textblk_item is not None:
             return [self.textblk_item]
         return []
+
+    def sync_bubble_controls(self) -> None:
+        """回显「气泡约束」开关：无选中禁用且不勾；多选全开才算开。
+
+        复选框是 fork 的 ``QFontChecker``（二态），多选部分开启因此显示为
+        未勾选；点击一次即把全体置为目标态，不存在「部分」这一目标。
+        """
+        items = self._bubble_scope_items()
+        with QSignalBlocker(self.bubbleShapeChecker):
+            self.bubbleShapeChecker.setEnabled(bool(items))
+            self.bubbleShapeChecker.setChecked(
+                bool(items) and all(item.blk.bubble_layout for item in items)
+            )
+
+    def on_bubble_shape_changed(self, enabled: bool) -> None:
+        """开关气泡约束＝块级几何改动，整批走一条 SetBubbleShapeCommand。"""
+        from ui import shared_widget as SW
+
+        # 键入中的变换/效果数值先落账，几何快照才是最终态。
+        self.resolve_text_transform_edits_for_save()
+        items = self._bubble_scope_items()
+        if not items:
+            self.sync_bubble_controls()
+            return
+
+        before, after = [], []
+        for item in items:
+            item.endEdit(keep_focus=False)
+            rect = item.absBoundingRect(qrect=True).getRect()
+            shape = item.blk.bubble_shape
+            before.append((shape, item.blk.bubble_layout, rect))
+            if enabled and shape is None:
+                # 首次开启：以当前矩形轮廓为初始气泡路径。
+                from utils.bubble_shape import BubbleShape
+
+                shape = BubbleShape.rectangle(rect)
+            after.append((shape, enabled, rect))
+
+        canvas = SW.canvas
+        if before != after:
+            # lazy import：editing.commands 的类型注解会拉起 shapely。
+            from .text_engine.editing.commands import SetBubbleShapeCommand
+
+            canvas.push_text_command(SetBubbleShapeCommand(items, before, after))
+        # 约束变了就重新挂上形状控件，让手柄落在新轮廓上。
+        primary = (
+            self.textblk_item
+            if self.textblk_item is not None
+            else list(self._active_multi_items or [])[-1]
+        )
+        control = getattr(canvas, "txtblkShapeControl", None)
+        if control is not None:
+            control.setBlkItem(primary)
+            control.showControls()
+        self.sync_bubble_controls()
 
     def _sync_bubble_controls(self) -> None:
         """按选中块回显面板；无选中或全局模式时整体禁用。"""
