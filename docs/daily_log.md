@@ -23,3 +23,13 @@
 
 ---
 
+## 2026-12-02
+
+### lite-v1.1.0 发版：气泡全链路、PaddleOCR-VL 1.6 与标签体系收敛
+
+**摘要：** 把 `lite-v1.0.0` 以来的约 60 个提交按主题收成 4 个提交（修复 / 1.6 / 气泡 / 标签收敛），版本号 `pyproject.toml` 升到 1.1.0，发版说明覆盖整个区间而不是只写工作分支增量。气泡链路＝Koharu 检测 + `BubbleShape` 轮廓排版 + 锚点编辑；1.6 退役 For-Manga 并自动迁移旧配置。
+**涉及文件：** `pyproject.toml`、`docs/发版说明_lite-v1.1.0.md`、`manifest.json`
+**验证：** `verify.py --full` 全绿；`manifest.json` 在发布提交后重新生成。
+
+---
+
