@@ -33,3 +33,13 @@
 
 ---
 
+## 2026-12-04
+
+### 智能体文档审计：AGENTS.md 41,479→4,607 B，规则移入 verify 默认门禁
+
+**摘要：** 盘点 33 篇 docs 与根指令，把 i18n 调用形状、原生输入控件、配置字段、文档行号/链接移入自动检查，删掉复述代码与既有机制的 27 KB 文件表。18 次盲法消融（A 完整 / B 领域 / C 最简）自动化均 18/18，独立评判 Δ(A−C)=1.0 未达预注册的 2.0，故只保留最小根指令与判断性约束；完整文档的 T1 token 中位数约为最简条件的 2 倍。
+**涉及文件：** `AGENTS.md`、`scripts/check_i18n_syntax.py`、`scripts/check_widget_usage.py`、`scripts/check_docs.py`、`scripts/verify.py`、`ui/mainwindow.py`、`ui/module_manager.py`、`docs/技术实现/智能体文档审计_报告_2026-12-04.md`
+**验证：** `verify.py` 全绿；新检查抓出并修复 3 处提取不到的 tr 调用与 4 个失效相对链接。
+
+---
+
