@@ -67,6 +67,9 @@ INLINE_CODE = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^\s*(```|~~~)")
 FILEISH = re.compile(r"^[\w./-]+\.([A-Za-z0-9]+)$")
 TRANSLATE_TPL = re.compile(r"^translate/[^/]+\.(ts|qm)$")
+# 文档规范：不写行号（`file.py:123`）；相对 markdown 链接目标必须存在。
+LINE_REF = re.compile(r"`([^`\s]+\.(?:py|md|json|ts|qm|css|bat|sh|yaml|yml|toml)):\d+`")
+MD_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)")
 
 
 def _ext(fileish_token):
@@ -180,6 +183,25 @@ def scan():
                         skipped.append((md, lineno, token, "裸文件名/模板/跨库，跳过"))
                     elif not p.is_file():
                         broken.append((md, lineno, token, "文件不存在"))
+            # 行号引用（AGENTS.md 文档规范：不写行号，行号易漂移）
+            for m in LINE_REF.finditer(line):
+                broken.append((md, lineno, m.group(0), "行号引用，改用 `路径::符号`"))
+            # 相对 markdown 链接：目标必须存在（锚点/URL/跨库除外）
+            for m in MD_LINK.finditer(line):
+                target = m.group(1).strip()
+                if (not target
+                        or target.startswith(("#", "/", "http://", "https://", "mailto:"))
+                        or re.match(r"^[A-Za-z]:[\\/]", target)
+                        or target.startswith(UPSTREAM_PREFIXES)
+                        or any(ch in target for ch in "{}<>*")):
+                    continue
+                target = target.split("#", 1)[0]
+                if not target:
+                    continue
+                if TRANSLATE_TPL.match(target) and target not in real_translate:
+                    continue
+                if not (md.parent / target).resolve().exists():
+                    broken.append((md, lineno, m.group(0), "链接目标不存在"))
     return broken, skipped
 
 

@@ -1,5 +1,5 @@
 {
-    "_comment": "AI 审计登记表。机制见 .agents/skills/audit-docs/SKILL.md。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
+    "_comment": "AI 审计登记表。机制见 scripts/check_audit.py。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
         "ui/tag_toolbar.py": {
             "note": "2026-12-01 标签体系收敛：人工打标入口（稍后校对／稍后重译／手写／拟声）整体退役，只保留 OCR 低置信度程序标签；画布右键仍可打开框级 AI 动作。",

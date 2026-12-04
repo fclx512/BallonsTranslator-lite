@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""One-shot dev verification: syntax -> docs -> audit -> showcase -> upstream
-drift -> i18n -> anim rhythm -> anim cursor -> qm -> smoke.
+"""One-shot dev verification: syntax -> i18n call shape -> docs -> config
+contracts -> widget usage -> audit -> showcase -> upstream drift -> i18n ->
+anim rhythm -> anim cursor -> qm -> smoke.
 
 Combines the AGENTS.md 测试流程 steps into a single command so the AI runs
 one tool call instead of five.  Prints a one-line summary per step on
@@ -244,6 +245,15 @@ def main():
             print(f"❌ 语法: 失败（{label}）")
             _dump(r)
 
+    # ── 1b. i18n call shape ─────────────────────────────────────────────
+    r = _run([_py(), str(ROOT / "scripts" / "check_i18n_syntax.py")])
+    if r.returncode == 0:
+        print("✅ i18n 语法: tr()/translate() 首参均可提取")
+    else:
+        failures += 1
+        print("❌ i18n 语法: 存在 f-string / 拼接 / 非字面量参数")
+        _dump(r)
+
     # ── 2. docs ──────────────────────────────────────────────────────────
     r = _run([_py(), str(ROOT / "scripts" / "check_docs.py")])
     if r.returncode == 0:
@@ -251,6 +261,23 @@ def main():
     else:
         failures += 1
         print("❌ docs: 文档存在失效引用")
+        _dump(r)
+
+    # ── 2b. config field + widget contracts ─────────────────────────────
+    r = _run([_py(), str(ROOT / "tests" / "test_config_fields.py")])
+    if r.returncode == 0:
+        print("✅ 配置字段: pcfg 引用均已声明")
+    else:
+        failures += 1
+        print("❌ 配置字段: 存在未声明的 pcfg 字段")
+        _dump(r)
+
+    r = _run([_py(), str(ROOT / "scripts" / "check_widget_usage.py")])
+    if r.returncode == 0:
+        print("✅ 控件: 无新增原生输入控件")
+    else:
+        failures += 1
+        print("❌ 控件: 新增了原生输入控件（应用 ui/custom_widget 封装类）")
         _dump(r)
 
     # ── 3. audit ────────────────────────────────────────────────────────

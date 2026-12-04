@@ -2773,6 +2773,14 @@ What to expect next:
             <source>Upstream/legacy project</source>
             <translation>上游/旧版项目</translation>
         </message>
+        <message>
+            <source>Failed save to %s</source>
+            <translation type="unfinished" />
+        </message>
+        <message>
+            <source>Failed to load from %s</source>
+            <translation type="unfinished" />
+        </message>
     </context>
     <context>
         <name>_ExtractWorker</name>
@@ -4139,6 +4147,10 @@ Orientation: {o}</source>
             <location filename="..\ui\module_manager.py" line="290" />
             <source>Translation Failed.</source>
             <translation>翻译失败.</translation>
+        </message>
+        <message>
+            <source> is required for %s</source>
+            <translation type="unfinished" />
         </message>
     </context>
     <context>
