@@ -31,7 +31,6 @@ pytest 与独立启动冒烟自动启用 `scripts/test_config_sandbox.py` 的配
 | `scripts/check_anim_cursor.py` | **演示动画落点/层级/裁剪校验器**：构造 `scripts/gen_readme_anim.py::FormatTourScene` 与 `scripts/gen_readme_showcase.py::ShowcaseScene`，核对①航点 == 控件场景中心（`scripts/anim_kit.py::widget_scene_center`）/ 手绘色板格子·下拉行落点 == 布点对象（`scripts/anim_kit.py::PopupPalette` / `scripts/anim_kit.py::PopupDropdown`）/ 画布块 == `scripts/anim_kit.py::graphics_item_scene_rect` 中心（**先把布局推进到渲染期最终态再比**：`ensurePolished`+`processEvents`+`grab`，否则构造期读数自洽会把"漏激活布局"漏掉）；②覆盖层每帧置顶（`scripts/anim_kit.py::AnimScene`）；③光标不被手绘弹层裁剪/调暗（`verify_cursor_paint`）。需 QApplication，环境不可用时跳过不阻断；负向回归见 `tests/test_anim_checks.py` | `python scripts/check_anim_cursor.py` |
 | `scripts/qm_compile.py` | 编译 `.ts` → `.qm`（Qt 二进制翻译文件） | `python scripts/qm_compile.py translate/zh_CN.ts translate/zh_CN.qm` |
 | `scripts/ts_auto_fill.py` | 自动同步 `self.tr()` 调用与 `.ts` 文件，`--apply` 后自动重编 .qm | `python scripts/ts_auto_fill.py --apply` |
-| `scripts/trim_daily_log.py` | 将 `docs/daily_log.md` 裁剪到最近 3 天（按 `## YYYY-MM-DD` 标题解析，无日期段恒保留）；`--check` 仅校验，pre-commit 钩子（`scripts/hooks/`）自动执行 | `python scripts/trim_daily_log.py [--check]` |
 | `scripts/i18n_common.py` | i18n_check / ts_auto_fill 共用的提取逻辑与孤儿白名单（非入口，勿单独运行） | — |
 
 ### verify.py 两级用法

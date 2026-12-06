@@ -62,7 +62,7 @@ modules/
 | `utils/model_files.py`                                                          | 模型文件管理数据层：落盘判据、体积、删除走回收站（只删声明过的 `save_files`）。**新增带权重的模块必须随附 `download_file_list` 落盘路径 + `model_package` 包描述**（`save_dir` 字段不可用），否则缺文件检查与体积展示全部失效；方案与验收见 `docs/技术实现/模型文件管理_设计方案_存档.md`、`docs/技术实现/模型文件管理_测试流程.md`                                                                                                                                        |
 | `ui/model_downloads.py`                                                         | 后台下载任务层（单例注册表：起任务／防重复／取消／进度），「选模块」与设置页「模型文件」节共用；**下载不弹窗不阻断交互，进度只进终端**。模块侧两条声明由本层兜：大模型置 `background_download_only`（否则 `load_model` 里同步下载冻界面）、要 GPU 的置 `requires_gpu`（硬闸门在 `ModelDownloadRegistry.start`，判据与文案见设计 §5.5）                                                                                                                                    |
 | `ui/model_files_panel.py`                                                       | 设置页 Models →「模型文件」节（`ui/configpanel.py` 只实例化 + 接线）：`ui/custom_widget/row_table.py::RowTable` 卡片列表 + 动作行（下载／取消／删除／打开目录／刷新）+ 状态条；其余细节见设计文档                                                                                                                                                                                                                 |
-| `modules/ocr/ocr_vl_manga.py` + `modules/ocr/ocr_vl16.py` | 本地 PaddleOCR-VL 1.6：`ocr_vl_manga.py` 已退成**共享基类**（不再注册 For-Manga），1.6 支持两条路径——4.57.x 走 remote-code 回退，5.1+ 走原生 `PaddleOCRVLForConditionalGeneration`；模型文件与 UI 评测流程见 `docs/技术实现/模型文件管理_测试流程.md` |
+| `modules/ocr/ocr_vl_manga.py` + `modules/ocr/ocr_vl16.py` | 本地 PaddleOCR-VL 1.6：`ocr_vl_manga.py` 已退成**共享基类**（不再注册 For-Manga），1.8 支持两条路径——4.57.x 走 remote-code 回退，5.1+ 走原生 `PaddleOCRVLForConditionalGeneration`；模型文件与 UI 评测流程见 `docs/技术实现/模型文件管理_测试流程.md` |
 | `modules/textdetector/detector_koharu.py` + `utils/bubble_shape.py` + `ui/text_engine/bubble_layout.py` + `ui/text_engine/bubble_control.py` | Koharu 混合检测：RF-DETR 分割出文字/拟声词/气泡；**气泡裁剪后交给常规矩形检测器（`ysgyolo` 首选，`ppocrv6_onnx` 可选）拉行框**，合并成一块多行 `TextBlock`，并把气泡轮廓 trace 成 `BubbleShape` 存到块上。`bubble_layout.py` 是上游移植的轮廓剖面/断点/字号拟合；横竖排 flow 在 `ui/text_engine/layout.py::flow_layout_passes`，自动拟合入口在 `ui/scenetext_manager.py::onAutoLayoutTextblks` 与右键「Auto layout」（`pcfg.let_autolayout_flag`）。锚点编辑=`bubble_control.py`（拖拽/增删/平滑/右键菜单）+ 格式面板「气泡约束」开关（`ui/text_panel.py::FontFormatPanel`）。**画布实际宿主是 `ui/texteditshapecontrol.py::TextBlkShapeControl`，`ui/text_engine/shape_control.py` 是近似副本，两边都接了锚点逻辑，改一处必须同步另一处**；勿自造轮廓算法 |
 | `ui/mainwindow.py`                                                              | 主窗口                                                                                                                                                                                                                                                                                                                                                      |
 | `ui/configpanel.py`                                                             | 配置面板、快捷键编辑；四个管线页合并为一项「Pipeline」（页内标签，`_build_pipeline_page`），阶段只编辑当前引擎的参数                                                                                                                                                                                                                                                                                |
@@ -76,7 +76,7 @@ modules/
 | `ui/overlay_slide.py`                                                           | `OverlaySlider` — 覆盖面板滑入滑出动画（GlobalSearchWidget、PageList 用它）                                                                                                                                                                                                                                                                                             |
 | `ui/custom_widget/`                                                             | 可复用控件库（见下方「打包控件功能」与 `docs/基础速查/打包控件功能使用说明.md`）                                                                                                                                                                                                                                                                                                           |
 | `config/`                                                                       | `config.json`(gitignore), `stylesheet.css`, `themes.json`, `custom_themes.json`, `textstyles/`                                                                                                                                                                                                                                                           |
-| `scripts/`                                                                      | `verify.py`, `check_docs.py`, `check_syntax.py`, `check_audit.py`, `check_showcase.py`, `qm_compile.py`, `i18n_check.py`, `trim_daily_log.py`（daily_log 3 天窗口清理，pre-commit 钩子调用）、`workbench_recalc.py`（工作台参数复算台，只读子命令 merge/c1/queue/review/hook/list）、`workbench_render.py`（工作台各任务页渲染成 PNG，目视验收布局用）；`scripts/probes/` 是真机探针，自带说明                                                      |
+| `scripts/`                                                                      | `verify.py`, `check_docs.py`, `check_syntax.py`, `check_audit.py`, `check_showcase.py`, `qm_compile.py`, `i18n_check.py`、`workbench_recalc.py`（工作台参数复算台，只读子命令 merge/c1/queue/review/hook/list）、`workbench_render.py`（工作台各任务页渲染成 PNG，目视验收布局用）；`scripts/probes/` 是真机探针，自带说明                                                      |
 
 ## 打包控件功能
 
@@ -96,7 +96,7 @@ modules/
 所有文档放 `docs/`，文件名中文化，无英文版本。
 
 - 引用文件用**仓库相对路径**（如 `ui/configpanel.py`）；引用符号用 **`路径::符号`**（如 `ui/configpanel.py::DEFAULT_SHORTCUTS`），**不写行号**（行号易漂移）。**禁止裸符号名**（如 `TextStyleDialog`）——check_docs 查表校验不到裸名，符号被删后静默漏网（2026-08-23 教训）；符号一律带文件路径。
-- 改动后跑 `scripts/check_docs.py` 校验文档里的路径/符号引用是否失效（已并入 `verify.py`）。仅归档/日志类文档（`daily_log.md`、`经验教训.md`、`上游参考.md`）不在校验范围；`技术实现/` 已纳入校验，引用上游仓库路径时须带 `ballontranslator/`（或 `BallonsTranslator/`、`resources/`）前缀以触发跨库豁免。
+- 改动后跑 `scripts/check_docs.py` 校验文档里的路径/符号引用是否失效（已并入 `verify.py`）。仅归档/日志类文档（`经验教训.md`、`上游参考.md`）不在校验范围；`技术实现/` 已纳入校验，引用上游仓库路径时须带 `ballontranslator/`（或 `BallonsTranslator/`、`resources/`）前缀以触发跨库豁免。
 - 深度审计（死代码/休眠登记表、删除残留引用）用 `/audit-docs` 技能（`verify.py` 第 3 步已自动跑核心检查）。
 
 ## 多代理协作
@@ -105,7 +105,7 @@ modules/
 
 - **同一时间只让一个代理有写权：** 两个代理同时写同一工作区时，事后无法分辨谁的改动。切换代理前先收尾（提交，或留一份 `git status` 快照标明哪些是对方的半成品）。
 - **多代理交替期间，提交只暂存自己的文件**（`git add <自己的文件>`），不要用 `git add -A`——否则会把对方未完成的改动一起卷进提交；推送交回该提交的代理或用户执行。
-- **与 `docs/daily_log.md` 的分工：** daily_log 只记**仓库层面**的改动（功能增删、远端分支变动、规范调整），供变更史查阅。
+- **改动记录不进仓库：** 仓库不再维护改动日志文档（原有改动日志已删除并取消跟踪）；改动记录由 AI 侧记忆插件（dsh-memory 的 `recent.md` / `.journal.jsonl`）承担，见下方「改动记录」一节。
 - **隐私纪律：** 除本文件外，仓库不再新增私人开发笔记——私有记忆、踩坑记录、方案草稿留在各代理侧。既有 `docs/` 文档按原规范维护，不做增重。
 
 ## 配置系统
@@ -177,10 +177,9 @@ modules/
 - `ui/overlay_slide.py::OverlaySlider` — 侧滑滑入面板（GlobalSearchWidget、PageList 用它）
 - `ui/mainwindowbars.py::StateChecker`（`QCheckBox` 子类）实现 LeftBar 面板互斥切换；ConfigPanel 为**内部分页**（`QStackedWidget`，NavList 点击切页），子 `QDialog` 打开时经 `_run_modal_dialog` 暂停 backdrop 点击
 
-## 开发日志
+## 改动记录
 
-功能增删或修复经用户确认无误后，在 [`docs/daily_log.md`](docs/daily_log.md) 记一条（**该文件的文件头即写法规范，照它写**）。**这份日志主要读者是 AI**（用户基本不看），因此按**可检索**写、不按可通读写：标题带关键符号名／配置字段名／D 编号，`**摘要：**` 2~4 句只写决策与理由，`**涉及文件：**` 必填；实现细节留给 commit body 与设计文档，一条 4~8 行。
+仓库**不再维护**改动日志文档（原有改动日志已删除并取消 git 跟踪，对应的裁剪脚本与提交钩子已一并移除）。改动记录由 AI 侧记忆插件 **dsh-memory** 承担：每个项目一份 `recent.md`（滚动 7 天，按日历清理）和 `.journal.jsonl` 变更账本，均不在 git 里，也不需要代理手工维护。
 
-- **只保留最近 3 天记录，由脚本强制、不靠人记**：提交时 `pre-commit` 钩子（`.git/hooks/pre-commit`，版本化副本在 `scripts/hooks/pre-commit`；重新 clone 后 `cp scripts/hooks/pre-commit .git/hooks/pre-commit` 一次性启用）自动跑 `scripts/trim_daily_log.py` 裁掉超出窗口的日期节——写日志时直接写到当天日期标题下即可，无需清理旧条目。
-- **更早的记录去 git 找**（被裁掉的日期节仍完整留在提交历史里，这也是敢开 3 天窗口的前提）：`git log --grep <关键词>`／`git log --follow -p -- docs/daily_log.md`／`git show <rev>:docs/daily_log.md`；**提交信息与日志标题用同一批关键词**，`--grep` 才能一步命中，日志被裁掉也不丢线索。
-- 本文件只记**仓库层面**的改动（功能增删、远端分支变动、规范调整）；踩坑细节、方案草稿与跨代理交接留在各代理侧的私有记忆（见上方「多代理协作」），不进仓库。
+- 改代码时**不要**再往仓库里写任何日志/留痕文档；commit 信息仍要写清楚（`git log --grep <关键词>` 是查历史改动的主入口）。
+- 踩坑细节、方案草稿与跨代理交接留在各代理侧的私有记忆（见上方「多代理协作」），不进仓库。
