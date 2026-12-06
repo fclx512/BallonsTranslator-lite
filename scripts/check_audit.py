@@ -46,7 +46,6 @@ SKIP_DIRS = {
                       # 自带旧 audit_registry.json，会把已删文件全数误报
 }
 SKIP_FILES = {
-    "docs/daily_log.md",
     "docs/基础速查/经验教训.md",
     "docs/基础速查/上游参考.md",
     "manifest.json",  # 发版产物，重生成前天然滞后

@@ -10,7 +10,7 @@
 `路径::符号` 取代易漂移的行号。
 
 默认跳过（不校验）：
-- 归档/日志类文档：`daily_log.md`、`经验教训.md`、`上游参考.md`
+- 归档/日志类文档：`经验教训.md`、`上游参考.md`
   —— 这些记录历史事实或引用上游仓库，路径随历史/跨库而变。
 - 裸文件名（如 `config.json`、`快捷键.md`）—— 无目录前缀无法定位。
 - 模板语言文件（`translate/xx.ts`、`translate/ja_JP.ts`）—— 示例而非真实文件。
@@ -37,7 +37,6 @@ ROOT = Path(__file__).resolve().parent.parent
 # 活文档扫描根：AGENTS.md + docs/（排除下列归档/跨库文档）
 SCAN_ROOTS = [ROOT / "AGENTS.md", ROOT / "docs"]
 SKIP_DOCS = {
-    "docs/daily_log.md",
     "docs/基础速查/经验教训.md",
     "docs/基础速查/上游参考.md",
 }
