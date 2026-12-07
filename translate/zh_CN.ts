@@ -3463,8 +3463,8 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>每个文字框的最大输出长度。对话通常保持 256；密集文本被截断时可选 512 或 1024。上限越高，识别可能越慢。</translation>
         </message>
         <message>
-            <source>PaddleOCR-VL-1.6 — multilingual block recognition using local models; GPU recommended.</source>
-            <translation>PaddleOCR-VL-1.6：使用本地模型逐框识别多语种文字，建议使用 GPU。</translation>
+            <source>PaddleOCR-VL-1.8 — multilingual block recognition using local models; GPU recommended.</source>
+            <translation>PaddleOCR-VL-1.8：使用本地模型逐框识别多语种文字，建议使用 GPU。</translation>
         </message>
         <message>
             <source>1152 by default. Larger sizes may recover small text but use more memory.</source>
@@ -4776,11 +4776,11 @@ CPU 可跑、速度快，适合常规黑白漫画对白。</translation>
             <translation>直接调用 LLM API 的单轮翻译：速度快、费用低，但没有全局上下文与审阅流程；新工程建议用翻译 agent。</translation>
         </message>
         <message>
-            <source>PaddleOCR-VL-1.6 multilingual recognition, one detected text block at a time.
+            <source>PaddleOCR-VL-1.8 multilingual recognition, one detected text block at a time.
 GPU recommended; about 1.9 GB of model files. Use a matching complete package for offline recognition.
 To compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.
 Model files: Settings &gt; Models &gt; Model files. Keep the output limit at 256 for dialogue; raise it if dense text is cut off. Generative OCR does not provide reliable confidence scores.</source>
-            <translation>PaddleOCR-VL-1.6 多语种识别，逐个识别已检测的文字框。
+            <translation>PaddleOCR-VL-1.8 多语种识别，逐个识别已检测的文字框。
 建议使用 GPU，模型文件约 1.9 GB；使用匹配的完整包即可离线识别。
 评测时打开“运行”选“识别原文”，关闭“检测文本”、开启“识别原文”，再切换 OCR 引擎对照。OCR 会覆盖原文，请先复制项目。
 模型文件位于“设置 → 模型 → 模型文件”。对话的最大输出长度保持 256；密集文字截断时再调高。生成式 OCR 不提供可靠的置信度。</translation>

@@ -1,11 +1,15 @@
-"""PaddleOCR-VL-1.6 recognition of detector-provided text blocks.
+"""PaddleOCR-VL-1.8 recognition of detector-provided text blocks.
 
 Uses the project's existing PyTorch runtime, not PaddlePaddle or a server.
 The model revision is fixed to the combination verified on Windows. With
 Transformers 5.1+ the native model class is used; with 4.57.x the loader falls
 back to the checkpoint's remote code, where the mask keyword compatibility
 adapter is scoped to this model's imported module.
-See docs/技术实现/模型文件管理_测试流程.md for installation and comparison.
+
+1.8 keeps the 1.6 recognizer architecture and tokenizer; only the weights (and
+the separate PP-DocLayoutV4 layout stage, which this module does not use)
+changed. See docs/技术实现/模型文件管理_测试流程.md for installation and
+comparison.
 """
 
 import inspect
@@ -16,8 +20,8 @@ from .base import DEVICE_SELECTOR, register_OCR
 from .ocr_vl_manga import PaddleOCRVLBase
 
 
-@register_OCR("paddleocr_vl_1_6")
-class PaddleOCRVL16(PaddleOCRVLBase):
+@register_OCR("paddleocr_vl_1_8")
+class PaddleOCRVL18(PaddleOCRVLBase):
     params = {
         "device": DEVICE_SELECTOR(),
         "max_new_tokens": {
@@ -26,24 +30,25 @@ class PaddleOCRVL16(PaddleOCRVLBase):
             "value": 256,
             "description": "Maximum output length per text block. Keep 256 for dialogue; try 512 or 1024 if dense text is cut off. Higher limits can take longer.",
         },
-        "description": "PaddleOCR-VL-1.6 — multilingual block recognition using local models; GPU recommended.",
+        "description": "PaddleOCR-VL-1.8 — multilingual block recognition using local models; GPU recommended.",
     }
     requires_packages = ["transformers>=4.57.1,<6", "einops>=0.8.0,<0.9"]
     requires_gpu = True
     background_download_only = True
     model_package = {
-        "name": "PaddleOCR-VL-1.6",
-        "dir": "data/models/paddleocr_vl_1_6",
+        "name": "PaddleOCR-VL-1.8",
+        "dir": "data/models/paddleocr_vl_1_8",
         "size_hint": "1.9 GB",
     }
     # Literal paths are required by the lazy metadata scanner. Include the
     # processor, tokenizer and remote code, not just the safetensors weight.
+    # The 1.8 repository ships no LICENSE file (the license is Apache-2.0 in
+    # the model card), so it is intentionally absent here.
     download_file_list = [
         {
-            "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6/resolve/c5630abae1d940eafe0697512a0325494b02ab42/",
+            "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8/resolve/ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f/",
             "concatenate_url_filename": 1,
             "files": [
-                "LICENSE",
                 "added_tokens.json",
                 "chat_template.jinja",
                 "config.json",
@@ -61,22 +66,21 @@ class PaddleOCRVL16(PaddleOCRVLBase):
                 "tokenizer_config.json",
             ],
             "save_files": [
-                "data/models/paddleocr_vl_1_6/LICENSE",
-                "data/models/paddleocr_vl_1_6/added_tokens.json",
-                "data/models/paddleocr_vl_1_6/chat_template.jinja",
-                "data/models/paddleocr_vl_1_6/config.json",
-                "data/models/paddleocr_vl_1_6/configuration_paddleocr_vl.py",
-                "data/models/paddleocr_vl_1_6/generation_config.json",
-                "data/models/paddleocr_vl_1_6/image_processing_paddleocr_vl.py",
-                "data/models/paddleocr_vl_1_6/model.safetensors",
-                "data/models/paddleocr_vl_1_6/modeling_paddleocr_vl.py",
-                "data/models/paddleocr_vl_1_6/preprocessor_config.json",
-                "data/models/paddleocr_vl_1_6/processing_paddleocr_vl.py",
-                "data/models/paddleocr_vl_1_6/processor_config.json",
-                "data/models/paddleocr_vl_1_6/special_tokens_map.json",
-                "data/models/paddleocr_vl_1_6/tokenizer.json",
-                "data/models/paddleocr_vl_1_6/tokenizer.model",
-                "data/models/paddleocr_vl_1_6/tokenizer_config.json",
+                "data/models/paddleocr_vl_1_8/added_tokens.json",
+                "data/models/paddleocr_vl_1_8/chat_template.jinja",
+                "data/models/paddleocr_vl_1_8/config.json",
+                "data/models/paddleocr_vl_1_8/configuration_paddleocr_vl.py",
+                "data/models/paddleocr_vl_1_8/generation_config.json",
+                "data/models/paddleocr_vl_1_8/image_processing_paddleocr_vl.py",
+                "data/models/paddleocr_vl_1_8/model.safetensors",
+                "data/models/paddleocr_vl_1_8/modeling_paddleocr_vl.py",
+                "data/models/paddleocr_vl_1_8/preprocessor_config.json",
+                "data/models/paddleocr_vl_1_8/processing_paddleocr_vl.py",
+                "data/models/paddleocr_vl_1_8/processor_config.json",
+                "data/models/paddleocr_vl_1_8/special_tokens_map.json",
+                "data/models/paddleocr_vl_1_8/tokenizer.json",
+                "data/models/paddleocr_vl_1_8/tokenizer.model",
+                "data/models/paddleocr_vl_1_8/tokenizer_config.json",
             ],
         },
     ]
@@ -101,7 +105,7 @@ class PaddleOCRVL16(PaddleOCRVLBase):
             return
         if "input_embeds" not in parameters:
             raise RuntimeError(
-                "Unsupported PaddleOCR-VL-1.6 attention interface. "
+                "Unsupported PaddleOCR-VL-1.8 attention interface. "
                 "Use the matching complete package with transformers==4.57.6."
             )
 
@@ -130,7 +134,7 @@ class PaddleOCRVL16(PaddleOCRVLBase):
     def _run_batch(self, images):
         # This engine deliberately exposes only single-block decoding.
         if len(images) != 1:
-            raise ValueError("PaddleOCR-VL-1.6 expects one text block per call.")
+            raise ValueError("PaddleOCR-VL-1.8 expects one text block per call.")
         return super()._run_batch(images)
 
     def _ocr_blk_list(self, img, blk_list, *args, **kwargs):

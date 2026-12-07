@@ -1,4 +1,4 @@
-"""`paddleocr_vl_1_6` 的 tokenizer 加载路径探针（真机、只读、不联网）。
+"""`paddleocr_vl_1_8` 的 tokenizer 加载路径探针（真机、只读、不联网）。
 
 背景（2026-09-20 实测结论）：权重仓库 `tokenizer_config.json` 里写着
 ``"tokenizer_class": "LlamaTokenizer"`` 与 ``"add_prefix_space": false``。
@@ -36,7 +36,7 @@ import sys
 PROGRAM_PATH = osp.abspath(osp.join(osp.dirname(__file__), "..", ".."))
 sys.path.insert(0, PROGRAM_PATH)
 
-MODEL_DIR = osp.join(PROGRAM_PATH, "data", "models", "paddleocr_vl_1_6")
+MODEL_DIR = osp.join(PROGRAM_PATH, "data", "models", "paddleocr_vl_1_8")
 LOCAL_SP = osp.join(PROGRAM_PATH, "tmp", "sp")
 if osp.isdir(LOCAL_SP):
     sys.path.insert(0, LOCAL_SP)

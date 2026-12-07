@@ -17,6 +17,8 @@ Run:
 
 import importlib.metadata
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -108,6 +110,24 @@ class EnsureDependenciesTest(unittest.TestCase):
         # 已知冲突包必须留在清单里；挪走之前先读
         # utils/package_installer.py::NO_DEPS_PACKAGES 的注释
         self.assertIn("onnxocr", NO_DEPS_PACKAGES)
+
+    def test_onnxocr_bundled_models_are_pruned(self):
+        # onnxocr 轮子自带 v2/v4/v5 示例模型；应用只用显式 v6 路径，
+        # 安装后必须清掉，避免 85MB 旧模型随完整包分发（见
+        # utils/package_installer.py::_prune_onnxocr_bundled_models）。
+        from utils import package_installer
+
+        with tempfile.TemporaryDirectory() as directory:
+            package_dir = Path(directory) / "onnxocr"
+            stale = package_dir / "models" / "ppocrv5"
+            stale.mkdir(parents=True)
+            init = package_dir / "__init__.py"
+            init.write_text("", encoding="utf-8")
+            fake = types.ModuleType("onnxocr")
+            fake.__file__ = str(init)
+            with mock.patch.dict(sys.modules, {"onnxocr": fake}):
+                package_installer._prune_onnxocr_bundled_models()
+            self.assertFalse((package_dir / "models").exists())
 
 
 if __name__ == "__main__":

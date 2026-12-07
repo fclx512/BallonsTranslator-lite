@@ -60,7 +60,7 @@ def inspect_imports(profile):
     return {"errors": errors, "imported_versions": loaded}
 
 
-def collect_models(contract, include_vl, include_vl16=False):
+def collect_models(contract, include_vl, include_vl18=False):
     from utils.core_requirements import check_declared_core_requirements
     from utils.lazy_registry import _scan_file, init_lazy_module_registries
     from utils.model_files import declared_save_files
@@ -70,12 +70,12 @@ def collect_models(contract, include_vl, include_vl16=False):
     base_specs = {spec.key: spec for spec in _scan_file(str(ROOT / "modules/inpaint/base.py"), "inpainter")}
     inventory = installed_inventory()
     selected = list(contract["required_models"])
-    if include_vl and "ocr:paddleocr_vl_1_6" not in selected:
+    if include_vl and "ocr:paddleocr_vl_1_8" not in selected:
         # For-Manga was retired from the engine list; keep the legacy flag as
         # an alias for the remaining PaddleOCR-VL engine.
-        selected.append("ocr:paddleocr_vl_1_6")
-    if include_vl16 and "ocr:paddleocr_vl_1_6" not in selected:
-        selected.append("ocr:paddleocr_vl_1_6")
+        selected.append("ocr:paddleocr_vl_1_8")
+    if include_vl18 and "ocr:paddleocr_vl_1_8" not in selected:
+        selected.append("ocr:paddleocr_vl_1_8")
     errors, files = [], {}
     for entry in selected:
         kind, key = entry.split(":", 1)
@@ -104,14 +104,14 @@ def collect_models(contract, include_vl, include_vl16=False):
     return errors, files
 
 
-def inspect_bundle(profile, include_vl=False, include_vl16=False, *, verify_manifest=True):
+def inspect_bundle(profile, include_vl=False, include_vl18=False, *, verify_manifest=True):
     from utils.core_requirements import check_declared_core_requirements
     from utils.runtime_compatibility import source_update_preflight
     contract = read_contract((ROOT / CONTRACT).read_text(encoding="utf-8"))
     errors = []
     if profile not in contract["profiles"]:
         errors.append(f"Unsupported profile: {profile}")
-    if profile == "cpu" and (include_vl or include_vl16):
+    if profile == "cpu" and (include_vl or include_vl18):
         errors.append("PaddleOCR-VL requires a GPU profile")
     if platform.python_version_tuple()[:2] != tuple(contract["python_series"].split(".")) or platform.architecture()[0] != "64bit":
         errors.append("Python ABI does not match the source contract")
@@ -123,6 +123,15 @@ def inspect_bundle(profile, include_vl=False, include_vl16=False, *, verify_mani
     errors.extend(check_declared_core_requirements())
     inventory = installed_inventory()
     bundle_root = (ROOT / "ballontrans_pylibs_win").resolve()
+    # onnxocr ships PP-OCR v2/v4/v5 demo weights; the app only uses
+    # data/models/ppocrv6_onnx through explicit paths. Reject bundles that
+    # still carry the unused package data (installer prunes it on fresh installs).
+    onnxocr_models = bundle_root / "Lib" / "site-packages" / "onnxocr" / "models"
+    if onnxocr_models.is_dir() and any(onnxocr_models.iterdir()):
+        errors.append(
+            f"onnxocr bundles unused legacy OCR models: {onnxocr_models} — "
+            "delete this directory before shipping"
+        )
     for dist in metadata.distributions():
         if not Path(dist.locate_file("")).resolve().is_relative_to(bundle_root):
             errors.append(f"Distribution is outside bundled Python: {dist.metadata.get('Name')}")
@@ -141,11 +150,11 @@ def inspect_bundle(profile, include_vl=False, include_vl16=False, *, verify_mani
         errors.extend(result["errors"])
     except (ValueError, IndexError, KeyError):
         errors.append(f"Import probe failed: {probe.stderr[-1000:]}")
-    model_errors, files = collect_models(contract, include_vl, include_vl16)
+    model_errors, files = collect_models(contract, include_vl, include_vl18)
     errors.extend(model_errors)
     manifest = {"schema": 1, "family": contract["family"], "profile": profile,
                 "python": platform.python_version(), "distributions": inventory,
-                "include_vl": include_vl, "include_vl16": include_vl16, "model_files": files,
+                "include_vl": include_vl, "include_vl18": include_vl18, "model_files": files,
                 "requirements_sha256": digest(ROOT / "requirements.txt")}
     manifest_path = ROOT / MANIFEST
     if verify_manifest and manifest_path.exists():
@@ -153,8 +162,8 @@ def inspect_bundle(profile, include_vl=False, include_vl16=False, *, verify_mani
         for field in ("profile", "python", "distributions", "include_vl", "model_files"):
             if previous.get(field) != manifest[field]:
                 errors.append(f"Installed bundle differs from its release inventory: {field}")
-        if previous.get("include_vl16", False) != include_vl16:
-            errors.append("Installed bundle differs from its release inventory: include_vl16")
+        if previous.get("include_vl18", False) != include_vl18:
+            errors.append("Installed bundle differs from its release inventory: include_vl18")
     return errors, manifest
 
 
@@ -162,9 +171,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True, choices=("cpu", "cu126", "cu130", "cu132"))
     parser.add_argument("--include-vl", action="store_true",
-                        help="Legacy alias for --include-vl16 (For-Manga engine retired)")
-    parser.add_argument("--include-vl16", action="store_true",
-                        help="Include PaddleOCR-VL-1.6 files and its pinned dependencies")
+                        help="Legacy alias for --include-vl18 (For-Manga engine retired)")
+    parser.add_argument("--include-vl18", action="store_true",
+                        help="Include PaddleOCR-VL-1.8 files and its pinned dependencies")
     parser.add_argument("--write-manifest", action="store_true")
     parser.add_argument("--bundle-id")
     parser.add_argument("--probe-imports", action="store_true", help=argparse.SUPPRESS)
@@ -178,7 +187,7 @@ def main():
     if args.write_manifest and not args.bundle_id:
         parser.error("--write-manifest requires --bundle-id")
     try:
-        errors, manifest = inspect_bundle(args.profile, args.include_vl, args.include_vl16,
+        errors, manifest = inspect_bundle(args.profile, args.include_vl, args.include_vl18,
                                           verify_manifest=not args.write_manifest)
     except Exception as exc:
         print(f"FAIL: {exc}")

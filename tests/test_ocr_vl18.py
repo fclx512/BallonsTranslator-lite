@@ -1,19 +1,19 @@
-"""Regression tests for PaddleOCR-VL-1.6 and the shared dual-path loader."""
+"""Regression tests for PaddleOCR-VL-1.8 and the shared dual-path loader."""
 import sys
 import types
 import unittest
 from unittest import mock
 
 from modules.ocr import ocr_vl_manga  # noqa: F401 - import must not register an engine
-from modules.ocr.ocr_vl16 import PaddleOCRVL16
+from modules.ocr.ocr_vl18 import PaddleOCRVL18
 
 
-class PaddleOCRVL16CompatibilityTest(unittest.TestCase):
+class PaddleOCRVL18CompatibilityTest(unittest.TestCase):
     def setUp(self):
-        self.module = PaddleOCRVL16()
+        self.module = PaddleOCRVL18()
         # The mask shim only exists for the pre-Transformers-5 fallback path.
         self.module._native_transformers = False
-        self.remote = types.ModuleType("vl16_mask_test")
+        self.remote = types.ModuleType("vl18_mask_test")
         self.module.model = type("Model", (), {"__module__": self.remote.__name__})()
         self.patch = mock.patch.dict(sys.modules, {self.remote.__name__: self.remote})
         self.patch.start()
@@ -124,7 +124,7 @@ class PaddleOCRVLMMTokenTypesTest(unittest.TestCase):
     def _run(self, model):
         import numpy as np
 
-        module = PaddleOCRVL16()
+        module = PaddleOCRVL18()
         module.model = model
         module.processor = _VecProcessor()
         module._device = "cpu"
@@ -166,7 +166,7 @@ class PaddleOCRVLNativeTransformersTest(unittest.TestCase):
 
         FakeFallbackModel.__module__ = remote.__name__
 
-        module = PaddleOCRVL16()
+        module = PaddleOCRVL18()
         module._resolve_device = lambda: "cpu"
         module._resolve_dtype = lambda device: "dtype-sentinel"
         import transformers  # noqa: F401
@@ -229,7 +229,7 @@ class PaddleOCRVLNativeTransformersTest(unittest.TestCase):
                 native_calls.update(kwargs)
                 return FakeModel()
 
-        module = PaddleOCRVL16()
+        module = PaddleOCRVL18()
         module._resolve_device = lambda: "cpu"
         module._resolve_dtype = lambda device: "dtype-sentinel"
         # Resolving a lazily-exported name makes transformers swap
@@ -268,7 +268,7 @@ class SharedBaseRegistrationTest(unittest.TestCase):
         from utils.registries import OCR
 
         self.assertNotIn("paddleocr_vl_manga", OCR.module_dict)
-        self.assertIsNot(ocr_vl_manga.PaddleOCRVLBase, PaddleOCRVL16)
+        self.assertIsNot(ocr_vl_manga.PaddleOCRVLBase, PaddleOCRVL18)
 
 
 if __name__ == "__main__":

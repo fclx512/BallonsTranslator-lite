@@ -31,6 +31,24 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 NO_DEPS_PACKAGES = frozenset({"onnxocr"})
 
 
+def _prune_onnxocr_bundled_models() -> None:
+    """Drop the demo OCR weights bundled in the ``onnxocr`` wheel.
+
+    The app always passes explicit ``data/models/ppocrv6_onnx/...`` paths to
+    ``TextDetector`` / ``TextRecognizer``. The wheel's PP-OCR v2/v4/v5 models
+    are never used, add ~85 MB to every install, and their default paths become
+    dangling once those versions are cleaned up. Treat the directory as
+    installer residue, not as package data; failure is non-fatal.
+    """
+    try:
+        import onnxocr
+    except ImportError:
+        return
+    models_dir = os.path.join(os.path.dirname(onnxocr.__file__), "models")
+    if os.path.isdir(models_dir):
+        shutil.rmtree(models_dir, ignore_errors=True)
+
+
 @dataclass
 class InstallResult:
     """Structured result from a package install command."""
@@ -270,6 +288,8 @@ def install(
                 verified = False
                 verification_errors.append(f"Installed {requirement} but cannot import {module}: {detail}")
                 output += "\n" + verification_errors[-1]
+    if verified and any(req.name.lower() == "onnxocr" for req in parsed):
+        _prune_onnxocr_bundled_models()
     if owned_snapshot and verified:
         os.remove(owned_snapshot)
     return InstallResult(
