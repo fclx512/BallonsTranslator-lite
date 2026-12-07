@@ -1,9 +1,11 @@
 {
-    "_comment": "AI 审计登记表。机制见 .agents/skills/audit-docs/SKILL.md。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
+    "_comment": "AI 审计登记表。机制见 scripts/check_audit.py。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
         "docs/daily_log.md": {
             "note": "2026-12-06：仓库内改动日志退役——改动记录改由 AI 侧记忆插件（dsh-memory 的 recent.md / .journal.jsonl）承担，不再在仓库里写留痕文档，也不再进 git。历史内容仍可从提交历史取回。",
-            "allowed_mentions": []
+            "allowed_mentions": [
+                "docs/技术实现/智能体文档审计_报告_2026-12-04.md"
+            ]
         },
         "scripts/trim_daily_log.py": {
             "note": "2026-12-06：随 daily_log 退役一并删除（只服务该日志的 3 天窗口裁剪）。",

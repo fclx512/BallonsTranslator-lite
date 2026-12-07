@@ -498,7 +498,7 @@ class TranslateThread(ModuleThread):
                         msg
                         + "\n"
                         + str(e)
-                        + self.tr(" is required for " + self.translator.name)
+                        + (self.tr(" is required for %s") % self.translator.name)
                     )
 
                 self.blockSignals(False)

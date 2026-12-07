@@ -4184,7 +4184,7 @@ class MainWindow(mainwindow_cls):
             save_config()
             self.textPanel.formatpanel.textstyle_panel.setStyles(text_styles)
         except Exception as e:
-            create_error_dialog(e, self.tr(f"Failed to load from {p}"))
+            create_error_dialog(e, self.tr("Failed to load from %s") % p)
 
     def export_tstyles(self):
         ddir = osp.dirname(pcfg.text_styles_path)
@@ -4207,7 +4207,7 @@ class MainWindow(mainwindow_cls):
             save_text_styles(raise_exception=True)
             save_config()
         except Exception as e:
-            create_error_dialog(e, self.tr(f"Failed save to {savep}"))
+            create_error_dialog(e, self.tr("Failed save to %s") % savep)
             pcfg.text_styles_path = oldp
 
     def show_source_text(self, show: bool):
