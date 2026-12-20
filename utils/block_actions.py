@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QCoreApplication
+from qtpy.QtCore import QCoreApplication
 
 from .block_tags import LOW_CONF_ID
 from .textblock import TextBlock

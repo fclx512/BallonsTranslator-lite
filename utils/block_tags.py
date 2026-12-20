@@ -21,7 +21,7 @@
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from PyQt6.QtCore import QCoreApplication
+from qtpy.QtCore import QCoreApplication
 
 from .textblock import TextBlock
 

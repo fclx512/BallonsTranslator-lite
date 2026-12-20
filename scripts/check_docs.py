@@ -21,10 +21,13 @@
   python scripts/check_docs.py             # 校验，失效引用退出码 1
   python scripts/check_docs.py --verbose   # 同时打印被跳过的引用
 
-附加检查：scripts/ 下每个可执行脚本（*.py/*.bat/*.sh）都必须在
-scripts/README.md 登记——防"工作途中新增脚本忘记写文档"的漂移。
+附加检查：
+- `docs/基础速查/*.md` 与 `docs/技术实现/*.md` 必须全部登记在
+  `docs/项目概述.md` 第四节文档索引——防索引漂移。
+- scripts/ 顶层每个可执行脚本（*.py/*.bat/*.sh）必须在 scripts/README.md
+  表格行中登记（正文里随口提一句不算）——防"工作途中新增脚本忘记写文档"。
 
-退出码：0 通过，1 存在失效引用或漏登脚本。
+退出码：0 通过，1 存在失效引用、漏登脚本或文档索引缺项。
 """
 
 import argparse
@@ -61,12 +64,18 @@ ROOT_FILES = {
 # 跨仓库（上游 BallonsTranslator）路径前缀 —— 本仓库不存在，跳过
 UPSTREAM_PREFIXES = ("ballontranslator/", "BallonsTranslator/", "resources/")
 
+# 运行时/gitignore 目录（随本机环境存在或缺失）：文档提及的示意路径跳过
+RUNTIME_PREFIXES = ("ballontrans_pylibs_win/", "release_assets/")
+
+DOC_INDEX_REL = "docs/项目概述.md"
+DOC_INDEX_DIRS = ("docs/基础速查", "docs/技术实现")
+
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^\s*(```|~~~)")
 FILEISH = re.compile(r"^[\w./-]+\.([A-Za-z0-9]+)$")
 TRANSLATE_TPL = re.compile(r"^translate/[^/]+\.(ts|qm)$")
 # 文档规范：不写行号（`file.py:123`）；相对 markdown 链接目标必须存在。
-LINE_REF = re.compile(r"`([^`\s]+\.(?:py|md|json|ts|qm|css|bat|sh|yaml|yml|toml)):\d+`")
+LINE_REF = re.compile(r"`([^`\s]+\.(?:py|md|json|ts|qm|css|bat|sh|yaml|yml|toml)):\d+(?:-\d+)?`")
 MD_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)")
 
 
@@ -103,18 +112,21 @@ def symbol_in_file(symbol, text):
     )
 
 
-def resolve_path(token, real_translate):
+def resolve_path(token, real_translate, root=None):
     """把仓库相对路径解析为绝对 Path；无法/无需定位返回 None。"""
+    root = Path(root or ROOT)
     if token in KNOWN_ABSENT:
         return None  # 已知合法缺失
     if TRANSLATE_TPL.match(token) and token not in real_translate:
         return None  # 模板语言文件（示例）
     if token.startswith(UPSTREAM_PREFIXES):
         return None  # 跨仓库上游路径
+    if token.startswith(RUNTIME_PREFIXES):
+        return None  # 运行时/gitignore 目录，非仓库跟踪文件
     if "/" in token:
-        return ROOT / token
+        return root / token
     if token in ROOT_FILES:
-        return ROOT / token
+        return root / token
     return None  # 裸文件名，无法可靠定位
 
 
@@ -203,19 +215,48 @@ def scan():
     return broken, skipped
 
 
-def check_scripts_readme():
-    """scripts/ 可执行脚本必须全部登记在 scripts/README.md，返回漏登文件名。"""
-    readme = ROOT / "scripts" / "README.md"
+def check_scripts_readme(root=None):
+    """scripts/ 顶层可执行脚本必须在 scripts/README.md 表格行中登记。
+
+    仅要求脚本名出现在表格第一列（``| `scripts/name.py` |``），正文里
+    顺带提一句或出现在别处不算登记。子目录（scripts/probes/）自带说明，
+    不在本检查范围。
+    """
+    root = Path(root or ROOT)
+    readme = root / "scripts" / "README.md"
     readme_text = readme.read_text(encoding="utf-8") if readme.is_file() else ""
     missing = []
-    scripts_dir = ROOT / "scripts"
+    scripts_dir = root / "scripts"
     if not scripts_dir.is_dir():
         return missing
     for p in sorted(scripts_dir.iterdir()):
-        if p.suffix.lower() not in {".py", ".bat", ".sh"}:
+        if not p.is_file() or p.suffix.lower() not in {".py", ".bat", ".sh"}:
             continue
-        if p.name not in readme_text:
+        row = re.compile(
+            r"^\s*\|\s*`?scripts/" + re.escape(p.name) + r"`?\s*\|",
+            re.M,
+        )
+        if not row.search(readme_text):
             missing.append(p.name)
+    return missing
+
+
+def check_docs_index(root=None):
+    """docs/基础速查 与 docs/技术实现 下的每个 .md 都必须登记在项目概述索引。"""
+    root = Path(root or ROOT)
+    index = root / DOC_INDEX_REL
+    if not index.is_file():
+        return [DOC_INDEX_REL]
+    text = index.read_text(encoding="utf-8")
+    missing = []
+    for rel_dir in DOC_INDEX_DIRS:
+        directory = root / rel_dir
+        if not directory.is_dir():
+            continue
+        for p in sorted(directory.glob("*.md")):
+            pattern = r"(?<![\w.-])" + re.escape(p.name) + r"(?![\w.-])"
+            if not re.search(pattern, text):
+                missing.append(p.relative_to(root).as_posix())
     return missing
 
 
@@ -239,15 +280,25 @@ def main():
     missing_scripts = check_scripts_readme()
     if missing_scripts:
         failed = True
-        print(f"❌ docs: {len(missing_scripts)} 个脚本未登记到 scripts/README.md：")
+        print(f"❌ docs: {len(missing_scripts)} 个脚本未登记到 scripts/README.md 表格：")
         for name in missing_scripts:
             print(f"  scripts/{name}")
+
+    missing_index = check_docs_index()
+    if missing_index:
+        failed = True
+        print(f"❌ docs: {len(missing_index)} 个文档未登记到 docs/项目概述.md 文档索引：")
+        for rel in missing_index:
+            print(f"  {rel}")
 
     if failed:
         sys.exit(1)
 
     total = sum(1 for _ in iter_md_files())
-    print(f"✅ docs: {total} 个活文档，路径/符号引用全部有效；scripts/ 脚本登记齐全")
+    print(
+        f"✅ docs: {total} 个活文档，路径/符号引用全部有效；"
+        "scripts/ 脚本登记齐全；文档索引完整"
+    )
     if args.verbose and skipped:
         print("  --verbose 跳过的引用：")
         for md, lineno, token, reason in skipped:

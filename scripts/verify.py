@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """One-shot dev verification: syntax -> i18n call shape -> docs -> config
-contracts -> widget usage -> audit -> showcase -> upstream drift -> i18n ->
-anim rhythm -> anim cursor -> qm -> smoke.
+contracts -> widget usage -> Qt imports -> shortcut registry -> audit ->
+showcase -> upstream drift -> i18n -> anim rhythm -> anim cursor -> qm ->
+smoke.
 
 Combines the AGENTS.md 测试流程 steps into a single command so the AI runs
 one tool call instead of five.  Prints a one-line summary per step on
@@ -278,6 +279,22 @@ def main():
     else:
         failures += 1
         print("❌ 控件: 新增了原生输入控件（应用 ui/custom_widget 封装类）")
+        _dump(r)
+
+    r = _run([_py(), str(ROOT / "scripts" / "check_qt_imports.py")])
+    if r.returncode == 0:
+        print("✅ Qt 导入: 应用代码统一走 qtpy")
+    else:
+        failures += 1
+        print("❌ Qt 导入: 出现绕过 qtpy 的直接 Qt 绑定导入")
+        _dump(r)
+
+    r = _run([_py(), str(ROOT / "scripts" / "check_shortcut_registry.py")])
+    if r.returncode == 0:
+        print("✅ 快捷键登记: 定义/显示名/分组/注册一致，无新增 setShortcut")
+    else:
+        failures += 1
+        print("❌ 快捷键登记: 定义/显示名/分组/注册漂移或新增硬编码快捷键")
         _dump(r)
 
     # ── 3. audit ────────────────────────────────────────────────────────

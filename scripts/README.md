@@ -9,19 +9,20 @@
 
 ## 一、质量保障 / 自动化检查
 
-**统一入口是 `verify.py`**（语法 → 文档 → 审计 → 展示台覆盖 → 上游巡检 → i18n → 动画节奏 → qm → 冒烟），
-日常开发跑它即可；发版前加 `--full`（追加 ruff + pytest）。上游巡检只提醒不阻断。
-pytest 与独立启动冒烟自动启用 `scripts/test_config_sandbox.py` 的配置隔离；
+**统一入口是 `verify.py`**，日常开发跑它即可；发版前加 `--full`（追加 ruff + pytest）。
+步骤清单与 `--help` 一致，以上游巡检只提醒不阻断。pytest 与独立启动冒烟自动启用 `scripts/test_config_sandbox.py` 的配置隔离；
 `scripts/verify.py::_check_config_unchanged` 还会核对整个真实 config 目录的文件内容和修改时间，发现变化则门禁失败。
 
 | 脚本 | 用途 | 运行方式 |
 |---|---|---|
-| `scripts/verify.py` | **一键检查**：语法 → 文档 → 审计 → 展示台覆盖 → 上游巡检 → i18n → 动画节奏 → qm → 冒烟；成功每步只打一行（上游巡检漂移只告警不失败） | `python scripts/verify.py`（`--smoke` 强制冒烟，`--all` 全量语法，`--full` 发版门禁追加 ruff+pytest） |
+| `scripts/verify.py` | **一键检查**：按固定步骤跑语法、i18n/文档/配置/控件/Qt 导入/快捷键/审计/展示台/上游/i18n/动画/qm/冒烟；成功每步只打一行（上游巡检漂移只告警不失败） | `python scripts/verify.py`（`--smoke` 强制冒烟，`--all` 全量语法，`--full` 发版门禁追加 ruff+pytest） |
 | `scripts/test_config_sandbox.py` | 测试配置隔离：pytest 收集前与独立启动冒烟共用临时配置目录；Python audit hook 拒绝对真实 config 目录的写入、替换及删除，持续至进程退出 | 非独立入口；由 `tests/conftest.py` 与 `tests/test_startup_imports.py` 自动启用 |
 | `scripts/check_syntax.py` | 语法检查（编译 + 混合缩进 + UTF-8 BOM） | `python scripts/check_syntax.py <文件...>` |
 | `scripts/check_i18n_syntax.py` | 检查 `self.tr()` 首参是否 f-string / 运行时拼接、`QCoreApplication.translate()` 前两参是否字面量——这些写法提取不到，永远不会被翻译；模块参数 description 与饼菜单动态改名登记豁免 | `python scripts/check_i18n_syntax.py [--verbose]` |
 | `scripts/check_widget_usage.py` | 阻止 `ui/` 新增原生 `QComboBox`/`QSpinBox`/`QLineEdit`/`QTextEdit`（圆角样式走类名选择器，原生类静默掉样式）；存量 11 处按文件计数登记，只许降不许升 | `python scripts/check_widget_usage.py [--verbose]` |
-| `scripts/check_docs.py` | 校验 `AGENTS.md` 与 `docs/` 活文档的路径/符号引用、行号引用、相对链接目标 + scripts/README 登记齐全 | `python scripts/check_docs.py` |
+| `scripts/check_qt_imports.py` | 应用代码统一走 `qtpy`，阻止 `ui/`、`modules/`、`utils/`、`launch.py` 直接导入 PyQt/PySide（纯 AST；仅 `ui/framelesswindow/win32_utils.py` 的 PySide6 条件分支豁免） | `python scripts/check_qt_imports.py [--verbose]` |
+| `scripts/check_shortcut_registry.py` | 快捷键登记契约（纯 AST）：`DEFAULT_SHORTCUTS` / `_ACTION_NAMES` / `_SHORTCUT_GROUPS` 一致、`_install_shortcuts()` 全量注册、`ui/` 无新增 `setShortcut()` 硬编码（存量按文件计数只许降） | `python scripts/check_shortcut_registry.py [--verbose]` |
+| `scripts/check_docs.py` | 校验 `AGENTS.md` 与 `docs/` 活文档的路径/符号引用、行号引用、相对链接目标 + `docs/项目概述.md` 文档索引完整 + scripts/README 表格登记齐全 | `python scripts/check_docs.py` |
 | `scripts/check_audit.py` | 审计登记表契约（deprecated 残留引用 / suspended 被 import） | `python scripts/check_audit.py` |
 | `scripts/check_showcase.py` | 展示台覆盖校验：`ui/custom_widget` 每个导出必须在 `scripts/style_showcase.py` 展示或 `EXCLUDED` 登记（纯 AST，不导入 Qt） | `python scripts/check_showcase.py` |
 | `scripts/check_upstream_drift.py` | **上游契约漂移巡检**（纯 AST，不 import 两侧代码）：比对 `TextBlock`/`FontFormat` 字段与默认值、效果类型注册表、工程写入键，只报「相对基线的新变化」；上游不存在时自动跳过 | `python scripts/check_upstream_drift.py`（`--update-baseline` 重算基线，`--print` 打印契约面）；上游路径用 `--upstream` 或环境变量 `BT_UPSTREAM_ROOT` |

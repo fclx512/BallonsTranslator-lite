@@ -14,8 +14,7 @@ UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，�
 
 - Python：`./ballontrans_pylibs_win/python.exe`
 - 统一入口：`./ballontrans_pylibs_win/python.exe scripts/verify.py`
-  （语法 → i18n 调用形状 → 文档引用/链接 → 配置字段 → 原生控件 → 审计 → 展示台 → 上游 → i18n → 动画 → qm → 冒烟）
-- 发版门禁：`--full`（ruff + pytest）。手动分步命令见 `scripts/README.md`。
+  （步骤与参数以脚本自身为准；发版门禁加 `--full`，手动分步命令见 `scripts/README.md`）
 - 文档引用、i18n 硬编码/缺失、配置字段声明、原生输入控件、脚本登记都由 verify 拦截，不要在此复述。
 
 ## 判断性约束（自动化抓不到）
