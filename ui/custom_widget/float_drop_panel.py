@@ -14,6 +14,8 @@ from qtpy.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from qtpy.QtGui import QIcon
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_HALF
+
 from .widget import Widget
 
 
@@ -58,7 +60,7 @@ class FloatDropPanel(Widget):
         header.setObjectName("RailDockHeader")
         header.setFixedHeight(self.HEADER_HEIGHT)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(8, 0, 2, 0)
+        header_layout.setContentsMargins(SPACE_2, 0, SPACE_HALF, 0)
         header_layout.setSpacing(0)
         self._title_label = QLabel(title, header)
         self._title_label.setObjectName("RailDockTitle")
@@ -78,7 +80,7 @@ class FloatDropPanel(Widget):
         body = QWidget(self)
         body.setObjectName("RailDockBody")
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(8, 4, 8, 8)
+        body_layout.setContentsMargins(SPACE_2, SPACE_1, SPACE_2, SPACE_2)
         body_layout.addWidget(content_widget)
         layout.addWidget(body, 1)
 

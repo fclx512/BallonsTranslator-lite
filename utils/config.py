@@ -488,8 +488,8 @@ class ProgramConfig(Config):
     gsearch_range: int = 0
 
     darkmode: bool = False
-    light_theme: str = "eva-light"
-    dark_theme: str = "eva-dark"
+    light_theme: str = "antheia-light"
+    dark_theme: str = "antheia-dark"
     show_source_text: bool = True
     show_trans_text: bool = True
     display_lang: str = field(

@@ -438,7 +438,7 @@ class _RowDelegate(QStyledItemDelegate):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(self.color("@accentPrimary"))
             painter.drawPath(path)
-            painter.setPen(QPen(QColor("#ffffff"), 2))
+            painter.setPen(QPen(self.color("@inverseTextColor"), 2))
             x, y = rect.left(), rect.top()
             s = rect.width()
             painter.drawPolyline(

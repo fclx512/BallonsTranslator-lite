@@ -3,14 +3,15 @@ import os
 import os.path as osp
 import re
 from pathlib import Path
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import cv2
 import numpy as np
-from qtpy.QtCore import QCoreApplication, QPointF, Qt
+from qtpy.QtCore import QCoreApplication, QPointF, QRectF, Qt
 from qtpy.QtGui import QColor, QImage, QPixmap, QTextCursor, QTextDocument
 
 from utils import shared as C
+from utils.design_tokens import qss_vars
 
 QKEY = Qt.Key
 QNUMERIC_KEYS = {
@@ -32,6 +33,39 @@ ARROWKEY2DIRECTION = {
     QKEY.Key_Up: QPointF(0.0, -1.0),
     QKEY.Key_Down: QPointF(0.0, 1.0),
 }
+
+
+def segment_rect_interval(
+    start: QPointF, end: QPointF, rect: QRectF
+) -> Optional[Tuple[float, float]]:
+    """Return the interval along a segment inside a rectangle, touching edges.
+
+    >>> segment_rect_interval(
+    ...     QPointF(0, 0), QPointF(100, 0), QRectF(20, -5, 20, 10)
+    ... )
+    (0.2, 0.4)
+    """
+    dx = end.x() - start.x()
+    dy = end.y() - start.y()
+    entry = 0.0
+    exit_ = 1.0
+    for origin, delta, lower, upper in (
+        (start.x(), dx, rect.left(), rect.right()),
+        (start.y(), dy, rect.top(), rect.bottom()),
+    ):
+        if abs(delta) < 1e-9:
+            if origin < lower or origin > upper:
+                return None
+            continue
+        near = (lower - origin) / delta
+        far = (upper - origin) / delta
+        if near > far:
+            near, far = far, near
+        entry = max(entry, near)
+        exit_ = min(exit_, far)
+        if entry > exit_:
+            return None
+    return entry, exit_
 
 # 选型下拉里「模型文件未检测到」条目的警示色：暗色/亮色主题下都可读的琥珀色
 MISSING_MODEL_ITEM_COLOR = QColor("#d2823c")
@@ -317,7 +351,10 @@ def build_stylesheet_from_dict(tgt_theme: Dict) -> str:
             _stylesheet_cache = f.read()
     stylesheet = _stylesheet_cache
     C.FOREGROUND_FONTCOLOR = hex2rgb(tgt_theme["@qwidgetForegroundColor"])
-    for key, val in sorted(tgt_theme.items(), key=lambda kv: len(kv[0]), reverse=True):
+    # 设计 token（@space1…、@radius*）先注入，主题同名变量可覆盖它们。
+    vars_ = qss_vars()
+    vars_.update(tgt_theme)
+    for key, val in sorted(vars_.items(), key=lambda kv: len(kv[0]), reverse=True):
         if not key.startswith("_"):
             stylesheet = stylesheet.replace(key, val)
     return stylesheet
@@ -348,6 +385,10 @@ def set_icon_theme(theme_name: str = ""):
 
     # Build replacement map: every known icon fill → target fill
     # （stroke 同步换色：线条风格图标以 stroke 上色，如底栏模式图标）
+    # 旧版 eva 主题的图标色不在现行主题字典里，但 icons/*.svg 是就地改写的，
+    # 磁盘上仍可能是这些旧色；不把它们列作来源色，换色板后图标会刷不动。
+    legacy_active = ("#96a4cd", "#697187")
+    legacy_normal = ("#697186", "#b3b6bf")
     replacements = {}
     all_colors = set()
     for t in theme_dict.values():
@@ -359,6 +400,14 @@ def set_icon_theme(theme_name: str = ""):
             all_colors.add(n)
             replacements[f'fill="{n}"'] = f'fill="{tgt_normal}"'
             replacements[f'stroke="{n}"'] = f'stroke="{tgt_normal}"'
+    for a in legacy_active:
+        all_colors.add(a)
+        replacements[f'fill="{a}"'] = f'fill="{tgt_active}"'
+        replacements[f'stroke="{a}"'] = f'stroke="{tgt_active}"'
+    for n in legacy_normal:
+        all_colors.add(n)
+        replacements[f'fill="{n}"'] = f'fill="{tgt_normal}"'
+        replacements[f'stroke="{n}"'] = f'stroke="{tgt_normal}"'
 
     pattern = re.compile(
         "|".join(

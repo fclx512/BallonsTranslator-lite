@@ -15,6 +15,7 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
 )
 
+from utils.design_tokens import SPACE_2, SPACE_5, SPACE_8
 from utils.shared import add_to_runtime_widget_set, remove_from_runtime_widget_set
 
 from .widget import Widget
@@ -155,7 +156,7 @@ class ProgressMessageBox(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setSpacing(0)
-        layout.setContentsMargins(20, 10, 20, 30)
+        layout.setContentsMargins(SPACE_5, SPACE_2, SPACE_5, SPACE_8)
 
         self.task_progress_bar: TaskProgressBar = None
         if task_name is not None:

@@ -28,6 +28,8 @@ from utils.shared import (
     WINDOW_BORDER_WIDTH,
 )
 
+from utils.design_tokens import SPACE_1, SPACE_4, SPACE_5
+
 from .custom_widget import PaintQSlider, Widget
 from .framelesswindow import FramelessMoveResize
 from .module_tool_button import ModuleSelectionWidget
@@ -140,19 +142,19 @@ class LeftBar(Widget):
         self.setFixedWidth(LEFTBAR_WIDTH)
         self.showPageListLabel = ShowPageListChecker()
 
-        # hover 染底画在 ::indicator 的尺寸盒（图标本体 27px + 四周 3px 垫距
-        # ＝ 33px），控件盒必须钉成同尺寸，否则染底被控件矩形裁掉；左右
-        # 边距相应从 10px 收到 4px 让出空间（左栏宽度不变）
-        self.showPageListLabel.setFixedSize(33, 33)
+        # hover 染底画在 ::indicator 的尺寸盒（图标本体 28px + 四周 2px 垫距
+        # ＝ 32px），控件盒必须钉成同尺寸，否则染底被控件矩形裁掉；左右
+        # 边距 4px 让出空间（左栏 48 宽不变，图标落在 4px 网格上）
+        self.showPageListLabel.setFixedSize(32, 32)
 
         self.globalSearchChecker = QCheckBox()
         self.globalSearchChecker.setObjectName("GlobalSearchChecker")
         self.globalSearchChecker.setToolTip(self.tr("Global Search (Ctrl+G)"))
-        self.globalSearchChecker.setFixedSize(33, 33)
+        self.globalSearchChecker.setFixedSize(32, 32)
 
         self.configChecker = StateChecker("config", uncheckable=True)
         self.configChecker.setObjectName("ConfigChecker")
-        self.configChecker.setFixedSize(33, 33)
+        self.configChecker.setFixedSize(32, 32)
         self.configChecker.checked.connect(self.stateCheckerChanged)
         self.configChecker.unchecked.connect(self.stateCheckerChanged)
 
@@ -200,12 +202,12 @@ class LeftBar(Widget):
             ]
         )
         self.openBtn = OpenBtn()
-        # 布局是左锚排列（vlayout 整体对齐、各项同点 x=7），所有件必须
-        # 同宽 33 才同轴（运行按钮同理）；旧实现外包 33px QToolBar 装 28px
+        # 布局是左锚排列（vlayout 整体对齐、各项同点 x=8），所有件必须
+        # 同宽 32 才同轴（运行按钮同理）；旧实现外包 33px QToolBar 装 28px
         # 按钮，QToolBar 边距把图标挤离轴线。菜单经 assignMenu 自持（不走
         # QToolButton.setMenu——InstantPopup 的菜单指示器会在右侧保留箭头
         # 位，把 QSS image 挤到左边，且 QSS 归零 width/height/image 均无效）
-        self.openBtn.setFixedSize(33, 33)
+        self.openBtn.setFixedSize(32, 32)
         self.openBtn.assignMenu(openMenu)
 
         self.runImgtransBtn = QPushButton()
@@ -214,9 +216,9 @@ class LeftBar(Widget):
         font = self.runImgtransBtn.font()
         font.setPixelSize(10)
         self.runImgtransBtn.setFont(font)
-        # 宽度与上方 configChecker（33）一致：布局里两者同点左锚，宽度不同
+        # 宽度与上方 configChecker（32）一致：布局里两者同点左锚，宽度不同
         # 则中心错开，运行按钮会比设置图标左移 2~3px
-        self.runImgtransBtn.setFixedSize(33, LEFTBTN_WIDTH)
+        self.runImgtransBtn.setFixedSize(32, LEFTBTN_WIDTH)
         self.run_imgtrans_clicked = self.runImgtransBtn.clicked
 
         vlayout = QVBoxLayout(self)
@@ -226,11 +228,9 @@ class LeftBar(Widget):
         vlayout.addItem(QSpacerItem(0, 0, QSizePolicy.Minimum, QSizePolicy.Expanding))
         vlayout.addWidget(self.configChecker)
         vlayout.addWidget(self.runImgtransBtn)
-        vlayout.setContentsMargins(
-            4, LEFTBTN_WIDTH // 2, 4, LEFTBTN_WIDTH // 2
-        )
+        vlayout.setContentsMargins(SPACE_1, SPACE_4, SPACE_1, SPACE_4)
         vlayout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        vlayout.setSpacing(LEFTBTN_WIDTH * 3 // 4)
+        vlayout.setSpacing(SPACE_5)
         self.setGeometry(0, 0, 300, 500)
         self.setMouseTracking(True)
 

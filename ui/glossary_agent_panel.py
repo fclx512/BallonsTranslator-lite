@@ -102,6 +102,7 @@ from ui.workbench_tasks import (
     build_batch_tasks,
 )
 from utils.config import pcfg
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_HALF
 
 logger = logging.getLogger("glossary_agent_panel")
 
@@ -313,18 +314,18 @@ class WorkbenchTaskNav(QWidget):
         self._count_units = {}
         self._groups = tuple(groups)
         rows = QVBoxLayout(self)
-        rows.setContentsMargins(8, 6, 8, 6)
-        rows.setSpacing(2)
+        rows.setContentsMargins(SPACE_2, SPACE_1, SPACE_2, SPACE_1)
+        rows.setSpacing(SPACE_1)
         for title, task_ids in self._groups:
             row = QHBoxLayout()
-            row.setSpacing(3)
+            row.setSpacing(SPACE_1)
             for task_id in task_ids:
                 chip = WorkbenchTaskChip(_TASK_LABELS.get(task_id, task_id), title, self)
                 chip.clicked.connect(lambda _checked=False, tid=task_id: self._on_clicked(tid))
                 row.addWidget(chip, 1)
                 self._buttons[task_id] = chip
             rows.addLayout(row)
-        self.setFixedHeight(102)
+        self.setFixedHeight(100)
 
     def _on_clicked(self, task_id):
         if self._buttons[task_id].isChecked():
@@ -749,7 +750,7 @@ class GlossaryAgentPanel(QWidget):
         _styled(content_page).setObjectName("WorkbenchSurface")
         content_lay = QVBoxLayout(content_page)
         content_lay.setContentsMargins(0, 0, 0, 0)
-        content_lay.setSpacing(4)
+        content_lay.setSpacing(SPACE_1)
 
         # ① 固定两行七项入口；标签与计数分行，任务切换不重排。
         self.nav = WorkbenchTaskNav(WORKBENCH_NAV_GROUPS, content_page)
@@ -851,7 +852,7 @@ class GlossaryAgentPanel(QWidget):
         page = QWidget(self)
         _styled(page).setObjectName("WorkbenchSurface")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_2)
         self.glossary_table = QTableWidget(0, 4, page)
         self.glossary_table.setHorizontalHeaderLabels(
             [
@@ -870,7 +871,9 @@ class GlossaryAgentPanel(QWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.glossary_table.verticalHeader().setVisible(False)
         layout.addWidget(self.glossary_table, 1)
-        button_row = AdaptiveWrapLayout(horizontal_spacing=6, vertical_spacing=6)
+        button_row = AdaptiveWrapLayout(
+            horizontal_spacing=SPACE_2, vertical_spacing=SPACE_2
+        )
         self.prefill_btn = QPushButton(self.tr("Extract by frequency"), page)
         self.prefill_btn.setToolTip(
             self.tr(
@@ -888,7 +891,7 @@ class GlossaryAgentPanel(QWidget):
         page = QWidget(self)
         _styled(page).setObjectName("WorkbenchSurface")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_2)
         layout.addWidget(QLabel(self.tr("Global synopsis"), page))
         self.synopsis_edit = ConfigTextEdit(page)
         self.synopsis_edit.setMinimumHeight(96)
@@ -922,7 +925,7 @@ class GlossaryAgentPanel(QWidget):
         page = QWidget(self)
         _styled(page).setObjectName("WorkbenchSurface")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_2)
         title = QLabel(_TASK_LABELS[TRANSLATION_PREP], page)
         title.setObjectName("WorkbenchPageTitle")
         layout.addWidget(title)
@@ -970,7 +973,9 @@ class GlossaryAgentPanel(QWidget):
                 "Applies both drafts: the glossary goes to its json file, the story context into the project. This is not part of the batch rollback."
             )
         )
-        generate_row = AdaptiveWrapLayout(horizontal_spacing=6, vertical_spacing=6)
+        generate_row = AdaptiveWrapLayout(
+            horizontal_spacing=SPACE_2, vertical_spacing=SPACE_2
+        )
         generate_row.addWidget(self.prepare_btn)
         if self._menu_mode:
             self._palette_view.layout().addWidget(self.assign_speakers_btn)
@@ -1009,8 +1014,8 @@ class GlossaryAgentPanel(QWidget):
         holder = _styled(QWidget(parent))
         holder.setObjectName("WorkbenchStatusBar")
         layout = QVBoxLayout(holder)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_2)
+        layout.setSpacing(SPACE_2)
         row = QHBoxLayout()
         self._activity_toggle = QPushButton(self.tr("Activity"), holder)
         self._activity_toggle.setObjectName("WorkbenchActivityToggle")

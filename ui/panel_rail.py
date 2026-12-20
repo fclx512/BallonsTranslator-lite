@@ -15,6 +15,8 @@ from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor, QPainter, QPen
 from qtpy.QtWidgets import QToolButton, QVBoxLayout, QWidget
 
+from utils.design_tokens import SPACE_1, SPACE_3
+
 # 26px icons + 1px side margins inside the tube.  Width was bumped to 30 during
 # the icon enlargement; trim back to 28 so the format area to the right of the
 # rail keeps its width (the fixed 360px right panel would otherwise clip it).
@@ -81,7 +83,11 @@ class RailLauncherButton(QToolButton):
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(0, 0, self.width() - 1, self.height() - 1, 6, 6)
-        color = QColor("white") if checked else self.palette().text().color()
+        color = (
+            get_theme_color(key="@inverseTextColor")
+            if checked
+            else self.palette().text().color()
+        )
         if not self.isEnabled():
             color.setAlpha(110)
         pixmap = render_svg_pixmap(
@@ -97,7 +103,11 @@ class RailLauncherButton(QToolButton):
         painter.drawPixmap(offset, offset, pixmap)
         if self._dot:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("white") if checked else get_theme_color())
+            painter.setBrush(
+                get_theme_color(key="@inverseTextColor")
+                if checked
+                else get_theme_color()
+            )
             painter.drawEllipse(self.width() - 7, 2, 5, 5)
 
 
@@ -110,8 +120,9 @@ class PanelRail(QWidget):
         # 透明窄条：不画底色也不声明 WA_StyledBackground，
         # 背后格式区底色透出，图标 hover/checked 由 CSS 承担
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(1, 3, 1, 3)
-        layout.setSpacing(3)
+        # 按钮 26px 在 28px 窄栏内靠 AlignHCenter 居中，横向不再额外留边
+        layout.setContentsMargins(0, SPACE_1, 0, SPACE_1)
+        layout.setSpacing(SPACE_1)
         layout.addStretch(1)
 
     def add_launcher(self, button: RailLauncherButton) -> None:
@@ -119,7 +130,7 @@ class PanelRail(QWidget):
             self.layout().count() - 1, button, 0, Qt.AlignmentFlag.AlignHCenter
         )
 
-    def add_group_gap(self, height: int = 12) -> None:
+    def add_group_gap(self, height: int = SPACE_3) -> None:
         """在已装按钮后插入组间距——选中级（注解/着重号）与块级
         （变换/样式/历史）之间的视觉分隔。"""
         self.layout().insertSpacing(self.layout().count() - 1, height)

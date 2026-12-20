@@ -2,6 +2,7 @@ from qtpy.QtCore import Qt
 from qtpy.QtGui import QFont
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 
+from utils.design_tokens import SPACE_2, SPACE_3, SPACE_6
 from utils.shared import CONFIG_FONTSIZE_CONTENT
 
 
@@ -18,7 +19,7 @@ class ConfigSectionHeader(QWidget):
         self.setObjectName("ConfigSectionHeader")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(24, 12, 24, 6)
+        layout.setContentsMargins(SPACE_6, SPACE_3, SPACE_6, SPACE_2)
         layout.setSpacing(0)
 
         self._label = QLabel(text)

@@ -79,6 +79,7 @@ from utils.base_styles import (
     variant_display_name,
 )
 from utils.block_actions import page_data_needs_sync
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_HALF
 from utils.face_resolver import sync_face
 from utils.fontformat import FontFormat
 from utils.textblock import TextBlock
@@ -679,7 +680,7 @@ class StylePreviewCard(QWidget):
             painter.setPen(
                 QPen(_theme_var_color("@borderColor"), 1)
             )
-            painter.setBrush(QColor(30, 33, 40) if dark else QColor(245, 246, 248))
+            painter.setBrush(QColor(32, 32, 32) if dark else QColor(245, 245, 245))
             painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 6, 6)
         else:
             opt = QStyleOption()
@@ -761,8 +762,8 @@ class StyleDetail(QScrollArea):
 
         self._content = QWidget()
         self._layout = QVBoxLayout(self._content)
-        self._layout.setSpacing(4)
-        self._layout.setContentsMargins(12, 8, 12, 8)
+        self._layout.setSpacing(SPACE_1)
+        self._layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_2)
         outer.addWidget(self._content, 1)
 
         # ── Header (rename + info) ────────────────────────────────
@@ -788,14 +789,14 @@ class StyleDetail(QScrollArea):
         self._font_migration = QWidget()
         self._font_migration.setObjectName("StyleFontMigration")
         migrate_layout = QVBoxLayout(self._font_migration)
-        migrate_layout.setContentsMargins(10, 8, 10, 8)
-        migrate_layout.setSpacing(5)
+        migrate_layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_2)
+        migrate_layout.setSpacing(SPACE_1)
         self._migrate_title = QLabel()
         self._migrate_title.setObjectName("StyleFontMigrationTitle")
         migrate_layout.addWidget(self._migrate_title)
         migrate_controls = QHBoxLayout()
         migrate_controls.setContentsMargins(0, 0, 0, 0)
-        migrate_controls.setSpacing(6)
+        migrate_controls.setSpacing(SPACE_2)
         self._migrate_combo = ConfigComboBox(fix_size=False, stretch=True)
         self._migrate_combo.currentIndexChanged.connect(self._update_migration_hint)
         migrate_controls.addWidget(self._migrate_combo, 1)
@@ -825,7 +826,7 @@ class StyleDetail(QScrollArea):
         self._actions_row = QWidget()
         actions_lay = QHBoxLayout(self._actions_row)
         actions_lay.setContentsMargins(0, 1, 0, 1)
-        actions_lay.setSpacing(6)
+        actions_lay.setSpacing(SPACE_2)
 
         self._reset_base_btn = QPushButton(self.tr("Reset to Base"))
         self._reset_base_btn.setToolTip(
@@ -1662,8 +1663,8 @@ class FontStyleManager(QWidget):
         btn_row = QWidget()
         btn_row.setObjectName("StyleMgrBtnRow")
         btn_lay = QHBoxLayout(btn_row)
-        btn_lay.setContentsMargins(4, 2, 4, 2)
-        btn_lay.setSpacing(4)
+        btn_lay.setContentsMargins(SPACE_1, SPACE_HALF, SPACE_1, SPACE_HALF)
+        btn_lay.setSpacing(SPACE_1)
         btn_lay.addStretch(1)
         btn_lay.addWidget(self._clean_unused_btn)
         btn_lay.addWidget(self._new_style_btn)
@@ -1671,7 +1672,7 @@ class FontStyleManager(QWidget):
         left_panel = QWidget()
         left_lay = QVBoxLayout(left_panel)
         left_lay.setContentsMargins(0, 0, 0, 0)
-        left_lay.setSpacing(2)
+        left_lay.setSpacing(SPACE_HALF)
         left_lay.addWidget(self.styleTree, 1)
         left_lay.addWidget(btn_row)
 

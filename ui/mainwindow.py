@@ -94,6 +94,7 @@ from utils.config import (
     save_text_styles,
     text_styles,
 )
+from utils.design_tokens import SPACE_1
 from utils.logger import logger as LOGGER
 from utils.memory_release import release_memory
 from utils.message import create_error_dialog, create_info_dialog
@@ -509,7 +510,7 @@ class MainWindow(mainwindow_cls):
         mainHLayout.addWidget(self.leftBar)
         mainHLayout.addWidget(self.leftStackWidget)
         mainHLayout.addWidget(self.global_search_widget)
-        mainHLayout.addSpacing(5)
+        mainHLayout.addSpacing(SPACE_1)
         mainHLayout.addWidget(self.centralStackWidget)
         mainHLayout.setContentsMargins(0, 0, 0, 0)
         mainHLayout.setSpacing(0)
@@ -595,8 +596,8 @@ class MainWindow(mainwindow_cls):
         # Right panel container: canvas | trans stack (right)
         self._rightPanelContainer = QWidget()
         right_layout = QHBoxLayout(self._rightPanelContainer)
-        right_layout.setContentsMargins(0, 0, 5, 0)
-        right_layout.setSpacing(5)
+        right_layout.setContentsMargins(0, 0, SPACE_1, 0)
+        right_layout.setSpacing(SPACE_1)
 
         # Middle: canvas (stretches to fill remaining space)
         right_layout.addWidget(self.canvas.gv, 1)
@@ -913,6 +914,7 @@ class MainWindow(mainwindow_cls):
 
         self.configPanel.setupConfig()
         self.configPanel.save_config.connect(self.save_config)
+        self.configPanel.theme_changed.connect(self.on_theme_changed)
         self.configPanel.font_exclusion_changed.connect(
             self.refresh_font_list_exclusion
         )
@@ -1494,7 +1496,7 @@ class MainWindow(mainwindow_cls):
 
     # ── Layout-based panel animation (push canvas, do not overlay) ──
 
-    PAGE_LIST_WIDTH = 250
+    PAGE_LIST_WIDTH = 248
     SEARCH_WIDTH = 300
 
     def _animate_panel_width(self, widget, target_max_w, on_finished=None):
@@ -4490,6 +4492,11 @@ class MainWindow(mainwindow_cls):
 
     def on_darkmode_triggered(self):
         pcfg.darkmode = self.titleBar.darkModeAction.isChecked()
+        self.resetStyleSheet(reverse_icon=True)
+        self.save_config()
+
+    def on_theme_changed(self):
+        """设置面板切换内置主题对（中性灰 / 蓝灰）：立即换肤并落盘。"""
         self.resetStyleSheet(reverse_icon=True)
         self.save_config()
 

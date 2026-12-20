@@ -33,6 +33,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_HALF
+
 
 class _EdgeHandle(QWidget):
     """隐形拖拽手柄：贴面板左缘/下缘/左下角，光标形状即提示（无可见图标）。
@@ -97,7 +99,7 @@ class RailDockPanel(QFrame):
         header.setObjectName("RailDockHeader")
         header.setFixedHeight(self.HEADER_HEIGHT)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(8, 0, 2, 0)
+        header_layout.setContentsMargins(SPACE_2, 0, SPACE_HALF, 0)
         header_layout.setSpacing(0)
         self._title_label = QLabel(title, header)
         self._title_label.setObjectName("RailDockTitle")
@@ -118,7 +120,7 @@ class RailDockPanel(QFrame):
         body = QFrame(self)
         body.setObjectName("RailDockBody")
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(4, 2, 4, 4)
+        body_layout.setContentsMargins(SPACE_1, SPACE_HALF, SPACE_1, SPACE_1)
         body_layout.setSpacing(0)
         self._content = content_widget
         body_layout.addWidget(content_widget)

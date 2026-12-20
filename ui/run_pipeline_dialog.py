@@ -65,6 +65,7 @@ from modules import (
     HIDDEN_INPAINTERS,
 )
 from utils.config import SingleBlkTranslateMode, pcfg
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_HALF
 
 from .custom_widget import (
     ConfigCheckBox,
@@ -119,7 +120,7 @@ class PipelineModuleButton(QAbstractButton):
         self.setToolTip(text)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(2, 1, 2, 1)
+        layout.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
         layout.setSpacing(0)
         self.icon_label = QLabel(self)
         self.icon_label.setObjectName("RunPipelineModuleIcon")
@@ -290,7 +291,7 @@ class RunPipelineDialog(QDialog):
         self._stage_bodies = {}
 
         root = QVBoxLayout(self)
-        root.setSpacing(10)
+        root.setSpacing(SPACE_2)
 
         self.tab_bar = QTabBar()
         self.tab_bar.addTab(self.tr("Pipeline"))
@@ -322,7 +323,7 @@ class RunPipelineDialog(QDialog):
         page.setObjectName("RunPipelinePipelinePage")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(SPACE_2)
 
         self.task_combo = ConfigComboBox()
         self.task_combo.addItem(self.tr("Recognize source (Detection / OCR)"), "recognize")
@@ -474,7 +475,7 @@ class RunPipelineDialog(QDialog):
         holder = QWidget()
         layout = QVBoxLayout(holder)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(SPACE_1)
         label = QLabel(title)
         label.setObjectName("RunPipelineSectionTitle")
         layout.addWidget(label)
@@ -490,7 +491,7 @@ class RunPipelineDialog(QDialog):
         section.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         section_layout = QVBoxLayout(section)
         section_layout.setContentsMargins(0, 0, 0, 0)
-        section_layout.setSpacing(6)
+        section_layout.setSpacing(SPACE_2)
 
         expanded = type(self)._sections_expanded.get(stage, False)
         header = ExpandingToolButton(section)
@@ -508,7 +509,7 @@ class RunPipelineDialog(QDialog):
         body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(SETTINGS_BODY_INDENT, 0, 0, 0)
-        body_layout.setSpacing(8)
+        body_layout.setSpacing(SPACE_2)
         section_layout.addWidget(body)
         body.setVisible(expanded)
 
@@ -601,7 +602,7 @@ class RunPipelineDialog(QDialog):
         lang_row = QWidget()
         lang_layout = QHBoxLayout(lang_row)
         lang_layout.setContentsMargins(0, 0, 0, 0)
-        lang_layout.setSpacing(6)
+        lang_layout.setSpacing(SPACE_2)
         lang_layout.addWidget(self._setting_label(self.tr("Source")))
         self.source_combobox = ConfigComboBox(fix_size=False)
         self.source_combobox.setFixedWidth(MODULE_SELECTOR_WIDTH)
@@ -623,7 +624,7 @@ class RunPipelineDialog(QDialog):
         mode_row = QWidget()
         mode_layout = QHBoxLayout(mode_row)
         mode_layout.setContentsMargins(0, 0, 0, 0)
-        mode_layout.setSpacing(6)
+        mode_layout.setSpacing(SPACE_2)
         mode_layout.addWidget(self._setting_label(self.tr("Single-Block Translation")))
         self.single_blk_combo = ConfigComboBox()
         self.single_blk_combo.setFixedWidth(MODULE_SELECTOR_WIDTH)
@@ -698,7 +699,7 @@ class RunPipelineDialog(QDialog):
         path_row = QWidget()
         path_layout = QHBoxLayout(path_row)
         path_layout.setContentsMargins(0, 0, 0, 0)
-        path_layout.setSpacing(6)
+        path_layout.setSpacing(SPACE_2)
         path_layout.addWidget(self._setting_label(self.tr("Glossary")))
         self.glossary_status = QLabel()
         path_layout.addWidget(self.glossary_status)
@@ -713,7 +714,7 @@ class RunPipelineDialog(QDialog):
         mode_row = QWidget()
         mode_layout = QHBoxLayout(mode_row)
         mode_layout.setContentsMargins(0, 0, 0, 0)
-        mode_layout.setSpacing(6)
+        mode_layout.setSpacing(SPACE_2)
         mode_layout.addWidget(self._setting_label(self.tr("Mode")))
         mode_layout.addStretch(1)
         self.glossary_mode_combo = ConfigComboBox()
@@ -748,10 +749,14 @@ class RunPipelineDialog(QDialog):
         path = pcfg.module.llm_glossary_path
         if path:
             self.glossary_status.setText("\u2713 " + osp.basename(path))
-            self.glossary_status.setStyleSheet("color: #4caf50;")
+            self.glossary_status.setStyleSheet(
+                f"color: {get_theme_color(key='@successColor').name()};"
+            )
         else:
             self.glossary_status.setText("\u25cb")
-            self.glossary_status.setStyleSheet("color: #888;")
+            self.glossary_status.setStyleSheet(
+                f"color: {get_theme_color(key='@disabledForegroundColor').name()};"
+            )
         self._resize_to_fit()
 
     def _refresh_token_visibility(self, enabled: bool) -> None:
@@ -875,7 +880,7 @@ class WorkbenchStage(QWidget):
         self.setObjectName("PipelineRunDialogStage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 5, 0, 5)
+        layout.setContentsMargins(0, SPACE_1, 0, SPACE_1)
         self.button = ConfigCheckBox(label, self)
         layout.addWidget(self.button, 1)
         options = list(RunPipelineDialog._module_options(module_type))
@@ -936,8 +941,8 @@ class PipelineRunDialog(RunPipelineDialog):
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.tab_bar.hide()
-        self.layout().setContentsMargins(14, 16, 14, 14)
-        self.layout().setSpacing(12)
+        self.layout().setContentsMargins(SPACE_4, SPACE_4, SPACE_4, SPACE_4)
+        self.layout().setSpacing(SPACE_3)
         self.layout().setStretch(1, 1)
         self.setMinimumSize(380, 420)
         screen = self.screen()
@@ -964,8 +969,8 @@ class PipelineRunDialog(RunPipelineDialog):
         layout.addWidget(self._scroll, 1)
         self._form = QWidget()
         form = QVBoxLayout(self._form)
-        form.setContentsMargins(0, 8, 0, 0)
-        form.setSpacing(12)
+        form.setContentsMargins(0, SPACE_2, 0, 0)
+        form.setSpacing(SPACE_3)
         self._scroll.setWidget(self._form)
         form.addWidget(self._setting_label(self.tr("Task")))
         self.task_combo = ConfigComboBox(fix_size=False, stretch=True)
@@ -981,7 +986,7 @@ class PipelineRunDialog(RunPipelineDialog):
 
         form.addWidget(self._setting_label(self.tr("Pages")))
         scope_row = QHBoxLayout()
-        scope_row.setSpacing(4)
+        scope_row.setSpacing(SPACE_1)
         self.scope_group = QButtonGroup(self)
         self.scope_buttons = {}
         for key, label in (("current", self.tr("Current page")),
@@ -1035,7 +1040,7 @@ class PipelineRunDialog(RunPipelineDialog):
             combo.setMinimumWidth(0)
             combo.setMaximumWidth(16777215)
             combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        language_layout.setSpacing(5)
+        language_layout.setSpacing(SPACE_1)
         language_layout.addWidget(self.source_combobox, 1)
         language_layout.addWidget(QLabel("→", language_row))
         language_layout.addWidget(self.target_combobox, 1)
@@ -1102,7 +1107,7 @@ class PipelineRunDialog(RunPipelineDialog):
         frame = QWidget(self)
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
+        layout.setSpacing(SPACE_1)
         for stage, module_type, label in (
             (STAGE_DETECT, "textdetector", self.tr("Detect text")),
             (STAGE_OCR, "ocr", self.tr("Recognize text")),

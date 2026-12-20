@@ -85,7 +85,9 @@ DEAD_ZONE_RADIUS = 5.0        # jitter dead zone right at the center
 CARD_CORNER_RADIUS = 8.0      # rounded corner radius of a card
 CENTER_RING_WIDTH = 2.0       # stroke width of the center ring
 TITLE_OFFSET_Y = 28.0         # title baseline distance above the center ring
-HOVER_TEXT_COLOR = QColor(255, 255, 255)
+def _hover_text_color() -> QColor:
+    """强调色染底上的文字色：亮色主题黑底白字、暗色主题白底黑字。"""
+    return get_theme_color(key="@inverseTextColor")
 
 # ── Vertical list layout (quick-menu "List" style) ─────────
 # Half-ring of context-menu panels: the ring is cut vertically and each
@@ -1046,12 +1048,12 @@ class PieMenu(QWidget):
         stay translucent.
         """
         if dark:
-            ring_c = QColor(130, 135, 150, 220)
-            card_bg = QColor(55, 58, 70, 255)
+            ring_c = QColor(130, 130, 136, 220)
+            card_bg = QColor(36, 36, 39, 255)
             number_c = QColor(255, 255, 255, 140)
             border_c = QColor(255, 255, 255, 70)
         else:
-            ring_c = QColor(100, 105, 120, 160)
+            ring_c = QColor(100, 100, 105, 160)
             card_bg = QColor(255, 255, 255, 255)
             number_c = QColor(0, 0, 0, 120)
             border_c = QColor(0, 0, 0, 55)
@@ -1183,7 +1185,7 @@ class PieMenu(QWidget):
         if hovered:
             fill = QColor(accent_c)
             fill.setAlpha(255)
-            painter.setPen(QPen(HOVER_TEXT_COLOR, 1.5))
+            painter.setPen(QPen(_hover_text_color(), 1.5))
             painter.setBrush(fill)
         else:
             painter.setPen(QPen(card_border, 1.5))
@@ -1211,8 +1213,8 @@ class PieMenu(QWidget):
             rect.width() - 2 * CARD_PAD_X - 2 * NUM_MARGIN - num_w - toggle_w)
 
         if hovered:
-            tcolor = HOVER_TEXT_COLOR
-            ncolor = HOVER_TEXT_COLOR
+            tcolor = _hover_text_color()
+            ncolor = _hover_text_color()
         else:
             tcolor = QColor(text_c)
             ncolor = QColor(number_c)
@@ -1251,7 +1253,7 @@ class PieMenu(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(fill)
             painter.drawRoundedRect(box, CHECKBOX_RADIUS, CHECKBOX_RADIUS)
-            mark = QColor(HOVER_TEXT_COLOR)
+            mark = QColor(_hover_text_color())
             if not enabled:
                 mark.setAlpha(140)
             painter.setPen(QPen(mark, 1.6))
@@ -1263,7 +1265,7 @@ class PieMenu(QWidget):
                              QPointF(x + CHECKBOX_SIZE - 1.6, y + 2.2))
         else:
             if hovered:
-                pen_c = QColor(HOVER_TEXT_COLOR)
+                pen_c = QColor(_hover_text_color())
             else:
                 pen_c = QColor(border_c)
                 if not enabled:
@@ -1352,7 +1354,7 @@ class PieMenu(QWidget):
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.setBrush(QColor(accent_c))
                     painter.drawRect(row_rect)
-                    tcolor = HOVER_TEXT_COLOR
+                    tcolor = _hover_text_color()
                 else:
                     tcolor = QColor(text_c)
                     if not enabled:

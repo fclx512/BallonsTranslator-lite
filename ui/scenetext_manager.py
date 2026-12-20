@@ -33,6 +33,7 @@ except ImportError:
 from utils import shared
 from utils.block_tags import prune_program_tags_after_source_edit
 from utils.config import pcfg
+from utils.design_tokens import SPACE_1, SPACE_2
 from utils.fontformat import FontFormat, TextAlignment
 from utils.imgproc_utils import get_block_mask
 from utils.text_alignment import (
@@ -509,7 +510,7 @@ class TextPanel(Widget):
         self.format_frame = GroupFrame(format_row)
         self.format_frame.setObjectName("formatOuterFrame")
         format_layout = QVBoxLayout(self.format_frame)
-        format_layout.setContentsMargins(5, 5, 5, 5)
+        format_layout.setContentsMargins(SPACE_1, SPACE_1, SPACE_1, SPACE_1)
         format_layout.addWidget(self.formatpanel)
         format_row_layout.addWidget(self.format_frame, 1)
         layout.addWidget(format_row)
@@ -530,13 +531,13 @@ class TextPanel(Widget):
         text_frame = GroupFrame(self)
         text_frame.setObjectName("textEditOuterFrame")
         text_layout = QVBoxLayout(text_frame)
-        text_layout.setContentsMargins(5, 5, 5, 5)
+        text_layout.setContentsMargins(SPACE_1, SPACE_1, SPACE_1, SPACE_1)
         text_layout.addLayout(self.textToolBar)
         text_layout.addWidget(self.textEditList)
         layout.addWidget(text_frame, 1)
 
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
+        layout.setSpacing(SPACE_2)
 
         # 快捷符号是文本输入工具，与选中级格式浮层分开一组置顶
         self.formatpanel.install_symbol_launcher(self.rail)

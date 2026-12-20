@@ -155,8 +155,10 @@ class OpenBtnStatesTest(unittest.TestCase):
         fill = opened.most_common(1)[0][0]
 
         self.assertNotEqual(fill, self.bar_bg, "菜单展开态要有染底")
-        self.assertEqual(
-            opened.get(self.border, 0), 0, "展开态的强调染底不叠描边",
+        # 留 10px 容差：图标抗锯齿色在个别主题调色板下会偶然等于描边色，
+        # 真叠描边是一整圈（>40px），不是个位数像素。
+        self.assertLess(
+            opened.get(self.border, 0), 10, "展开态的强调染底不叠描边",
         )
         open_glyph = self._glyph(opened, fill)
         self.assertNotEqual(open_glyph, rest_glyph, "展开态应切 activate 图标")

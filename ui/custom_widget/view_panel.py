@@ -11,6 +11,7 @@ from qtpy.QtWidgets import (
 
 from utils import shared
 from utils.config import pcfg
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3
 
 from .scrollbar import ScrollBar
 from .widget import Widget
@@ -75,7 +76,7 @@ class ExpandLabel(Widget):
             layout = QHBoxLayout(self)
             layout.addWidget(self.textlabel)
             layout.addStretch()
-            layout.setContentsMargins(6, 0, 6, 0)
+            layout.setContentsMargins(SPACE_1, 0, SPACE_1, 0)
             layout.setSpacing(0)
         else:
             self.arrowlabel = QLabel(self)
@@ -264,7 +265,9 @@ class PanelGroupBox(Widget):
         self.content_area = Widget()
         self.content_area.setObjectName("CardContent")
         self._content_layout = QVBoxLayout(self.content_area)
-        self._content_layout.setContentsMargins(8, 4, 8, 6)
+        self._content_layout.setContentsMargins(
+            SPACE_2, SPACE_1, SPACE_2, SPACE_2
+        )
         self._content_layout.setSpacing(0)
         main_layout.addWidget(self.content_area)
 
@@ -286,8 +289,10 @@ def add_section_card(root_layout, title: str) -> PanelGroupBox:
     card = PanelGroupBox(title)
     card.setProperty("compact", True)
     body = card.contentLayout()
-    body.setContentsMargins(0, 2, 0, 6)
-    body.setSpacing(0)
+    # 行自身带 4px 上下外边距，卡的间距 4px → 相邻行净空 12px（SPACE_ROW）；
+    # 底部 12px + 行自身的 4px = 16px（SPACE_CARD_PAD）。
+    body.setContentsMargins(0, 0, 0, SPACE_3)
+    body.setSpacing(SPACE_1)
     root_layout.addWidget(card)
     return card
 

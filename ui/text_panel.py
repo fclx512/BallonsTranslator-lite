@@ -26,6 +26,13 @@ from qtpy.QtWidgets import (
 from utils import config as C
 from utils import face_resolver, shared
 from utils.base_styles import DIFF_FIELDS, quantize_field
+from utils.design_tokens import (
+    CONTROL_HEIGHT,
+    SPACE_1,
+    SPACE_2,
+    SPACE_10,
+    SPACE_HALF,
+)
 from utils.fontformat import FontFormat, LineSpacingType, fix_fontweight_qt
 
 from . import funcmaps as FM
@@ -144,7 +151,7 @@ class EmphasisFormatGroup(QFrame):
             unit = QWidget(self)
             unit_layout = QVBoxLayout(unit)
             unit_layout.setContentsMargins(0, 0, 0, 0)
-            unit_layout.setSpacing(2)
+            unit_layout.setSpacing(SPACE_HALF)
             unit_layout.addWidget(SmallParamLabel(label_text))
             unit_layout.addWidget(control)
             return unit
@@ -189,8 +196,10 @@ class EmphasisFormatGroup(QFrame):
         flow.addWidget(_unit(self.tr("Position"), self.positionBox))
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(6)
+        layout.setContentsMargins(
+            SPACE_HALF, SPACE_HALF, SPACE_HALF, SPACE_HALF
+        )
+        layout.setSpacing(SPACE_2)
         layout.addLayout(flow)
 
         self.markBox.currentIndexChanged.connect(self._emit)
@@ -378,7 +387,7 @@ class AnnotationFormatGroup(QFrame):
             unit = QWidget(self)
             unit_layout = QVBoxLayout(unit)
             unit_layout.setContentsMargins(0, 0, 0, 0)
-            unit_layout.setSpacing(2)
+            unit_layout.setSpacing(SPACE_HALF)
             unit_layout.addWidget(label_widget)
             unit_layout.addWidget(control)
             return unit
@@ -406,7 +415,7 @@ class AnnotationFormatGroup(QFrame):
         self.rubyRemoveBtn = NoBorderPushBtn(self.tr("Remove"), self)
 
         ruby_text_row = QHBoxLayout()
-        ruby_text_row.setSpacing(4)
+        ruby_text_row.setSpacing(SPACE_1)
         ruby_text_row.setContentsMargins(0, 0, 0, 0)
         ruby_text_row.addWidget(self.rubyEdit, 1)
         ruby_text_row.addWidget(self.rubyApplyBtn)
@@ -445,8 +454,10 @@ class AnnotationFormatGroup(QFrame):
         # 平铺两小节：小标题 + 内容行，小节间一条细分隔线。
         # Type/Position 仍走 FlowLayout，窄面板下自动换行。
         vlayout = QVBoxLayout(self)
-        vlayout.setContentsMargins(2, 2, 2, 2)
-        vlayout.setSpacing(6)
+        vlayout.setContentsMargins(
+            SPACE_HALF, SPACE_HALF, SPACE_HALF, SPACE_HALF
+        )
+        vlayout.setSpacing(SPACE_2)
 
         vlayout.addWidget(_small_label(self.tr("Ruby / Furigana"), bold=True))
         ruby_selector_flow = FlowLayout()
@@ -474,8 +485,8 @@ class AnnotationFormatGroup(QFrame):
         # （≈534px）超出 348 内宽，会挤压到文字不可读
         ligature_grid = QGridLayout()
         ligature_grid.setContentsMargins(0, 0, 0, 0)
-        ligature_grid.setHorizontalSpacing(10)
-        ligature_grid.setVerticalSpacing(6)
+        ligature_grid.setHorizontalSpacing(SPACE_2)
+        ligature_grid.setVerticalSpacing(SPACE_2)
         for index, unit in enumerate(ligature_units):
             ligature_grid.addWidget(unit, index // 2, index % 2)
         for col in (0, 1):
@@ -691,7 +702,7 @@ class FontFormatPanel(Widget):
         lettersp_hlayout = QHBoxLayout()
         lettersp_hlayout.addWidget(self.letterSpacingLabel)
         lettersp_hlayout.addWidget(self.letterSpacingBox)
-        lettersp_hlayout.setSpacing(shared.WIDGET_SPACING_CLOSE)
+        lettersp_hlayout.setSpacing(SPACE_2)
 
         self.global_fontfmt_str = self.tr("New Block Default Format")
         self.textstyle_panel = TextStylePresetPanel(
@@ -754,9 +765,12 @@ class FontFormatPanel(Widget):
         self.reset_global_btn = NoBorderPushBtn(self.tr("Reset"), self)
         self.reset_global_btn.setToolTip(self.tr("Reset the new-block default format"))
         self.reset_global_btn.clicked.connect(self._reset_global_format)
+        # QPushButton 的 sizeHint 不含内边距，中文两字会被压成上下两行；
+        # 留出横向呼吸并钉住最小宽（4px 网格 40px）。
+        self.reset_global_btn.setMinimumWidth(SPACE_10)
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(4)
+        title_row.setSpacing(SPACE_1)
         title_row.addWidget(self.textstyle_panel.view_widget, 1)
         title_row.addWidget(self.reset_global_btn)
         self.vlayout.addLayout(title_row)
@@ -775,8 +789,8 @@ class FontFormatPanel(Widget):
         font_selector.addWidget(self.palette_btn)
         font_selector.addWidget(self.familybox, 3)
         font_selector.addWidget(self.stylebox, 2)
-        font_selector.setSpacing(shared.WIDGET_SPACING_CLOSE)
-        font_selector.setContentsMargins(2, 0, 2, 0)
+        font_selector.setSpacing(SPACE_2)
+        font_selector.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
 
         # Row 2：格式图标行 对齐 | B/I/U/着重号 | 竖排(TCY/Roman)，竖线分组
         def _vsep() -> QFrame:
@@ -803,21 +817,21 @@ class FontFormatPanel(Widget):
         vertical_layout.setSpacing(0)
         vertical_layout.setContentsMargins(0, 0, 0, 0)
         format_icons.addLayout(vertical_layout)
-        format_icons.setSpacing(shared.WIDGET_SPACING_CLOSE)
-        format_icons.setContentsMargins(2, 0, 2, 0)
+        format_icons.setSpacing(SPACE_2)
+        format_icons.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
 
         # Row 3：排版数值行 [字号] [行距] [字距]——数值框统一 80px 成列
         linesp_hlayout = QHBoxLayout()
         linesp_hlayout.addWidget(self.lineSpacingLabel)
         linesp_hlayout.addWidget(self.lineSpacingBox)
-        linesp_hlayout.setSpacing(shared.WIDGET_SPACING_CLOSE)
+        linesp_hlayout.setSpacing(SPACE_2)
         size_and_metrics = QHBoxLayout()
         size_and_metrics.setAlignment(Qt.AlignmentFlag.AlignLeft)
         size_and_metrics.addWidget(self.fontsizebox)
         size_and_metrics.addLayout(linesp_hlayout)
         size_and_metrics.addLayout(lettersp_hlayout)
-        size_and_metrics.setContentsMargins(2, 0, 2, 0)
-        size_and_metrics.setSpacing(shared.WIDGET_SPACING_CLOSE)
+        size_and_metrics.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
+        size_and_metrics.setSpacing(SPACE_2)
 
         # Row 4：行距类型（描边随 2026-09-08 用户拍板退役常驻行、只走效果
         # 栈卡片，本行只剩行距类型下拉）。行尾右侧放气泡约束开关——与竖排
@@ -828,30 +842,30 @@ class FontFormatPanel(Widget):
         linesptype_row.addWidget(self.lineSpacingTypeBox)
         linesptype_row.addStretch()
         linesptype_row.addWidget(self.bubbleShapeChecker)
-        linesptype_row.setContentsMargins(2, 0, 2, 0)
-        linesptype_row.setSpacing(shared.WIDGET_SPACING_CLOSE)
+        linesptype_row.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
+        linesptype_row.setSpacing(SPACE_2)
 
         basics = QVBoxLayout()
         basics.addLayout(font_selector)
         basics.addLayout(format_icons)
         basics.addLayout(size_and_metrics)
         basics.addLayout(linesptype_row)
-        # 纵向 6 / 横向 8（WIDGET_SPACING_CLOSE）：全栏统一间距档位
-        basics.setSpacing(6)
-        basics.setContentsMargins(2, 3, 2, 3)
+        # 纵向 8 / 横向 8（SPACE_2）：全栏统一间距档位
+        basics.setSpacing(SPACE_2)
+        basics.setContentsMargins(SPACE_HALF, SPACE_1, SPACE_HALF, SPACE_1)
         self.vlayout.addLayout(basics)
         self.vlayout.addWidget(_hsep())
 
         # The inspector owns all advanced appearance controls. This fixed
         # summary row never grows with either stack, protecting text inputs.
         summary = QHBoxLayout()
-        summary.setContentsMargins(2, 0, 2, 0)
-        summary.setSpacing(6)
+        summary.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
+        summary.setSpacing(SPACE_2)
         self.appearance_effects_button = QToolButton(self)
         self.appearance_transforms_button = QToolButton(self)
         for index, button in enumerate((self.appearance_effects_button, self.appearance_transforms_button)):
             button.setObjectName('AppearanceSummaryButton')
-            button.setFixedHeight(30)
+            button.setFixedHeight(CONTROL_HEIGHT)
             button.clicked.connect(lambda _checked=False, index=index: self.open_appearance_page(index))
             summary.addWidget(button, 1)
         self.vlayout.addLayout(summary)
@@ -899,8 +913,8 @@ class FontFormatPanel(Widget):
         self.bubble_panel = None
         self._symbol_panel = None
 
-        self.vlayout.setContentsMargins(0, 0, 0, 4)
-        self.vlayout.setSpacing(6)
+        self.vlayout.setContentsMargins(0, 0, 0, SPACE_1)
+        self.vlayout.setSpacing(SPACE_2)
 
         self.focusOnColorDialog = False
         C.active_format = self.global_format

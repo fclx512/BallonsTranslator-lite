@@ -47,6 +47,7 @@ from ui.custom_widget import ConfigComboBox, ConfigLineEdit
 from ui.icon_rendering import render_svg_pixmap
 from ui.misc import get_theme_color, themed_icon_path
 from ui.module_parse_widgets import ParamWidget
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6
 from utils.profile_manager import (
     PLACEHOLDER_API_KEYS,
     SAMPLE_PROFILES,
@@ -416,8 +417,8 @@ def _section_header(title: str, parent: QWidget) -> QWidget:
     header = QWidget(parent)
     header.setObjectName("LLMProfileDetailSectionHeader")
     layout = QHBoxLayout(header)
-    layout.setContentsMargins(0, 8, 0, 4)
-    layout.setSpacing(8)
+    layout.setContentsMargins(0, SPACE_2, 0, SPACE_1)
+    layout.setSpacing(SPACE_2)
     label = QLabel(title, header)
     label.setObjectName("LLMProfileDetailSectionTitle")
     left_line = QFrame(header)
@@ -450,8 +451,8 @@ class _ConnectionBlock(QFrame):
         super().__init__(parent)
         self.setObjectName("LLMProfileConnectionBlock")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(SPACE_3, SPACE_2, SPACE_3, SPACE_3)
+        layout.setSpacing(SPACE_2)
 
         self._edits: Dict[str, ConfigLineEdit] = {}
         self._rows: Dict[str, QWidget] = {}
@@ -461,7 +462,7 @@ class _ConnectionBlock(QFrame):
             row.setObjectName("LLMProfileConnectionRow")
             row_layout = QVBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(4)
+            row_layout.setSpacing(SPACE_1)
             field_label = QLabel(PROFILE_PARAM_LABELS.get(key, key), row)
             field_label.setObjectName("LLMProfileConnectionLabel")
             edit = ConfigLineEdit(parent=row)
@@ -507,8 +508,8 @@ class LLMProfileDetailsWidget(QWidget):
         super().__init__(parent)
         self.setObjectName("LLMProfileDetails")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 4)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, SPACE_1, 0, SPACE_1)
+        layout.setSpacing(SPACE_1)
         self.section_widgets: Dict[str, QWidget] = {}
 
         layout.addWidget(_section_header(CONNECTION_SECTION_TITLE, self))
@@ -525,7 +526,7 @@ class LLMProfileDetailsWidget(QWidget):
             section.setObjectName("LLMProfileDetailSection")
             section_layout = QVBoxLayout(section)
             section_layout.setContentsMargins(0, 0, 0, 0)
-            section_layout.setSpacing(4)
+            section_layout.setSpacing(SPACE_1)
             section_layout.addWidget(_section_header(title, section))
             self._add_params(section_layout, params, scrollWidget)
             self.section_widgets[key] = section
@@ -693,7 +694,7 @@ class _ModelSelector(QWidget):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(SPACE_2)
         field_label = QLabel(label, self)
         field_label.setObjectName("LLMProfileFieldLabel")
         layout.addWidget(field_label)
@@ -973,15 +974,15 @@ class LLMProfileCardWidget(QFrame):
 
     def _build_ui(self) -> None:
         body = QVBoxLayout(self)
-        body.setContentsMargins(14, 10, 14, 10)
-        body.setSpacing(6)
+        body.setContentsMargins(SPACE_4, SPACE_2, SPACE_4, SPACE_2)
+        body.setSpacing(SPACE_2)
         self._body_layout = body
 
         header = QWidget(self)
         header.setObjectName("LLMProfileCardHeader")
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(6)
+        header_layout.setSpacing(SPACE_2)
         # 可用性状态点：绿=可发请求，灰=缺 host/model/key（复用解析层判据）。
         self._status_dot = QLabel(header)
         self._status_dot.setObjectName("LLMProfileStatusDot")
@@ -1029,7 +1030,7 @@ class LLMProfileCardWidget(QFrame):
         summary.setObjectName("LLMProfileSummaryRow")
         summary_layout = QHBoxLayout(summary)
         summary_layout.setContentsMargins(0, 0, 0, 0)
-        summary_layout.setSpacing(8)
+        summary_layout.setSpacing(SPACE_2)
         self._text_badge = LLMProfileBadge(
             "text.svg", "@accentTranslate", clickable=False, parent=summary,
         )
@@ -1124,8 +1125,8 @@ class LLMProfileCardWidget(QFrame):
         actions = QWidget(self)
         actions.setObjectName("LLMProfileCardActions")
         layout = QHBoxLayout(actions)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, SPACE_1, 0, 0)
+        layout.setSpacing(SPACE_2)
         test_btn = QPushButton(self.tr("Test Connection"), actions)
         test_btn.setObjectName("ConfigButton")
         test_btn.clicked.connect(self._on_test_connection)
@@ -1138,7 +1139,7 @@ class LLMProfileCardWidget(QFrame):
         self._image_actions = QWidget(actions)
         image_layout = QHBoxLayout(self._image_actions)
         image_layout.setContentsMargins(0, 0, 0, 0)
-        image_layout.setSpacing(8)
+        image_layout.setSpacing(SPACE_2)
         test_image_btn = QPushButton(self.tr("Test Image Endpoint"), self._image_actions)
         test_image_btn.setObjectName("ConfigButton")
         test_image_btn.clicked.connect(self._on_test_image_connection)
@@ -1548,8 +1549,8 @@ class LLMProfileListWidget(QWidget):
         toolbar = QWidget(self)
         toolbar.setObjectName("LLMProfileToolbar")
         toolbar_layout = QHBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(24, 12, 24, 8)
-        toolbar_layout.setSpacing(8)
+        toolbar_layout.setContentsMargins(SPACE_6, SPACE_3, SPACE_6, SPACE_2)
+        toolbar_layout.setSpacing(SPACE_2)
         add_btn = QPushButton(self.tr("+ Add"), toolbar)
         add_btn.setObjectName("ConfigButton")
         add_btn.clicked.connect(self._on_add)
@@ -1562,8 +1563,8 @@ class LLMProfileListWidget(QWidget):
         layout.addWidget(toolbar)
 
         self._cards_layout = QVBoxLayout()
-        self._cards_layout.setContentsMargins(24, 0, 24, 24)
-        self._cards_layout.setSpacing(8)
+        self._cards_layout.setContentsMargins(SPACE_6, 0, SPACE_6, SPACE_6)
+        self._cards_layout.setSpacing(SPACE_2)
         layout.addLayout(self._cards_layout)
         layout.addStretch()
 

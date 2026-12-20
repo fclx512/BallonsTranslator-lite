@@ -22,6 +22,7 @@ from modules import (
     GPUINTENSIVE_SET,
     BaseTranslator,
 )
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_4
 from utils.logger import logger as LOGGER
 from utils.shared import (
     CONFIG_COMBOBOX_HEIGHT,
@@ -316,7 +317,7 @@ class ParamWidget(QWidget):
                     row_widget.setObjectName("ParamLabelAboveRow")
                     row_layout = QVBoxLayout(row_widget)
                     row_layout.setContentsMargins(0, 0, 0, 0)
-                    row_layout.setSpacing(4)
+                    row_layout.setSpacing(SPACE_1)
                     row_layout.addWidget(param_label)
                     row_layout.addWidget(param_widget)
                     param_layout.addWidget(row_widget, ii, 0, 1, 2)
@@ -418,7 +419,7 @@ class ModuleConfigParseWidget(QWidget):
         p_layout.addWidget(self.module_combobox)
         p_layout.addStretch(-1)
         # 16px 横向内边距：与卡内行（ConfigFormRow 同一口径）对齐
-        p_layout.setContentsMargins(16, 4, 16, 4)
+        p_layout.setContentsMargins(SPACE_4, SPACE_1, SPACE_4, SPACE_1)
         self.p_layout = p_layout
 
         layout = QVBoxLayout(self)
@@ -441,7 +442,7 @@ class ModuleConfigParseWidget(QWidget):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         intro_row = QHBoxLayout()
-        intro_row.setContentsMargins(16, 8, 16, 10)
+        intro_row.setContentsMargins(SPACE_4, SPACE_2, SPACE_4, SPACE_2)
         intro_row.addWidget(self.intro_label)
         self.intro_card.contentLayout().addLayout(intro_row)
         # 参数表 = 一张分节卡：管线标签页与其余设置页共用同一套分节样式
@@ -452,9 +453,9 @@ class ModuleConfigParseWidget(QWidget):
         self.params_card = add_section_card(
             layout, QCoreApplication.translate("ModuleConfigParseWidget", "Parameters")
         )
-        self.params_layout.setContentsMargins(16, 4, 16, 4)
+        self.params_layout.setContentsMargins(SPACE_4, SPACE_1, SPACE_4, SPACE_1)
         self.params_card.contentLayout().addLayout(self.params_layout)
-        layout.setSpacing(14)
+        layout.setSpacing(SPACE_4)
         self.vlayout = layout
 
         self.visibleWidget: QWidget = None
@@ -675,8 +676,8 @@ class TranslatorConfigPanel(ModuleConfigParseWidget):
 
         # Combo + button row
         profile_row = QHBoxLayout()
-        profile_row.setSpacing(6)
-        profile_row.setContentsMargins(16, 4, 16, 4)
+        profile_row.setSpacing(SPACE_2)
+        profile_row.setContentsMargins(SPACE_4, SPACE_1, SPACE_4, SPACE_1)
 
         self._profile_combo = ConfigComboBox(scrollWidget=scrollWidget)
         self._profile_combo.setFixedWidth(CONFIG_COMBOBOX_LONG)

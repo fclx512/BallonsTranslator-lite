@@ -90,7 +90,7 @@
         <message>
             <location filename="..\ui\canvas.py" line="997" />
             <source>Delete</source>
-            <translation>删除</translation>
+            <translation>删除文本框</translation>
         </message>
         <message>
             <location filename="..\ui\canvas.py" line="999" />
@@ -299,6 +299,16 @@
         <message>
             <source>Auto layout</source>
             <translation>自动排版</translation>
+        </message>
+        <message>
+            <location filename="..\ui\context_menu_config.py" />
+            <source>Inpaint only</source>
+            <translation>单独抹字</translation>
+        </message>
+        <message>
+            <location filename="..\ui\context_menu_config.py" />
+            <source>Delete mask</source>
+            <translation>删除蒙版</translation>
         </message>
     </context>
     <context>
@@ -1385,6 +1395,42 @@
         <message>
             <source>Fit text inside detected bubbles</source>
             <translation>按检测出的气泡拟合文字</translation>
+        </message>
+        <message>
+            <source>Auto layout bubble margin</source>
+            <translation>自动排版气泡留白</translation>
+        </message>
+        <message>
+            <source>Set the space between text and the bubble edge as a fraction of character size (0 to 1). The minimum margin is 4 pixels, even at 0.</source>
+            <translation>设置文字与气泡边缘的间距，按字符大小的比例计（0 到 1）。即使设为 0，最小间距也是 4 像素。</translation>
+        </message>
+        <message>
+            <source>&lt;p&gt;Space kept between text ink and the bubble outline, as a fraction of the character size. It also applies to manual bubble wrapping and never drops below 4 pixels.&lt;/p&gt;</source>
+            <translation>&lt;p&gt;文字墨迹与气泡轮廓之间保留的间距，按字符大小的比例计。同样适用于手动气泡折行，且不会低于 4 像素。&lt;/p&gt;</translation>
+        </message>
+        <message>
+            <source>Consistent dialogue size</source>
+            <translation>统一对白字号</translation>
+        </message>
+        <message>
+            <source>&lt;p&gt;With automatic font sizing, limit larger dialogue to the median fitted size on the page or in the selection. Similar text in a shared bubble uses one common size.&lt;/p&gt;</source>
+            <translation>&lt;p&gt;开启自动字号时，将较大的对白限制为页面或选区中已拟合字号的上中位数。同一共享气泡内字号相近的文字使用统一字号。&lt;/p&gt;</translation>
+        </message>
+        <message>
+            <source>&lt;p&gt;Switch the built-in light/dark color pair. Both pairs stay available and the choice is saved to &lt;b&gt;config.json&lt;/b&gt;.&lt;/p&gt;</source>
+            <translation>&lt;p&gt;切换内置的亮/暗配色对。两套配色都会保留，选择会保存到 &lt;b&gt;config.json&lt;/b&gt;。&lt;/p&gt;</translation>
+        </message>
+        <message>
+            <source>Classic Blue-Gray (EVA)</source>
+            <translation>经典蓝灰（EVA）</translation>
+        </message>
+        <message>
+            <source>Neutral Gray (Antheia)</source>
+            <translation>中性灰（Antheia）</translation>
+        </message>
+        <message>
+            <source>UI Theme</source>
+            <translation>界面主题</translation>
         </message>
     </context>
     <context>
@@ -3475,6 +3521,10 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>PaddleOCR-VL-1.8：使用本地模型逐框识别多语种文字，建议使用 GPU。</translation>
         </message>
         <message>
+            <source>PaddleOCR-VL-1.8 manga-ft (GGUF) — manga-fine-tuned recognition via a local llama.cpp server; GPU required.</source>
+            <translation>PaddleOCR-VL-1.8 manga-ft（GGUF）：通过本地 llama.cpp 服务识别漫画微调模型；需要 GPU。</translation>
+        </message>
+        <message>
             <source>1152 by default. Larger sizes may recover small text but use more memory.</source>
             <translation>默认 1152。更大的尺寸可能找回小字，但会占用更多显存。</translation>
         </message>
@@ -3533,6 +3583,18 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>text: dialogue/captions. onomatopoeia: sound effects. Unchecked types add no blocks or cleanup masks.</source>
             <translation>text：对话/旁白；onomatopoeia：拟声词。取消勾选的类型不会产生文本框或修复蒙版。</translation>
+        </message>
+        <message>
+            <source>Match text cleanup to a wider area of surrounding artwork.</source>
+            <translation>用更大范围的周围画面匹配擦字后的色彩。</translation>
+        </message>
+        <message>
+            <source>Offload pipeline components to CPU between stages to reduce GPU memory use.</source>
+            <translation>在阶段间把管线组件卸载到 CPU，降低显存占用。</translation>
+        </message>
+        <message>
+            <source>Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.</source>
+            <translation>默认跟随低显存模式。CUDA 上 32 只切分输入编码器，更小的值会同时切分生成模型以进一步节省显存。</translation>
         </message>
     </context>
     <context>
@@ -4796,6 +4858,16 @@ Model files: Settings &gt; Models &gt; Model files. Keep the output limit at 256
 建议使用 GPU，模型文件约 1.9 GB；使用匹配的完整包即可离线识别。
 评测时打开“运行”选“识别原文”，关闭“检测文本”、开启“识别原文”，再切换 OCR 引擎对照。OCR 会覆盖原文，请先复制项目。
 模型文件位于“设置 → 模型 → 模型文件”。对话的最大输出长度保持 256；密集文字截断时再调高。生成式 OCR 不提供可靠的置信度。</translation>
+        </message>
+        <message>
+            <source>PaddleOCR-VL-1.8 manga-ft (GGUF) recognition, one detected text block at a time.
+Manga-fine-tuned checkpoint run by a bundled llama.cpp Vulkan server; about 1.4 GB of model files; GPU required.
+To compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.
+Model files: Settings &gt; Models &gt; Model files. Output normalization may turn full-width punctuation into ASCII; generative OCR does not provide reliable confidence scores.</source>
+            <translation>PaddleOCR-VL-1.8 manga-ft（GGUF）识别，逐个识别已检测的文字框。
+漫画微调权重，由随包附带的 llama.cpp Vulkan 服务运行；模型文件约 1.4 GB；需要 GPU。
+评测时打开“运行”选“识别原文”，关闭“检测文本”、开启“识别原文”，再切换 OCR 引擎对照。OCR 会覆盖原文，请先复制项目。
+模型文件位于“设置 → 模型 → 模型文件”。输出归一化可能把全角标点转成半角；生成式 OCR 不提供可靠的置信度。</translation>
         </message>
         <message>
             <source>Koharu Layout HighRes segmentation detector
@@ -6135,6 +6207,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Block Bubble</source>
             <translation>块气泡</translation>
+        </message>
+        <message>
+            <source>Delete mask</source>
+            <translation>删除蒙版</translation>
         </message>
     </context>
     <context>
@@ -8641,6 +8717,40 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Make smooth</source>
             <translation>改为平滑</translation>
+        </message>
+        <message>
+            <source>Drag to rotate text block</source>
+            <translation>拖动以旋转文本块</translation>
+        </message>
+    </context>
+    <context>
+        <name>ParamIntSlider</name>
+        <message>
+            <source>Default</source>
+            <translation>默认</translation>
+        </message>
+    </context>
+    <context>
+        <name>QwenPaddingPanel</name>
+        <message>
+            <source>Area ratio</source>
+            <translation>区域倍率</translation>
+        </message>
+        <message>
+            <source>Padding</source>
+            <translation>边距</translation>
+        </message>
+        <message>
+            <source>Minimum padding</source>
+            <translation>最小边距</translation>
+        </message>
+        <message>
+            <source>Maximum padding</source>
+            <translation>最大边距</translation>
+        </message>
+        <message>
+            <source>Target crop area relative to the edit area for all Qwen inpainting, including batch runs. Each margin is capped at half the edit width or height, then limited to the padding range and clipped at image edges.</source>
+            <translation>所有 Qwen 修复（含批量任务）的目标裁剪面积相对编辑区域的倍率。每条边最多扩到编辑宽/高的一半，再受边距上下限约束并在图像边缘处裁剪。</translation>
         </message>
     </context>
 </TS>

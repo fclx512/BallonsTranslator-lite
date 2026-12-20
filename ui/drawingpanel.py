@@ -40,6 +40,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3
 from utils.config import DrawPanelConfig, pcfg, save_config
 from utils.imgproc_utils import enlarge_window
 from utils.io_utils import imread, imwrite
@@ -228,13 +229,13 @@ def _create_thickness_control(parent, label_text: str):
     label_cell.setFixedWidth(TOOL_LABEL_WIDTH)
     cell_layout = QHBoxLayout(label_cell)
     cell_layout.setContentsMargins(0, 0, 0, 0)
-    cell_layout.setSpacing(4)
+    cell_layout.setSpacing(SPACE_1)
     cell_layout.addWidget(_ElidedToolNameLabel(label_text, label_cell), 1)
     cell_layout.addWidget(spinbox)
 
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
-    # 间距不自设，沿用父布局的 14px——否则滑条起点会比同栏下拉框左移几像素。
+    # 间距不自设，沿用父布局的 12px（SPACE_3）——否则滑条起点会比同栏下拉框左移几像素。
     row.addWidget(label_cell)
     row.addWidget(slider, 1)
     return slider, spinbox, row
@@ -296,7 +297,7 @@ class CropControls(Widget):
         # controls for the online image models the ratio-crop tool talks to.
         # 紧凑表格代替整句说明：窄面板（360px 右栏）里长句换行会被裁掉。
         layout.addWidget(self._build_aspect_table())
-        layout.setSpacing(14)
+        layout.setSpacing(SPACE_3)
 
         self._update_btn_visibility()
 
@@ -304,12 +305,14 @@ class CropControls(Widget):
         table = QFrame(self)
         table.setObjectName("InpaintAspectTable")
         table_layout = QVBoxLayout(table)
-        table_layout.setContentsMargins(8, 7, 8, 8)
-        table_layout.setSpacing(4)
+        table_layout.setContentsMargins(
+            SPACE_2, SPACE_2, SPACE_2, SPACE_2
+        )
+        table_layout.setSpacing(SPACE_1)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(3)
+        grid.setHorizontalSpacing(SPACE_2)
+        grid.setVerticalSpacing(SPACE_1)
         grid.addWidget(self._aspect_cell(self.tr("Model"), header=True), 0, 0)
         grid.addWidget(
             self._aspect_cell(self.tr("Ratios"), header=True), 0, 1
@@ -431,14 +434,14 @@ class InpaintPanel(Widget):
         brush_layout.setContentsMargins(0, 0, 0, 0)
         brush_layout.addLayout(thickness_layout)
         brush_layout.addLayout(shape_layout)
-        brush_layout.setSpacing(14)
+        brush_layout.setSpacing(SPACE_3)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addLayout(inpaint_layout)
         layout.addWidget(SeparatorWidget())
         layout.addWidget(self.brush_widget)
-        layout.setSpacing(14)
+        layout.setSpacing(SPACE_3)
 
     # ── brush state ──
 
@@ -517,14 +520,14 @@ class RectPanel(Widget):
         box_layout.addLayout(glayout)
         box_layout.addLayout(self.btnlayout)
         # 与画笔 / AI 面板保持同一竖向节奏（原来 8，切工具时行距会突然变紧）。
-        box_layout.setSpacing(14)
+        box_layout.setSpacing(SPACE_3)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addLayout(inpaint_layout)
         layout.addWidget(SeparatorWidget())
         layout.addWidget(self.box_select_widget)
-        layout.setSpacing(14)
+        layout.setSpacing(SPACE_3)
 
     def showEvent(self, e) -> None:
         self.engine_combo.sync_items()
@@ -636,7 +639,7 @@ class AIConfigPanel(Widget):
         brush_layout.setContentsMargins(0, 0, 0, 0)
         brush_layout.addLayout(thickness_layout)
         brush_layout.addLayout(shape_layout)
-        brush_layout.setSpacing(14)
+        brush_layout.setSpacing(SPACE_3)
 
         # ── Box settings ──
         dilate_label = ToolNameLabel(TOOL_LABEL_WIDTH, self.tr("Dilate"))
@@ -652,7 +655,7 @@ class AIConfigPanel(Widget):
         box_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         box_layout.setContentsMargins(0, 0, 0, 0)
         box_layout.addLayout(dilate_layout)
-        box_layout.setSpacing(14)
+        box_layout.setSpacing(SPACE_3)
 
         # ── Ratio-crop controls (shared with the brush / box panels) ──
         self.crop_controls = CropControls()
@@ -672,7 +675,7 @@ class AIConfigPanel(Widget):
         layout.addWidget(self.box_widget)
         layout.addWidget(SeparatorWidget())
         layout.addWidget(self.crop_controls)
-        layout.setSpacing(14)
+        layout.setSpacing(SPACE_3)
 
         self._update_mask_body()
 
@@ -964,6 +967,8 @@ class DrawingPanel(Widget):
 
         body = QWidget(self)
         layout = QVBoxLayout(body)
+        layout.setContentsMargins(SPACE_1, SPACE_1, SPACE_1, SPACE_1)
+        layout.setSpacing(SPACE_2)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)

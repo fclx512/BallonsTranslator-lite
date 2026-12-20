@@ -83,9 +83,11 @@ class ColorPickerLabel(QLabel):
         painter.setBrush(QBrush(self.color))
         painter.drawRoundedRect(rf, radius, radius)
 
-        # Border
+        # Border（hover 用当前主题强调色，不再写死旧版蓝色）
         if self._hovered:
-            border_color = QColor(30, 147, 229)
+            from ui.misc import get_theme_color
+
+            border_color = get_theme_color(key="@accentPrimary")
         else:
             border_color = QColor(self.color)
             border_color.setAlpha(120)
@@ -175,8 +177,9 @@ class TextCheckerLabel(QLabel):
             from ui.misc import get_theme_color
 
             c = get_theme_color()
+            inverse = get_theme_color(key="@inverseTextColor")
             self.setStyleSheet(
-                f"QLabel {{ background-color: {c.name()}; color: white; "
+                f"QLabel {{ background-color: {c.name()}; color: {inverse.name()}; "
                 f"padding: 2px 10px; }}"
             )
         else:

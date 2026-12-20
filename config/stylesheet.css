@@ -10,7 +10,7 @@ QToolTip {
     color: @qwidgetForegroundColor;
     background-color: @qwidgetBackgroundColor;
     border: 1px solid @borderColor;
-    padding: 2px;
+    padding: @spaceHalf;
 }
 
 SeparatorWidget {
@@ -26,8 +26,8 @@ Widget {
 ConfigNotePopup {
     background-color: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
-    padding: 4px;
+    border-radius: @radiusMd;
+    padding: @space1;
 }
 
 CustomGV {
@@ -35,7 +35,7 @@ CustomGV {
     border-color: @borderColor;
     border-style: solid;
     border-width: 1px;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 /* ConfigSubBlock 继承 Widget 的 @widgetBackgroundColor (#282C34)，
@@ -58,7 +58,7 @@ QSplitter::handle:pressed {
 SourceTextEdit {
     font-size: 17px;
     background-color: @emptyContentBackgroundColor;
-    border-radius: 5px;
+    border-radius: @radiusMd;
     border: 1px solid rgba(128,128,128,0.20);
 }
 
@@ -76,7 +76,7 @@ SourceTextEdit QScrollBar:horizontal {
 
 TransTextEdit {
     font-size: 17px;
-    border-radius: 5px;
+    border-radius: @radiusMd;
     border: 1px solid rgba(128,128,128,0.20);
     background-color: @transtexteditBackgroundColor;
 }
@@ -90,9 +90,9 @@ TransTextEdit:focus {
 }
 
 QComboBox {
-    height: 27px;
+    height: 28px;
     font-size: 14px;
-    padding-left: 8px;
+    padding-left: @space2;
     border: 1px solid @borderColor;
     background-color: @transtexteditBackgroundColor;
 }
@@ -100,7 +100,7 @@ QComboBox {
 QLineEdit {
     border: 1px solid @borderColor;
     background-color: @transtexteditBackgroundColor;
-    height: 27px;
+    height: 28px;
 }
 
 QPlainTextEdit {
@@ -144,13 +144,13 @@ QComboBox[bottomBorderSelector="true"]::down-arrow {
 QComboBox QAbstractItemView {
     background-color: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 4px 0px;
+    border-radius: @radiusSm;
+    padding: @space1 0;
     outline: none;
 }
 
 QComboBox QAbstractItemView::item {
-    padding: 2px 8px;
+    padding: @spaceHalf @space2;
     min-height: 20px;
     border-radius: 3px;
 }
@@ -169,8 +169,8 @@ QComboBox QAbstractItemView::item:selected {
 ConfigLineEdit {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 2px 8px;
+    border-radius: @radiusMd;
+    padding: 2px @space2;
 }
 ConfigLineEdit:focus {
     border: 1px solid @accentPrimary;
@@ -183,8 +183,8 @@ ConfigLineEdit:disabled {
 ConfigTextEdit {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 4px 8px;
+    border-radius: @radiusMd;
+    padding: @space1 @space2;
 }
 ConfigTextEdit:focus {
     border: 1px solid @accentPrimary;
@@ -201,8 +201,8 @@ ConfigTextEdit:disabled {
 QKeySequenceEdit QLineEdit {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 0px 4px;
+    border-radius: @radiusMd;
+    padding: 0px @space1;
 }
 QKeySequenceEdit QLineEdit:focus {
     border: 1px solid @accentPrimary;
@@ -216,8 +216,8 @@ ConfigComboBox,
 ParamComboBox {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding-left: 8px;
+    border-radius: @radiusMd;
+    padding-left: @space2;
 }
 ConfigComboBox:focus,
 ParamComboBox:focus {
@@ -233,8 +233,8 @@ ParamComboBox:disabled {
 NoArrowsSpinBox, NoArrowsDoubleSpinBox {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 2px 4px;
+    border-radius: @radiusMd;
+    padding: 2px @space1;
 }
 NoArrowsSpinBox:focus, NoArrowsDoubleSpinBox:focus {
     border: 1px solid @accentPrimary;
@@ -259,10 +259,10 @@ QComboBox#FontFamilyBox {
     height: 26px;
     font-size: 14px;
     padding-right: 14px;
-    padding-left: 8px;
+    padding-left: @space2;
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QComboBox#FontFamilyBox:hover,
 QComboBox#FontFamilyBox:focus {
@@ -272,8 +272,8 @@ QComboBox#FontFamilyBox:focus {
 QComboBox#FontStyleBox {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding-left: 8px;
+    border-radius: @radiusSm;
+    padding-left: @space2;
 }
 QComboBox#FontStyleBox:focus {
     border: 1px solid @accentPrimary;
@@ -287,8 +287,8 @@ QComboBox#FontStyleBox:disabled {
 StyleDetail QComboBox {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding-left: 8px;
+    border-radius: @radiusSm;
+    padding-left: @space2;
 }
 StyleDetail QComboBox:focus {
     border: 1px solid @accentPrimary;
@@ -302,7 +302,7 @@ StyleDetail QComboBox:disabled {
 #StylePreviewCard {
     background: @emptyContentBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 ParamChip {
     background: @emptyContentBackgroundColor;
@@ -317,7 +317,7 @@ ParamChip:hover {
 #FormatGroupCard {
     background: transparent;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 #GroupStatus {
     color: @disabledForegroundColor;
@@ -329,7 +329,7 @@ ParamChip:hover {
 }
 FieldEditor[modified="true"] {
     background: @hoverBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 #FormatEditorPanel {
     background: transparent;
@@ -343,7 +343,7 @@ FieldEditor[modified="true"] {
 #StyleFontMigration {
     background: @emptyContentBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 #StyleFontMigrationTitle {
@@ -363,7 +363,7 @@ SizeComboBox {
     min-width: 54px;
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 /* Blender 式拖拽外观（含 SmallSizeComboBox 子类）：悬停/拖拽改背景+描边 */
@@ -412,14 +412,14 @@ QLabel#lineSpacingLabel {
 QGroupBox {
     font-size: 14px;
     border: 1px solid @borderColor;
-    margin-top: 9px;
-    border-radius: 6px;
+    margin-top: @space2;
+    border-radius: @radiusMd;
 }
 
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 7px;
-    padding: 0px 5px 0px 5px;
+    left: @space2;
+    padding: 0 @space1 0 @space1;
 }
 
 /* Checkable QGroupBox title checkbox indicator */
@@ -427,7 +427,7 @@ QGroupBox::indicator {
     width: 13px;
     height: 13px;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background-color: @inputBackgroundColor;
 }
 
@@ -633,10 +633,10 @@ TextEditListScrollArea {
 
 /* ====== Text Block Cards (Right Panel) ====== */
 
-/* Base card: border + rounded corners (radius 6 nests the 5px editors) */
+/* Base card: border + rounded corners (radius 6 nests the editors) */
 TransPairWidget {
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background-color: @widgetBackgroundColor;
 }
 
@@ -689,14 +689,14 @@ QListWidget {
 
 QListWidget#PageListView {
     border: none;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background: transparent;
 }
 
 /* 左侧 PageList 容器 — 统一圆角与边框，避免 QStackedWidget 矩形背景外露 */
 QStackedWidget#leftStackWidget {
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background: @emptyContentBackgroundColor;
 }
 
@@ -731,38 +731,45 @@ ConfigFlatContainer {
     background: transparent;
 }
 
-/* 导航条与页面同处一片凹陷面：滚动区 / 视口 / 内容体都要透明。
-   漏了这条，它们会落到全局 `QWidget` 规则上（@qwidgetBackgroundColor），
-   导航列比页面亮一档、分组卡也跟着失去浮起感（实测像素：导航底 #282c34、
-   页面底 #21252b）。 */
+#ConfigPanel QCheckBox {
+    spacing: @space2;
+}
+
+/* 导航条是独立表面（Antheia 式侧栏）：白底 + 右细线，与右侧凹陷页面分开。
+   滚动区 / 视口 / 内容体都要显式给底色；漏了会落到全局 QWidget 规则上。 */
 #ConfigNavScroll,
 #ConfigNavScroll > QWidget > QWidget,
 #ConfigNavBody {
-    background: transparent;
+    background: @widgetBackgroundColor;
     border: none;
 }
 
-/* 导航：分组卡 + 项 chip（ConfigNavRail/Group/Item，见 ui/configpanel.py） */
+QWidget#ConfigNavBody {
+    border-right: 1px solid @borderColor;
+}
+
+/* 导航：分组标题 + 项 chip（ConfigNavRail/Group/Item，见 ui/configpanel.py） */
 QFrame#ConfigNavGroup {
-    background: @widgetBackgroundColor;
-    border: 1px solid @borderColor;
-    border-radius: 7px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
 }
 
 QLabel#ConfigNavGroupTitle {
     background: transparent;
-    font-size: 16px;
-    font-weight: bold;
-    padding: 8px 10px 4px 10px;
+    color: @disabledForegroundColor;
+    font-size: 12px;
+    font-weight: 600;
+    padding: @space2 @space2 @space1 @space2;
 }
 
 QPushButton#ConfigNavItem {
     text-align: left;
-    padding: 0 10px;
-    height: 26px;
-    font-size: 16px;
-    border: 1px solid rgba(128, 128, 128, 0.25);
-    border-radius: 5px;
+    padding: 0 @space2;
+    height: 32px;
+    font-size: 13px;
+    border: none;
+    border-radius: @radiusMd;
     background: transparent;
 }
 
@@ -772,8 +779,26 @@ QPushButton#ConfigNavItem:hover {
 
 QPushButton#ConfigNavItem:checked {
     background: @accentPrimary20Solid;
-    border: 1px solid @accentPrimary;
+    border: none;
     font-weight: bold;
+}
+
+/* 设置页表单控件：统一 32px 高 / 6px 圆角（4px token） */
+#ConfigPanel ConfigComboBox,
+#ConfigPanel ConfigLineEdit,
+#ConfigPanel ConfigTextEdit,
+#ConfigPanel NoArrowsSpinBox,
+#ConfigPanel NoArrowsDoubleSpinBox {
+    height: @controlHeight;
+    border-radius: @radiusMd;
+}
+
+#ConfigPanel ConfigComboBox {
+    padding-left: @space3;
+}
+
+#ConfigPanel QPushButton {
+    border-radius: @radiusMd;
 }
 
 
@@ -789,14 +814,14 @@ StyleDetail QPushButton,
 #StyleMgrBtnRow QPushButton {
     height: 24px;
     font-size: 14px;
-    padding: 2px 10px;
+    padding: @spaceHalf @space2;
 }
 
 /* 上面的紧凑规则比裸 ParamChip 权重高、会把胶囊顶高，这里同权重后置钉回 */
 StyleDetail ParamChip {
     height: 20px;
     font-size: 13px;
-    padding: 1px 8px;
+    padding: 1px @space2;
 }
 
 /* 左树走通用 QTreeView 规则。原 #StyleList 三条（border-right 分隔线那套）
@@ -812,7 +837,7 @@ StyleDetail ParamChip {
 QLabel#StyleDetailHint {
     color: @disabledForegroundColor;
     font-size: 13px;
-    padding: 24px;
+    padding: @space6;
 }
 
 /* 按钮角色色：风格管理器的一行次要动作靠颜色区分语义，不只靠文案。
@@ -853,7 +878,7 @@ QPushButton[btnRole="danger"]:hover {
 }
 
 #StyleApplyAllBtn {
-    padding: 8px 24px;
+    padding: @space2 @space6;
     font-weight: bold;
 }
 
@@ -864,28 +889,28 @@ QAction {
 /* ── Menu styling (upstream ref: stylesheet.css:778-823) ───── */
 QMenu {
     border: none;
-    border-radius: 8px;
-    padding: 5px;
+    border-radius: @radiusLg;
+    padding: @space1;
     background-color: @emptyContentBackgroundColor;
     color: @qwidgetForegroundColor;
     font-size: 13px;
 }
 
 QMenu::item {
-    height: 26px;
+    height: 28px;
     min-width: 128px;
     margin: 0px;
     background-color: @emptyContentBackgroundColor;
     color: @qwidgetForegroundColor;
-    padding-left: 7px;
+    padding-left: @space2;
     padding-right: 26px;
-    border-radius: 5px;
+    border-radius: @radiusSm;
 }
 
 QMenu::separator {
     height: 1px;
     background-color: @borderColor;
-    margin: 5px 12px;
+    margin: @space1 @space3;
 }
 
 QMenu::indicator {
@@ -920,7 +945,7 @@ QDialog {
 }
 
 QDialog QPushButton {
-    padding: 5px 15px;
+    padding: @space1 @space4;
 }
 
 QGroupBox {
@@ -932,7 +957,7 @@ QPushButton {
     font-size: 14px;
     background-color: @pushBtnBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusMd;
 }
 
 QPushButton#RunButton {
@@ -940,8 +965,25 @@ QPushButton#RunButton {
 }
 
 QPushButton#ConfigButton {
-    padding: 0 12px;
+    padding: 0 @space3;
     max-width: 460px;
+}
+
+/* Help "?" button: QSS instead of baked inline colors so switching the
+   theme while the settings panel is open updates it live. */
+QPushButton#ConfigNoteBtn {
+    border: 1px solid @disabledForegroundColor;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 0px;
+    color: @disabledForegroundColor;
+    background: transparent;
+}
+QPushButton#ConfigNoteBtn:hover {
+    background: @hoverBackgroundColor;
+    border-color: @accentPrimary;
+    color: @accentPrimary;
 }
 
 NoBorderPushBtn {
@@ -970,11 +1012,11 @@ QPushButton:disabled {
    transparent border reserves the hover outline without changing layout. */
 QToolButton {
     min-height: 24px;
-    padding: 2px 8px;
+    padding: @spaceHalf @space2;
     color: @qwidgetForegroundColor;
     background-color: @pushBtnBackgroundColor;
     border: 1px solid transparent;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 QToolButton:hover {
@@ -998,7 +1040,7 @@ QToolButton:disabled {
    explicitly draw the indicator circle ourselves.               */
 QRadioButton {
     color: @qwidgetForegroundColor;
-    spacing: 6px;
+    spacing: @space2;
 }
 
 QRadioButton::indicator {
@@ -1037,16 +1079,16 @@ QRadioButton::indicator:checked:disabled {
 /* ── Plain checkboxes ─────────────────────────────────────────── */
 QCheckBox {
     color: @qwidgetForegroundColor;
-    spacing: 6px;
+    spacing: @space2;
 }
 
 /* Checkbox indicator (ConfigCheckBox in settings, ParamCheckBox in module params) */
 QCheckBox#ConfigCheckBox::indicator,
 QCheckBox#ParamCheckBox::indicator {
-    width: 13px;
-    height: 13px;
-    border: 1px solid @borderColor;
-    border-radius: 4px;
+    width: 16px;
+    height: 16px;
+    border: 1px solid @disabledForegroundColor;
+    border-radius: @radiusSm;
     background-color: @inputBackgroundColor;
 }
 
@@ -1057,7 +1099,7 @@ QCheckBox#ParamCheckBox::indicator:hover {
 
 QCheckBox#ConfigCheckBox::indicator:checked,
 QCheckBox#ParamCheckBox::indicator:checked {
-    border: 1px solid @borderColor;
+    border: 1px solid @accentPrimary;
     background-color: @inputBackgroundColor;
     image: url(icons/checkbox_checked.svg);
 }
@@ -1076,7 +1118,7 @@ QDialog QCheckBox::indicator {
     width: 13px;
     height: 13px;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background-color: @inputBackgroundColor;
 }
 
@@ -1102,9 +1144,9 @@ QDialog QListView::indicator {
     width: 13px;
     height: 13px;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background-color: @inputBackgroundColor;
-    margin-left: 4px;
+    margin-left: @space1;
 }
 
 QDialog QListView::indicator:hover {
@@ -1130,8 +1172,8 @@ QPushButton#minBtn {
     height: 16px;
     padding-top: 5px;
     padding-bottom: 5px;
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: @space4;
+    padding-right: @space4;
     image: url(icons/titlebar_min.svg);
 }
 
@@ -1150,8 +1192,8 @@ QCheckBox#maxBtn::indicator{
     width: 17px;
     padding-top: 5px;
     padding-bottom: 5px;
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: @space4;
+    padding-right: @space4;
     image: url(icons/titlebar_max.svg);
 }
 
@@ -1172,8 +1214,8 @@ QPushButton#closeBtn {
     height: 14px;
     padding-top: 7px;
     padding-bottom: 7px;
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: @space4;
+    padding-right: @space4;
     image: url(icons/titlebar_close.svg);
 }
 
@@ -1272,12 +1314,12 @@ QCheckBox#RedetectChecker::indicator:checked{
 
 OpenBtn {
     border-style: none;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     image: url(icons/openbtn.svg);
     background-color: @widgetBackgroundColor;
-    /* 按钮盒 33px 与下方 checker 同宽（左锚布局同轴）；QSS image 随盒缩放，
-       3px padding 把字形压回 28px 盒时代的尺寸 */
-    padding: 3px;
+    /* 按钮盒 32px 与下方 checker 同宽（左锚布局同轴）；QSS image 随盒缩放，
+       2px padding 把字形压回 28px 盒时代的尺寸 */
+    padding: @spaceHalf;
 
 }
 
@@ -1290,7 +1332,7 @@ OpenBtn {
 OpenBtn:hover {
     background-color: transparent;
     border: 1px solid @borderColor;
-    padding: 2px;
+    padding: 1px;
 }
 
 /* 菜单展开期间（ui/mainwindowbars.py::OpenBtn 起落的动态属性 menuOpen）：
@@ -1300,12 +1342,12 @@ OpenBtn[menuOpen="true"] {
     image: url(icons/openbtn_activate.svg);
     background-color: @accentPrimary35;
     border-style: none;
-    padding: 3px;
+    padding: @spaceHalf;
 }
 
 ShowPageListChecker::indicator{
-    height: 27px;
-    width: 27px;
+    height: 28px;
+    width: 28px;
     image: url(icons/showpagelist.svg);
 }
 
@@ -1334,8 +1376,8 @@ QCheckBox#GlobalSearchChecker::indicator:checked
 }
 
 StateChecker#ConfigChecker::indicator{
-    height: 27px;
-    width: 27px;
+    height: 28px;
+    width: 28px;
     image: url(icons/leftbar_config.svg);
 }
 
@@ -1355,10 +1397,10 @@ StateChecker#ConfigChecker::indicator:checked
 ShowPageListChecker::indicator,
 QCheckBox#GlobalSearchChecker::indicator,
 StateChecker#ConfigChecker::indicator {
-    width: 27px;
-    height: 27px;
-    padding: 3px;
-    border-radius: 6px;
+    width: 28px;
+    height: 28px;
+    padding: @spaceHalf;
+    border-radius: @radiusMd;
 }
 
 QCheckBox#PaintChecker::indicator,
@@ -1367,8 +1409,8 @@ QCheckBox#TextblockChecker::indicator,
 QCheckBox#RedetectChecker::indicator {
     width: 26px;
     height: 26px;
-    padding: 2px 8px;
-    border-radius: 6px;
+    padding: @spaceHalf @space2;
+    border-radius: @radiusMd;
 }
 
 ShowPageListChecker::indicator:hover,
@@ -1418,14 +1460,14 @@ QScrollBar:vertical:hover,QScrollBar:horizontal:hover {
 QScrollBar::handle:vertical {
     background: @scrollBarColor;
     width: 8px;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     border: none;
 }
 /*横向滚动条上面的滑块*/
 QScrollBar::handle:horizontal {
     background: @scrollBarColor;
     height: 8px;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     border: none;
 }
 
@@ -1516,9 +1558,9 @@ QLabel#angleLabel {
 }
 
 ExpandLabel[capsule="true"] {
-    padding: 2px 8px;
+    padding: @spaceHalf @space2;
     background: rgba(128,128,128,0.08);
-    border-radius: 4px;
+    border-radius: @radiusSm;
     min-height: 16px;
 }
 
@@ -1527,9 +1569,9 @@ ExpandLabel[capsule="true"]::hover {
 }
 
 QPushButton[capsule="true"] {
-    padding: 2px 8px;
+    padding: @spaceHalf @space2;
     background: rgba(128,128,128,0.08);
-    border-radius: 4px;
+    border-radius: @radiusSm;
     min-height: 16px;
     border: none;
     text-align: left;
@@ -1542,7 +1584,7 @@ QPushButton[capsule="true"]:hover {
 DrawToolCheckBox::indicator {
     height: 34px;
     width: 34px;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     padding: 6px;
 }
 
@@ -1601,13 +1643,13 @@ DrawToolCheckBox#DrawAiTool::indicator:checked {
 /* 修复面板按钮（ui/drawingpanel.py）：全局 QPushButton 无内边距，
    中文两字按钮的 sizeHint 就等于文字宽，字会紧贴边框。 */
 DrawingPanel QPushButton {
-    padding: 0 12px;
+    padding: 0 @space3;
 }
 
 /* AI 修图页的比例支持表（ui/drawingpanel.py::CropControls） */
 QFrame#InpaintAspectTable {
     border: 1px solid @borderColor;
-    border-radius: 5px;
+    border-radius: @radiusSm;
     background-color: @emptyContentBackgroundColor;
 }
 
@@ -1634,7 +1676,7 @@ GlobalSearchWidget {
     border-color: @borderColor;
     border-style: solid;
     border-width: 1px;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 QScrollArea {
@@ -1711,7 +1753,7 @@ QCheckBox#RegexToggle::indicator:hover {
 QToolButton#FormatToggleBtn {
     padding: 3px 8px;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background: transparent;
 }
 
@@ -1727,8 +1769,8 @@ QToolButton#FormatToggleBtn:checked {
 SearchEditor {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 2px 8px;
+    border-radius: @radiusSm;
+    padding: @spaceHalf @space2;
     height: 32px;
 }
 
@@ -1749,8 +1791,8 @@ ClickableLabel#ReplaceAllBtn {
 }
 
 TitleBarToolBtn {
-    padding-left: 4px;
-    padding-right: 4px;
+    padding-left: @space1;
+    padding-right: @space1;
     border-style: none;
     font-size: 15px;
     color: @titleBarColor;
@@ -1758,7 +1800,7 @@ TitleBarToolBtn {
 
 TitleBarToolBtn::hover {
     background-color: @accentPrimary;
-    color: whitesmoke;
+    color: @inverseTextColor;
 }
 
 TitleBarToolBtn::menu-indicator
@@ -1831,14 +1873,22 @@ PanelArea {
 
 PanelGroupBox {
     border: 1px solid @borderColor;
-    border-radius: 7px;
+    border-radius: @radiusLg;
     background-color: @widgetBackgroundColor;
 }
 
-/* 分节卡（compact）：设置页里一个分节一张卡，标题降到页标题之下 */
-PanelGroupBox[compact="true"] QLabel#CardTitle {
+/* 页面级卡（cfgPage）：整页大标题，Antheia 式 16px 中性标题 */
+PanelGroupBox[cfgPage="true"] QLabel#CardTitle {
     font-size: 16px;
-    padding: 8px 16px 4px 16px;
+    font-weight: 600;
+    padding: @space1 0 @space2 0;
+}
+
+/* 分节卡（compact）：必须排在 cfgPage 之后——嵌套在页框卡里的分节卡同为
+   QLabel#CardTitle 后代，文档顺序靠后者胜出，否则会吃掉页框标题的内边距。 */
+PanelGroupBox[compact="true"] QLabel#CardTitle {
+    font-size: 13px;
+    padding: @space3 @space4 @space1 @space4;
 }
 
 /* Config-panel pages: full frame dropped after the paged refactor;
@@ -1851,7 +1901,7 @@ PanelGroupBox[cfgPage="true"] {
 
 GroupFrame {
     border: 1px solid rgba(128,128,128,0.25);
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background: transparent;
 }
 
@@ -1864,7 +1914,7 @@ QFrame#fmtGroupSeparator {
 /* 格式编辑区外层大框 — 与画布一致的细边框 */
 GroupFrame#formatOuterFrame {
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background: @widgetBackgroundColor;
 }
 
@@ -1884,7 +1934,7 @@ RailDockPanel,
 FloatDropPanel {
     background: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 QWidget#RailDockHeader {
@@ -1904,7 +1954,7 @@ QToolButton#AppearanceTab {
     border: none;
     border-bottom: 2px solid transparent;
     border-radius: 0px;
-    padding: 2px 8px;
+    padding: @spaceHalf @space2;
 }
 QToolButton#AppearanceTab:checked {
     color: @accentPrimary;
@@ -1929,7 +1979,7 @@ QToolButton#AppearanceSummaryButton {
     min-height: 0px;
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     padding: 2px 6px;
 }
 QToolButton#AppearanceSummaryButton:hover {
@@ -1959,7 +2009,7 @@ QToolButton#RailDockCloseBtn {
     padding: 0px;
     background: transparent;
     border: none;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     color: @qwidgetForegroundColor;
     font-size: 14px;
 }
@@ -1972,7 +2022,7 @@ QToolButton#RailDockCloseBtn:hover {
 QToolButton#TagActionBtn {
     background: @accentPrimary20;
     border: 1px solid @accentPrimary;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     color: @qwidgetForegroundColor;
     padding: 2px 6px;
 }
@@ -1986,7 +2036,7 @@ QToolButton#TagActionBtn:hover {
 QWidget#BlockActionCard {
     background: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 QLabel#BlockActionSrcLabel {
@@ -2005,8 +2055,8 @@ QLabel#BlockActionContextLabel {
 QLabel#BlockActionPreview {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 2px;
+    border-radius: @radiusSm;
+    padding: @spaceHalf;
 }
 
 /* 逐行接受区滚动容器：透明无框，融入卡片 */
@@ -2065,7 +2115,7 @@ SmallComboBox {
     font-size: 12px;
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 SmallComboBox:focus {
@@ -2077,7 +2127,7 @@ SmallSizeComboBox {
     font-size: 12px;
     background: rgba(128,128,128,0.13);
     border: 1px solid rgba(128,128,128,0.25);
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 SmallSizeComboBox:focus {
@@ -2128,10 +2178,10 @@ QLabel#TextTransformParamLabel {
 }
 QLineEdit#TextTransformParamEditor {
     height: 22px;
-    padding: 0 4px;
+    padding: 0 @space1;
     font-size: 12px;
     background: @inputBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QLineEdit#TextTransformParamEditor:focus {
     border: 1px solid @accentPrimary;
@@ -2147,9 +2197,9 @@ QLineEdit#TextTransformParamEditor[integerStepper="true"] {
 QComboBox#TextTransformParamEditor {
     height: 22px;
     font-size: 12px;
-    padding-left: 4px;
+    padding-left: @space1;
     background: @inputBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QComboBox#TextTransformParamEditor:hover,
 QComboBox#TextTransformParamEditor:focus {
@@ -2173,8 +2223,8 @@ QToolButton#AddTextTransformButton {
     background: @pushBtnBackgroundColor;
     color: @textColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 2px 8px;
+    border-radius: @radiusSm;
+    padding: @spaceHalf @space2;
 }
 QToolButton#AddTextTransformButton:hover {
     border: 1px solid @accentPrimary;
@@ -2234,10 +2284,10 @@ QLabel#TextEffectParameterIcon {
 }
 QLineEdit#TextEffectParamEditor {
     height: 22px;
-    padding: 0 4px;
+    padding: 0 @space1;
     font-size: 12px;
     background: @inputBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QLineEdit#TextEffectParamEditor:focus {
     border: 1px solid @accentPrimary;
@@ -2261,10 +2311,10 @@ QLineEdit#TextTransformParamEditor[dragState="drag"] {
 QComboBox#TextEffectParamEditor {
     height: 22px;
     font-size: 12px;
-    padding-left: 4px;
-    padding-right: 16px;
+    padding-left: @space1;
+    padding-right: @space4;
     background: @inputBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QComboBox#TextEffectParamEditor:hover,
 QComboBox#TextEffectParamEditor:focus {
@@ -2277,16 +2327,16 @@ QComboBox#TextEffectParamEditor:disabled {
 QComboBox#EffectLineSpacingBox {
     height: 22px;
     font-size: 12px;
-    padding-left: 4px;
+    padding-left: @space1;
     background: @inputBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QDoubleSpinBox#TextEffectParamEditor {
     height: 22px;
     font-size: 12px;
-    padding: 0 4px;
+    padding: 0 @space1;
     background: @inputBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QDoubleSpinBox#TextEffectParamEditor:focus {
     border: 1px solid @accentPrimary;
@@ -2299,8 +2349,8 @@ QToolButton#AddTextEffectButton {
     background: @pushBtnBackgroundColor;
     color: @textColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
-    padding: 2px 8px;
+    border-radius: @radiusSm;
+    padding: @spaceHalf @space2;
 }
 QToolButton#AddTextEffectButton:hover {
     border: 1px solid @accentPrimary;
@@ -2313,7 +2363,7 @@ QToolButton#TextEffectHollowButton {
     padding: 0px;
     background: @pushBtnBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QToolButton#TextEffectHollowButton:checked {
     background: @accentPrimary;
@@ -2329,7 +2379,7 @@ QWidget#InlineLinearGradientEditor {
 /* 卡内「高级」折叠行：与面板 Section 同套 chevron，悬停整行高亮 */
 QWidget#TextEffectAdvancedRow {
     background: transparent;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QWidget#TextEffectAdvancedRow:hover {
     background: @hoverBackgroundColor;
@@ -2342,7 +2392,7 @@ QToolButton#TextEffectBlendSelector {
     background: @inputBackgroundColor;
     color: @textColor;
     border: none;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     padding: 2px 18px 2px 6px;
 }
 QToolButton#TextEffectBlendSelector:hover {
@@ -2357,7 +2407,7 @@ QToolButton#TextEffectBlendSelector::menu-indicator {
 QToolButton#TextEffectPaintButton {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QToolButton#TextEffectPaintButton:hover {
     border: 1px solid @accentPrimary;
@@ -2365,7 +2415,7 @@ QToolButton#TextEffectPaintButton:hover {
 QToolButton#GradientStopColorPicker {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QToolButton#GradientStopActionButton {
     background: transparent;
@@ -2402,9 +2452,9 @@ QTabBar::tab {
     background: transparent;
     color: @qwidgetForegroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
-    padding: 4px 12px;
-    margin-right: 4px;
+    border-radius: @radiusMd;
+    padding: @space1 @space3;
+    margin-right: @space1;
 }
 QTabBar::tab:selected {
     background: @accentPrimary20;
@@ -2415,8 +2465,8 @@ QTabBar::tab:hover:!selected {
     background: @hoverBackgroundColor;
 }
 QTabBar::close-button {
-    margin: 2px;
-    margin-left: 4px;
+    margin: @spaceHalf;
+    margin-left: @space1;
 }
 QTabBar::close-button:hover {
     background: @hoverBackgroundColor;
@@ -2427,19 +2477,19 @@ QTabBar::close-button:hover {
 QFrame#PieMenuToolbar {
     background: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 /* ── Item views base (QTreeWidget / QListWidget selection) ───── */
 QTreeView, QListView {
     background: @emptyContentBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     outline: none;
 }
 QTreeView::item, QListView::item {
-    padding: 2px 4px;
-    border-radius: 4px;
+    padding: @spaceHalf @space1;
+    border-radius: @radiusSm;
 }
 QTreeView::item:hover, QListView::item:hover {
     background: @hoverBackgroundColor;
@@ -2457,13 +2507,13 @@ QTableWidget, QTableView {
     alternate-background-color: @emptyContentBackgroundColor;
     gridline-color: @borderColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     outline: none;
     selection-background-color: @accentPrimary20;
     selection-color: @dragTextColor;
 }
 QTableWidget::item, QTableView::item {
-    padding: 2px 4px;
+    padding: @spaceHalf @space1;
 }
 /* hover 规则放在 :selected 之前：同优先级按源顺序后者胜出，
    悬停已选中行时仍保持选中底色，不会被 hover 底色盖掉 */
@@ -2481,7 +2531,7 @@ QHeaderView::section {
     color: @qwidgetForegroundColor;
     border: none;
     border-bottom: 1px solid @borderColor;
-    padding: 4px 6px;
+    padding: @space1 @space2;
 }
 QTableCornerButton::section {
     background-color: @widgetBackgroundColor;
@@ -2534,7 +2584,7 @@ RowTable#WorkbenchRowTable QHeaderView::section {
 WorkbenchPreviewPanel {
     background: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 QWidget#WorkbenchPreviewHeader {
     background: @emptyContentBackgroundColor;
@@ -2570,7 +2620,7 @@ QWidget#WorkbenchPreviewEdge {
 QToolButton#WorkbenchPreviewToolBtn {
     background: transparent;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     padding: 0px 6px;
     color: @qwidgetForegroundColor;
     font-size: 11px;
@@ -2587,15 +2637,15 @@ QWidget#WorkbenchStatusBar {
 QWidget#WorkbenchRoot { font-size: 13px; }
 QWidget#WorkbenchRoot QLabel { background: transparent; font-size: 13px; }
 QWidget#WorkbenchRoot QComboBox { font-size: 13px; min-height: 24px; max-height: 24px; }
-QWidget#WorkbenchRoot QCheckBox { font-size: 13px; spacing: 6px; }
+QWidget#WorkbenchRoot QCheckBox { font-size: 13px; spacing: @space2; }
 QWidget#WorkbenchRoot QCheckBox::indicator { width: 14px; height: 14px; }
 QWidget#WorkbenchRoot QScrollArea#WorkbenchPaletteList { border: none; }
 QWidget#WorkbenchRoot QPushButton {
     font-size: 12px;
     min-height: 22px;
-    padding: 3px 8px;
+    padding: @space1 @space2;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background: @widgetBackgroundColor;
 }
 QWidget#WorkbenchRoot QPushButton:hover { background: @hoverBackgroundColor; }
@@ -2629,7 +2679,7 @@ QWidget#WorkbenchRoot QLabel#WorkbenchTaskSummary {
     font-size: 13px;
     color: @qwidgetForegroundColor;
 }
-QWidget#WorkbenchRoot QLabel#WorkbenchSectionTitle { font-weight: bold; padding-top: 8px; }
+QWidget#WorkbenchRoot QLabel#WorkbenchSectionTitle { font-weight: bold; padding-top: @space2; }
 QWidget#WorkbenchRoot QLabel#WorkbenchTaskHint,
 QWidget#WorkbenchRoot QLabel#WorkbenchTaskDetail {
     font-size: 12px;
@@ -2641,15 +2691,15 @@ QWidget#WorkbenchRoot QTextEdit#WorkbenchLogView {
     font-size: 12px;
     color: @qwidgetForegroundColor;
     background: @widgetBackgroundColor;
-    padding: 6px;
+    padding: @space2;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QWidget#WorkbenchRoot QScrollArea#WorkbenchPageScroll { border: none; background: transparent; }
 QWidget#WorkbenchRoot RowTable#WorkbenchRowTable { font-size: 13px; }
-QWidget#WorkbenchRoot QHeaderView::section { font-size: 12px; color: @qwidgetForegroundColor; padding: 5px; }
+QWidget#WorkbenchRoot QHeaderView::section { font-size: 12px; color: @qwidgetForegroundColor; padding: @space1; }
 QWidget#WorkbenchRoot QTableWidget { font-size: 13px; border: none; }
-QWidget#WorkbenchRoot QTabBar::tab { font-size: 13px; padding: 6px 12px; }
+QWidget#WorkbenchRoot QTabBar::tab { font-size: 13px; padding: @space1 @space3; }
 
 QWidget#WorkbenchRoot QTableWidget { color: @dragTextColor; }
 QWidget#WorkbenchRoot QPushButton { color: @dragTextColor; }
@@ -2715,7 +2765,7 @@ QLabel#UpdateReleaseNotesHeading {
 
 QFrame#UpdateReleaseNotesCard {
     background-color: @emptyContentBackgroundColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 
 QTextBrowser#UpdateReleaseNotes {
@@ -2734,7 +2784,7 @@ QPushButton#UpdateDialogPrimaryButton {
     background-color: @accentPrimary;
     color: @textColor;
     border: none;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     padding: 5px 18px;
     font-weight: bold;
 }
@@ -2747,7 +2797,7 @@ QPushButton#UpdateDialogPrimaryButton:hover {
 QPushButton#UpdateDialogCancelButton {
     background-color: @emptyContentBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     padding: 5px 18px;
     color: @qwidgetForegroundColor;
 }
@@ -2755,7 +2805,7 @@ QPushButton#UpdateDialogCancelButton {
 /* ── LLM Profile 卡片式设置页（ui/llm_profile_cards.py） ─────── */
 QFrame#LLMProfileCard {
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background-color: @widgetBackgroundColor;
 }
 
@@ -2788,7 +2838,7 @@ QWidget#LLMProfileNameEdit {
 
 /* 可用性状态点：绿=可发请求，灰=缺字段（usable 属性驱动） */
 QLabel#LLMProfileStatusDot {
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background-color: @disabledForegroundColor;
 }
 
@@ -2799,9 +2849,9 @@ QLabel#LLMProfileStatusDot[usable="true"] {
 /* 「使用」按钮：未激活低调描边，激活态用主题色底标出当前 profile */
 QPushButton#LLMProfileUseButton {
     font-size: 11px;
-    padding: 1px 8px;
+    padding: 1px @space2;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background: transparent;
     color: @disabledForegroundColor;
 }
@@ -2847,7 +2897,7 @@ QToolButton#LLMProfileModelAddButton:hover,
 QToolButton#LLMProfileModelRemoveButton:hover,
 QToolButton#LLMProfileModelManageButton:hover {
     background-color: @hoverBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 QLabel#LLMProfileDetailSectionTitle {
@@ -2866,7 +2916,7 @@ QFrame#LLMProfileDetailSectionLine {
 QFrame#LLMProfileConnectionBlock {
     border: 1px solid @borderColor;
     border-left: 3px solid @accentPrimary;
-    border-radius: 6px;
+    border-radius: @radiusMd;
     background-color: @hoverBackgroundColor;
 }
 
@@ -2883,9 +2933,9 @@ QLabel#LLMProfileConnectionLabel {
 
 QLineEdit#LLMProfileConnectionEdit {
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     background-color: @transtexteditBackgroundColor;
-    padding: 4px 8px;
+    padding: @space1 @space2;
     font-size: 13px;
 }
 
@@ -2909,7 +2959,7 @@ QWidget#PipelineRunDialog QLabel {
 QLabel#PipelineRunDialogTitle {
     font-size: 17px;
     font-weight: 600;
-    padding-bottom: 8px;
+    padding-bottom: @space2;
 }
 QWidget#PipelineRunDialog QScrollArea,
 QWidget#PipelineRunDialog QScrollArea > QWidget > QWidget {
@@ -2925,7 +2975,7 @@ QWidget#PipelineRunDialogStage {
     border-bottom: 1px solid @borderColor;
 }
 QWidget#PipelineRunDialog QPushButton {
-    padding: 6px 7px;
+    padding: @space1 @space2;
     font-size: 12px;
 }
 QWidget#PipelineRunDialog QPushButton:checked {
@@ -2933,7 +2983,7 @@ QWidget#PipelineRunDialog QPushButton:checked {
 }
 QLabel#PipelineRunDialogSummary {
     font-size: 12px;
-    padding-top: 9px;
+    padding-top: @space2;
     border-top: 1px solid @borderColor;
 }
 QWidget#PipelineRunDialog QPushButton#PipelineRunDialogRun {
@@ -2950,7 +3000,7 @@ QToolButton#PipelineRunDialogMore {
     border: none;
     background: transparent;
     text-align: left;
-    padding: 6px 0px;
+    padding: @space1 0;
     font-size: 12px;
 }
 
@@ -2990,7 +3040,7 @@ QAbstractButton#RunPipelineModuleButton {
     padding: 0px;
     background: transparent;
     border: none;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 QAbstractButton#RunPipelineModuleButton:hover {
@@ -3020,7 +3070,7 @@ QToolButton#RunPipelineModuleSettingsHeader {
 
 QToolButton#RunPipelineModuleSettingsHeader:hover {
     background-color: @hoverBackgroundColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 
 QLabel#RunPipelineSettingLabel {
@@ -3069,7 +3119,7 @@ QWidget#RunPipelineSettingsSection QSpinBox {
 PageRangeSpinBox {
     background: @inputBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 4px;
+    border-radius: @radiusSm;
     min-height: 24px;
     max-height: 24px;
     padding: 2px 36px 2px 8px;
@@ -3100,7 +3150,7 @@ QWidget#PipelineProgressOverlay {
 QFrame#PipelineProgressPanel {
     background: @widgetBackgroundColor;
     border: 1px solid @borderColor;
-    border-radius: 6px;
+    border-radius: @radiusMd;
 }
 QFrame#PipelineProgressPanel[state="warning"] {
     border-color: @warningColor;
@@ -3140,7 +3190,7 @@ QWidget#PipelineStageColumn {
 QFrame#PipelineStageCard {
     background: transparent;
     border: none;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QFrame#PipelineStageCard[state="running"] {
     background: @emptyContentBackgroundColor;
@@ -3176,8 +3226,8 @@ QTextEdit#PipelineActivityLog {
     background: @emptyContentBackgroundColor;
     color: @qwidgetForegroundColor;
     border: none;
-    border-radius: 4px;
-    padding: 8px;
+    border-radius: @radiusSm;
+    padding: @space2;
     font-size: 12px;
     selection-background-color: @accentPrimary;
     selection-color: @inverseTextColor;
@@ -3190,7 +3240,7 @@ QPushButton#PipelineStopForce {
     min-height: 28px;
     padding: 0px 14px;
     font-size: 13px;
-    border-radius: 4px;
+    border-radius: @radiusSm;
 }
 QPushButton#PipelineStopForce {
     background: transparent;

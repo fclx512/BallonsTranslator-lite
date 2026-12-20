@@ -29,6 +29,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_HALF
+
 from .spinbox import NoArrowsSpinBox
 
 # ── Default palette ───────────────────────────────────────
@@ -392,8 +394,10 @@ class _PaletteGrid(QWidget):
             p.drawRoundedRect(rf, 3, 3)
 
         if self._highlight >= 0:
+            from ui.misc import get_theme_color
+
             rf = self._cell_rect(self._highlight)
-            p.setPen(QPen(QColor(30, 147, 229), 2))
+            p.setPen(QPen(get_theme_color(key="@accentPrimary"), 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rf.adjusted(-1, -1, 1, 1), 4, 4)
 
@@ -433,11 +437,11 @@ class ColorPickerDialog(QDialog):
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setSpacing(6)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(SPACE_2)
+        layout.setContentsMargins(SPACE_2, SPACE_2, SPACE_2, SPACE_2)
 
         top = QHBoxLayout()
-        top.setSpacing(8)
+        top.setSpacing(SPACE_2)
 
         self.square = _ColorSquare(self)
         self.square.set_hsv(self._hue, self._sat, self._val)
@@ -482,11 +486,11 @@ class ColorPickerDialog(QDialog):
         self.b_spin.valueChanged.connect(lambda v: self._on_rgb_spin())
 
         num_col = QVBoxLayout()
-        num_col.setSpacing(3)
+        num_col.setSpacing(SPACE_1)
 
         def lbl_row(label, widget):
             r = QHBoxLayout()
-            r.setSpacing(4)
+            r.setSpacing(SPACE_1)
             lbl = QLabel(label)
             lbl.setFixedWidth(14)
             lbl.setAlignment(
@@ -511,7 +515,7 @@ class ColorPickerDialog(QDialog):
         num_col.addWidget(QLabel("─" * 4), alignment=Qt.AlignmentFlag.AlignCenter)
 
         hex_row = QHBoxLayout()
-        hex_row.setSpacing(4)
+        hex_row.setSpacing(SPACE_1)
         hex_lbl = QLabel("#")
         hex_lbl.setFixedWidth(14)
         hex_lbl.setAlignment(
@@ -546,7 +550,7 @@ class ColorPickerDialog(QDialog):
 
         # Utility strip: screen picker + copyable color formats
         strip = QHBoxLayout()
-        strip.setSpacing(8)
+        strip.setSpacing(SPACE_2)
 
         self._pick_btn = QPushButton(self)
         self._pick_btn.setObjectName("ColorPickerPickBtn")
@@ -580,10 +584,10 @@ class ColorPickerDialog(QDialog):
 
         # Bottom: swatches + palette + buttons
         bottom = QHBoxLayout()
-        bottom.setSpacing(10)
+        bottom.setSpacing(SPACE_2)
 
         swatch_col = QVBoxLayout()
-        swatch_col.setSpacing(2)
+        swatch_col.setSpacing(SPACE_HALF)
         self._old_swatch = _SwatchLabel(self._old, self)
         self._new_swatch = _SwatchLabel(self._result, self)
         self._old_swatch.setFixedSize(40, 24)
@@ -602,7 +606,7 @@ class ColorPickerDialog(QDialog):
         bottom.addStretch()
 
         btn_col = QVBoxLayout()
-        btn_col.setSpacing(6)
+        btn_col.setSpacing(SPACE_2)
         ok_btn = QPushButton(self.tr("OK"))
         cancel_btn = QPushButton(self.tr("Cancel"))
         ok_btn.setFixedWidth(80)

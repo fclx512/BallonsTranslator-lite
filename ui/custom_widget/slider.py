@@ -645,7 +645,7 @@ class RangeSlider(QWidget):
                 ring_size = 7 if is_hovered else 5
                 painter.setPen(QPen(QColor(0, 0, 0, 60), 1))
                 painter.setBrush(
-                    QColor(55, 55, 55) if isDark else QColor(230, 233, 240)
+                    QColor(55, 55, 55) if isDark else QColor(232, 232, 232)
                 )
                 painter.drawEllipse(outer_rect)
 

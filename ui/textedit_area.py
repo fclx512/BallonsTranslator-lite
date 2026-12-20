@@ -40,6 +40,7 @@ from qtpy.QtWidgets import (
 
 from ui.misc import get_theme_color
 from utils.config import pcfg
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_HALF
 
 from .custom_widget import ScrollBar, Widget
 from .textitem import TextBlock
@@ -361,7 +362,7 @@ class TransPairWidget(Widget):
         self.badge = QLabel()
         self.badge.setObjectName("TextBlockIndexBadge")
         self.badge.setText(str(idx + 1))
-        self.badge.setContentsMargins(2, 0, 2, 0)
+        self.badge.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.badge.adjustSize()
         self.badge.setAttribute(
@@ -375,17 +376,17 @@ class TransPairWidget(Widget):
         vlayout.setAlignment(Qt.AlignTop)
         vlayout.addWidget(self.e_source)
         vlayout.addWidget(self.e_trans)
-        spacing = 2
+        spacing = SPACE_HALF
         vlayout.setSpacing(spacing)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setContentsMargins(0, 0, 0, 0)
-        # right=3 to match left side accent_bar width after spacing is 0
-        vlayout.setContentsMargins(spacing, spacing, 3, spacing)
+        # right 与左侧 accent_bar 同宽（SPACE_1=4），间距为 0 时两侧留白对称
+        vlayout.setContentsMargins(spacing, spacing, SPACE_1, spacing)
 
         # Left accent bar for checked-state indicator
         self.accent_bar = QFrame(self)
         self.accent_bar.setObjectName("accentBar")
-        self.accent_bar.setFixedWidth(3)
+        self.accent_bar.setFixedWidth(SPACE_1)
         # Start hidden — CSS rule TransPairWidget #accentBar would otherwise
         # render it at full opacity before the first animation runs.
         self.accent_bar.setStyleSheet("background: transparent;")
@@ -835,7 +836,7 @@ class TextEditListScrollArea(QScrollArea):
         vlayout = QVBoxLayout(self.scrollContent)
         vlayout.setContentsMargins(0, 0, 0, 0)
         vlayout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        vlayout.setSpacing(6)
+        vlayout.setSpacing(SPACE_2)
         vlayout.addStretch(1)
         self.setWidgetResizable(True)
         self.vlayout = vlayout

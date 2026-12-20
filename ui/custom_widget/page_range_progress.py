@@ -39,6 +39,7 @@ from qtpy.QtWidgets import (
 )
 
 from ui.icon_rendering import render_svg_pixmap
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_HALF
 
 from .helper import borderColor, themeColor, widgetBackgroundColor
 
@@ -466,13 +467,13 @@ class PageRangeProgressWidget(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
+        layout.setSpacing(SPACE_1)
 
         range_row = QWidget(self)
         range_row.setObjectName("RunPipelinePageRangeRow")
         range_layout = QHBoxLayout(range_row)
-        range_layout.setContentsMargins(2, 0, 2, 0)
-        range_layout.setSpacing(8)
+        range_layout.setContentsMargins(SPACE_HALF, 0, SPACE_HALF, 0)
+        range_layout.setSpacing(SPACE_2)
         range_label = QLabel(self.tr("Pages to Run"), range_row)
         range_label.setObjectName("RunPipelineSettingLabel")
         range_layout.addWidget(range_label)

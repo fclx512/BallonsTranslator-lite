@@ -61,6 +61,13 @@ from qtpy.QtWidgets import (
 from modules import GET_VALID_TEXTDETECTORS
 from ui.misc import get_theme_color, parse_stylesheet
 from utils.config import export_config, import_config, pcfg
+from utils.design_tokens import (
+    CONFIG_LABEL_WIDTH,
+    SPACE_1,
+    SPACE_2,
+    SPACE_3,
+    SPACE_4,
+)
 from utils.message import create_error_dialog, create_info_dialog
 from utils.shared import (
     CONFIG_COMBOBOX_LONG,
@@ -185,23 +192,9 @@ def _make_note_btn(note_text: str, anim_key: str = None) -> QPushButton:
     a subclass passed ``name=None``).
     """
     btn = QPushButton("?")
+    btn.setObjectName("ConfigNoteBtn")
     btn.setFixedSize(20, 20)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    from ui.misc import get_theme_color
-
-    c = get_theme_color()
-    r, g, b = c.red(), c.green(), c.blue()
-    btn.setStyleSheet(
-        f"QPushButton {{"
-        f"  border: 1px solid rgba({r},{g},{b},128);"
-        f"  border-radius: 10px;"
-        f"  font-size: 12px; font-weight: bold; padding: 0px;"
-        f"  color: rgb({r},{g},{b}); background: transparent;"
-        f"}}"
-        f"QPushButton:hover {{"
-        f"  background: rgba({r},{g},{b},40);"
-        f"}}"
-    )
 
     def _show_note_popup(checked: bool = False):
         anim_path = _help_anim_path(anim_key) if anim_key else None
@@ -317,13 +310,13 @@ class ConfigFormRow(ConfigSubBlock):
         widget: Union[QWidget, QLayout],
         note: str = None,
         anim: str = None,
-        label_width: int = 110,
+        label_width: int = CONFIG_LABEL_WIDTH,
         parent: QWidget = None,
     ) -> None:
         row_widget = ConfigFlatContainer(parent)
         row_layout = QHBoxLayout(row_widget)
         row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(8)
+        row_layout.setSpacing(SPACE_3)
         row_layout.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
@@ -353,7 +346,7 @@ class ConfigFormRow(ConfigSubBlock):
             row_widget,
             name=None,
             vertical_layout=False,
-            content_margins=(16, 4, 16, 4),
+            content_margins=(SPACE_4, SPACE_1, SPACE_4, SPACE_1),
         )
         self.layout().setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -641,12 +634,14 @@ class ConfigNavGroup(QFrame):
         self.setFrameShape(QFrame.Shape.NoFrame)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 0, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(SPACE_2, 0, SPACE_2, SPACE_2)
+        layout.setSpacing(SPACE_1)
 
         self.title_label = QLabel(title)
         self.title_label.setObjectName("ConfigNavGroupTitle")
-        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         layout.addWidget(self.title_label)
         self.items_layout = layout
 
@@ -679,8 +674,8 @@ class ConfigNavRail(QScrollArea):
         body = QWidget()
         body.setObjectName("ConfigNavBody")
         self._body_layout = QVBoxLayout(body)
-        self._body_layout.setContentsMargins(8, 8, 8, 8)
-        self._body_layout.setSpacing(8)
+        self._body_layout.setContentsMargins(SPACE_2, SPACE_2, SPACE_2, SPACE_2)
+        self._body_layout.setSpacing(SPACE_4)
         self._body_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.setWidget(body)
 
@@ -1482,7 +1477,9 @@ class ConfigPanel(Widget):
     seq_badge_changed = Signal()
     tag_badge_changed = Signal()
     clip_overflow_changed = Signal()
+    bubble_margin_changed = Signal()
     apply_auto_tate_chu_yoko_requested = Signal()
+    theme_changed = Signal()
     check_update = Signal()
     check_commit_update = Signal()
 
@@ -1659,7 +1656,7 @@ class ConfigPanel(Widget):
         project_layout = QVBoxLayout(project_widget)
         project_layout.setContentsMargins(0, 0, 0, 0)
         # 卡片之间留出凹陷底色（见 _section_body）
-        project_layout.setSpacing(10)
+        project_layout.setSpacing(SPACE_4)
         project_root = project_layout
 
         # Startup
@@ -1792,7 +1789,7 @@ class ConfigPanel(Widget):
         ts_widget = ConfigFlatContainer()
         ts_layout = QVBoxLayout(ts_widget)
         ts_layout.setContentsMargins(0, 0, 0, 0)
-        ts_layout.setSpacing(10)
+        ts_layout.setSpacing(SPACE_4)
         ts_root = ts_layout
 
         # Default Font Format section
@@ -2240,11 +2237,29 @@ class ConfigPanel(Widget):
         interface_widget = ConfigFlatContainer()
         interface_layout = QVBoxLayout(interface_widget)
         interface_layout.setContentsMargins(0, 0, 0, 0)
-        interface_layout.setSpacing(10)
+        interface_layout.setSpacing(SPACE_4)
         interface_root = interface_layout
 
         # Appearance section — UI animation smoothness
         interface_layout = _section_body(interface_root, self.tr("Appearance"))
+
+        self.theme_combo = ConfigComboBox(scrollWidget=self)
+        self.theme_combo.setFixedWidth(CONFIG_COMBOBOX_MIDEAN)
+        self.theme_combo.addItems(
+            [
+                self.tr("Neutral Gray (Antheia)"),
+                self.tr("Classic Blue-Gray (EVA)"),
+            ]
+        )
+        self.theme_combo.setCurrentIndex(self._theme_family_index())
+        self.theme_combo.activated.connect(self._on_theme_changed)
+        interface_layout.addWidget(
+            ConfigFormRow(
+                self.tr("UI Theme"),
+                self.theme_combo,
+                note=self.tr("<p>Switch the built-in light/dark color pair. Both pairs stay available and the choice is saved to <b>config.json</b>.</p>"),
+            )
+        )
 
         self.anim_combo = ConfigComboBox(scrollWidget=self)
         self.anim_combo.setFixedWidth(CONFIG_COMBOBOX_MIDEAN)
@@ -2456,7 +2471,7 @@ class ConfigPanel(Widget):
         config_mgmt_widget = ConfigFlatContainer()
         config_mgmt_layout = QVBoxLayout(config_mgmt_widget)
         config_mgmt_layout.setContentsMargins(0, 0, 0, 0)
-        config_mgmt_layout.setSpacing(10)
+        config_mgmt_layout.setSpacing(SPACE_4)
         config_mgmt_root = config_mgmt_layout
 
         # Updates section (moved from Project)
@@ -3564,6 +3579,18 @@ class ConfigPanel(Widget):
 
         save_config()
         self.shortcuts_changed.emit()
+
+    def _theme_family_index(self) -> int:
+        """0 = Antheia neutral gray, 1 = classic EVA blue-gray."""
+        name = pcfg.dark_theme if pcfg.darkmode else pcfg.light_theme
+        return 1 if name.startswith("eva") else 0
+
+    def _on_theme_changed(self, idx: int) -> None:
+        if idx == 1:
+            pcfg.light_theme, pcfg.dark_theme = "eva-light", "eva-dark"
+        else:
+            pcfg.light_theme, pcfg.dark_theme = "antheia-light", "antheia-dark"
+        self.theme_changed.emit()
 
     def _on_anim_mode_changed(self):
         idx = self.anim_combo.currentIndex()
