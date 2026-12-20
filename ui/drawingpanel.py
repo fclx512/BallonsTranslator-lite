@@ -40,9 +40,15 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3
+from modules.inpaint import is_promptable_inpainter
 from utils.config import DrawPanelConfig, pcfg, save_config
-from utils.imgproc_utils import enlarge_window
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3
+from utils.imgproc_utils import (
+    QwenPadding,
+    enlarge_window,
+    inpaint_crop,
+    qwen_inpaint_window,
+)
 from utils.io_utils import imread, imwrite
 from utils.logger import logger
 from utils.logger import logger as LOGGER
@@ -56,6 +62,7 @@ from .custom_widget import (
     ComboBox,
     ConfigCheckBox,
     ConfigComboBox,
+    NoArrowsDoubleSpinBox,
     NoArrowsSpinBox,
     PaintQSlider,
     SeparatorWidget,
@@ -81,6 +88,7 @@ TOOL_LABEL_WIDTH = 110
 # brush / box-select is used to mark masks into the LLM crop.
 AI_MASK_BRUSH = 0
 AI_MASK_BOX = 1
+QWEN_INPAINTER_KEY = "qwen-image-2-1-turbo"
 
 
 class _BrushThicknessSlider(PaintQSlider):
@@ -239,6 +247,88 @@ def _create_thickness_control(parent, label_text: str):
     row.addWidget(label_cell)
     row.addWidget(slider, 1)
     return slider, spinbox, row
+
+
+class QwenPaddingPanel(Widget):
+    """Qwen 修复的上下文面积倍率与单边像素上下限（画笔与矩形修复共用）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE_3)
+
+        ratio_label = ToolNameLabel(TOOL_LABEL_WIDTH, self.tr("Area ratio"))
+        self.ratio_slider = PaintQSlider(parent=self)
+        self.ratio_slider.setRange(10, round(QwenPadding.MAX_RATIO * 10))
+        self.ratio_slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.ratio_slider.show_hover_value = False
+        self.ratio = NoArrowsDoubleSpinBox(self)
+        self.ratio.setDecimals(1)
+        self.ratio.setRange(1, QwenPadding.MAX_RATIO)
+        self.ratio.setSingleStep(0.1)
+        self.ratio.setFixedWidth(72)
+        ratio_row = QHBoxLayout()
+        ratio_row.setContentsMargins(0, 0, 0, 0)
+        ratio_row.addWidget(ratio_label)
+        ratio_row.addWidget(self.ratio_slider, 1)
+        ratio_row.addWidget(self.ratio)
+        layout.addLayout(ratio_row)
+
+        limits_row = QHBoxLayout()
+        limits_row.setContentsMargins(0, 0, 0, 0)
+        limits_row.addWidget(ToolNameLabel(TOOL_LABEL_WIDTH, self.tr("Padding")))
+        self.minimum = NoArrowsSpinBox(self)
+        self.maximum = NoArrowsSpinBox(self)
+        for editor, name in (
+            (self.minimum, self.tr("Minimum padding")),
+            (self.maximum, self.tr("Maximum padding")),
+        ):
+            editor.setAccessibleName(name)
+            editor.setToolTip(name)
+            editor.setFixedWidth(72)
+        limits_row.addWidget(self.minimum)
+        limits_row.addWidget(QLabel("–", self))
+        limits_row.addWidget(self.maximum)
+        limits_row.addStretch()
+        layout.addLayout(limits_row)
+
+        self.setToolTip(
+            self.tr(
+                "Target crop area relative to the edit area for all Qwen inpainting, including batch runs. Each margin is capped at half the edit width or height, then limited to the padding range and clipped at image edges."
+            )
+        )
+        self.set_padding(pcfg.drawpanel.qwen_padding)
+        self.ratio_slider.valueChanged.connect(self._slider_changed)
+        self.ratio.valueChanged.connect(self._update_padding)
+        self.minimum.valueChanged.connect(self._update_padding)
+        self.maximum.valueChanged.connect(self._update_padding)
+
+    def set_padding(self, padding: QwenPadding) -> None:
+        with QSignalBlocker(self.ratio), QSignalBlocker(self.minimum), QSignalBlocker(self.maximum):
+            self.ratio.setValue(padding.ratio)
+            self.ratio_slider.setValue(round(padding.ratio * 10))
+            self.maximum.setRange(padding.minimum, QwenPadding.MAX_PIXELS)
+            self.minimum.setRange(0, padding.maximum)
+            self.minimum.setValue(padding.minimum)
+            self.maximum.setValue(padding.maximum)
+
+    def _slider_changed(self, value: int) -> None:
+        self.ratio.setValue(value / 10)
+
+    def _update_padding(self) -> None:
+        padding = QwenPadding(
+            self.ratio.value(), self.minimum.value(), self.maximum.value()
+        )
+        pcfg.drawpanel.qwen_padding = padding
+        editor = self.sender()
+        if editor is self.minimum:
+            self.maximum.setMinimum(padding.minimum)
+        elif editor is self.maximum:
+            self.minimum.setMaximum(padding.maximum)
+        else:
+            self.ratio_slider.setValue(round(padding.ratio * 10))
+        save_config()
 
 
 class CropControls(Widget):
@@ -951,6 +1041,9 @@ class DrawingPanel(Widget):
         self.toolConfigStackwidget.addWidget(self.inpaintConfigPanel)
         self.toolConfigStackwidget.addWidget(self.rectPanel)
         self.toolConfigStackwidget.addWidget(self.aiConfigPanel)
+        self.qwenPaddingPanel = QwenPaddingPanel(self)
+        self.qwenPaddingPanel.setVisible(False)
+        inpainter_panel.module_changed.connect(self._on_inpainter_changed)
 
         self.maskTransperancySlider = PaintQSlider()
         self.maskTransperancySlider.valueChanged.connect(
@@ -980,6 +1073,7 @@ class DrawingPanel(Widget):
         layout.addLayout(toolboxlayout)
         layout.addWidget(SeparatorWidget())
         layout.addWidget(self.toolConfigStackwidget)
+        layout.addWidget(self.qwenPaddingPanel)
         layout.addWidget(SeparatorWidget())
         layout.addLayout(masklayout)
         layout.addWidget(SeparatorWidget())
@@ -994,7 +1088,27 @@ class DrawingPanel(Widget):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self._sync_crop_controls()
+        self._update_qwen_padding_visibility()
         self._update_crop_active()
+
+    def _on_inpainter_changed(self, *args):
+        self._update_qwen_padding_visibility()
+
+    def _qwen_selected(self) -> bool:
+        selected = self.inpaintConfigPanel.inpainter_panel.module_combobox.currentText()
+        if not selected:
+            selected = pcfg.module.inpainter
+        return selected == QWEN_INPAINTER_KEY
+
+    def _qwen_active(self) -> bool:
+        return pcfg.module.inpainter == QWEN_INPAINTER_KEY
+
+    def _update_qwen_padding_visibility(self) -> None:
+        visible = (
+            self._qwen_selected()
+            and self.currentTool in (self.inpaintTool, self.rectTool)
+        )
+        self.qwenPaddingPanel.setVisible(visible)
 
     def setCurrentToolByName(self, tool_name: str):
         try:
@@ -1126,6 +1240,8 @@ class DrawingPanel(Widget):
         self.rectPanel.dilate_slider.setValue(config.recttool_dilate_ksize)
         self.rectPanel.autoChecker.setChecked(config.rectool_auto)
         self.rectPanel.methodComboBox.setCurrentIndex(config.rectool_method)
+        self.qwenPaddingPanel.set_padding(config.qwen_padding)
+        self._update_qwen_padding_visibility()
 
         # AI tool configuration
         self.aiConfigPanel.set_mask_mode(config.ai_mask_mode)
@@ -1465,6 +1581,7 @@ class DrawingPanel(Widget):
             self.aiConfigPanel.set_crop_mode_active(self._crop_active)
         self._apply_canvas_mode()
         self._update_crop_visibility()
+        self._update_qwen_padding_visibility()
 
     def _update_crop_visibility(self):
         is_crop_tool = self._crop_tool_active()
@@ -1661,6 +1778,34 @@ class DrawingPanel(Widget):
             self.tr("A repair is still in progress. Please wait."), kind="warning"
         )
 
+    def _qwen_padded_request(self, inpaint_dict: dict) -> dict:
+        """按 Qwen 上下文边距把局部修复请求扩成带参考画面的裁剪窗。"""
+        page = self.canvas.imgtrans_proj.inpainted_array
+        rect = list(inpaint_dict["inpaint_rect"])
+        x1, y1, x2, y2 = rect
+        alpha_bounds = None
+        if page.shape[2:] == (4,):
+            h, w = page.shape[:2]
+            alpha_bounds = (
+                qwen_inpaint_window(rect, w, h, QwenPadding(minimum=0))
+                if self.currentTool is self.rectTool
+                else enlarge_window(rect, w, h)
+            )
+        img, mask, bounds, alpha_region = inpaint_crop(
+            page,
+            inpaint_dict["mask"],
+            rect,
+            pcfg.drawpanel.qwen_padding,
+            alpha_bounds=alpha_bounds,
+        )
+        request = dict(inpaint_dict)
+        request["img"] = img
+        request["mask"] = mask
+        request["inpaint_rect"] = bounds
+        if alpha_region is not None:
+            request["alpha_region"] = alpha_region
+        return request
+
     def runInpaint(self, inpaint_dict=None):
 
         if inpaint_dict is None and self._is_crop_masking():
@@ -1696,20 +1841,27 @@ class DrawingPanel(Widget):
             mask_x, mask_y = rect[0], rect[1]
             img = self.canvas.imgtrans_proj.inpainted_array
             inpaint_rect = [mask_x, mask_y, mask_w + mask_x, mask_h + mask_y]
-            rect_enlarged = enlarge_window(inpaint_rect, img.shape[1], img.shape[0])
-            top = mask_y - rect_enlarged[1]
-            bottom = rect_enlarged[3] - inpaint_rect[3]
-            left = mask_x - rect_enlarged[0]
-            right = rect_enlarged[2] - inpaint_rect[2]
+            if self._qwen_active():
+                inpaint_dict = self._qwen_padded_request(
+                    {"img": img, "mask": mask, "inpaint_rect": inpaint_rect}
+                )
+            else:
+                rect_enlarged = enlarge_window(inpaint_rect, img.shape[1], img.shape[0])
+                top = mask_y - rect_enlarged[1]
+                bottom = rect_enlarged[3] - inpaint_rect[3]
+                left = mask_x - rect_enlarged[0]
+                right = rect_enlarged[2] - inpaint_rect[2]
 
-            mask = cv2.copyMakeBorder(
-                mask, top, bottom, left, right, cv2.BORDER_CONSTANT, value=0
-            )
-            inpaint_rect = rect_enlarged
-            img = img[
-                inpaint_rect[1] : inpaint_rect[3], inpaint_rect[0] : inpaint_rect[2]
-            ]
-            inpaint_dict = {"img": img, "mask": mask, "inpaint_rect": inpaint_rect}
+                mask = cv2.copyMakeBorder(
+                    mask, top, bottom, left, right, cv2.BORDER_CONSTANT, value=0
+                )
+                inpaint_rect = rect_enlarged
+                img = img[
+                    inpaint_rect[1] : inpaint_rect[3], inpaint_rect[0] : inpaint_rect[2]
+                ]
+                inpaint_dict = {"img": img, "mask": mask, "inpaint_rect": inpaint_rect}
+        elif self._qwen_active():
+            inpaint_dict = self._qwen_padded_request(inpaint_dict)
 
         self.canvas.image_edit_mode = ImageEditMode.NONE
         if not self.module_manager.canvas_inpaint(inpaint_dict):
@@ -1937,7 +2089,11 @@ class DrawingPanel(Widget):
         mask = inpaint_dict["mask"]
         need_inpaint = inpaint_dict["need_inpaint"]
         bground_rgb = inpaint_dict["bground_rgb"]
-        if not need_inpaint and pcfg.module.check_need_inpaint:
+        if (
+            not need_inpaint
+            and pcfg.module.check_need_inpaint
+            and not is_promptable_inpainter(pcfg.module.inpainter)
+        ):
             bg_pixel_value = [bground_rgb[ii] for ii in range(3)]
             # 只覆盖修复掩膜内的像素（#1364）：inpaint_dict 里的 ballon_mask
             # 是气泡轮廓，通常大于掩膜，按轮廓填会把半透明气泡整只涂平。

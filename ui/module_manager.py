@@ -32,7 +32,7 @@ from modules.translators import MissingTranslatorParams
 from utils import shared
 from utils.config import RunStatus, pcfg, select_module
 from utils.font_size_estimate import apply_mask_font_sizes_from_detector
-from utils.imgproc_utils import enlarge_window
+from utils.imgproc_utils import enlarge_window, inpaint_crop
 from utils.logger import logger as LOGGER
 from utils.message import create_error_dialog, create_info_dialog
 from utils.proj_imgtrans import ProjImgTrans
@@ -329,19 +329,31 @@ class InpaintThread(ModuleThread):
         self.start()
 
     def inpaint(
-        self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, inpainter=None
+        self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, inpainter=None,
+        *, qwen_padding=None, prompt=None, alpha_region=None,
     ):
-        self.job = lambda: self._inpaint(img, mask, img_key, inpaint_rect, inpainter)
+        self.job = lambda: self._inpaint(
+            img, mask, img_key, inpaint_rect, inpainter,
+            qwen_padding=qwen_padding, prompt=prompt, alpha_region=alpha_region,
+        )
         self.start()
 
     def _inpaint(
-        self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, inpainter=None
+        self, img: np.ndarray, mask: np.ndarray, img_key: str = None, inpaint_rect=None, inpainter=None,
+        *, qwen_padding=None, prompt=None, alpha_region=None,
     ):
         inpaint_dict = {}
         self.inpainting = True
         try:
             engine = inpainter or self.inpainter
-            inpainted = engine.inpaint(img, mask)
+            options = {}
+            if qwen_padding is not None:
+                options["qwen_padding"] = qwen_padding
+            if prompt is not None:
+                options["prompt"] = prompt
+            if alpha_region is not None:
+                options["alpha_region"] = alpha_region
+            inpainted = engine.inpaint(img, mask, **options)
             inpaint_dict = {
                 "inpainted": inpainted,
                 "img": img,
@@ -660,7 +672,11 @@ class ImgtransThread(QThread):
             progress_prod = 100.0 / len(blk_list) if len(blk_list) > 0 else 0
             try:
                 for ii, blk in enumerate(blk_list):
-                    xyxy = enlarge_window(blk.xyxy, im_w, im_h)
+                    xyxy_ori = np.array(blk.xyxy, dtype=np.int64)
+                    xyxy_ori[::2] = np.clip(xyxy_ori[::2], 0, im_w)
+                    xyxy_ori[1::2] = np.clip(xyxy_ori[1::2], 0, im_h)
+                    edit_rect = xyxy_ori.tolist()
+                    xyxy = enlarge_window(edit_rect, im_w, im_h)
                     xyxy = np.array(xyxy)
                     x1, y1, x2, y2 = xyxy.astype(np.int64)
                     blk.region_inpaint_dict = None
@@ -671,16 +687,59 @@ class ImgtransThread(QThread):
                             im, mask=tgt_mask[y1:y2, x1:x2]
                         )
                         mask = self.post_process_mask(inpaint_mask_array)
-                        if mask.sum() > 0:
-                            if self.inpaint_thread.inpainter is None:
+                        inpainter = self.inpaint_thread.inpainter
+                        inpainter_name = (
+                            getattr(inpainter, "name", "") or cfg_module.inpainter
+                        )
+                        qwen = inpainter_name == "qwen-image-2-1-turbo"
+                        ox1, oy1, ox2, oy2 = edit_rect
+                        if qwen:
+                            # Keep segmentation independent of Qwen's context.
+                            # Nearby lettering in the extra margin is reference
+                            # artwork only, not part of the edit mask.
+                            mask = mask[
+                                max(0, oy1 - y1) : max(0, oy2 - y1),
+                                max(0, ox1 - x1) : max(0, ox2 - x1),
+                            ]
+                        if mask is not None and mask.sum() > 0:
+                            if inpainter is None:
                                 LOGGER.warning(
                                     "Inpainter not loaded, "
                                     "skipping inpaint in blktrans"
                                 )
-                            else:
-                                inpainted = (
-                                    self.inpaint_thread.inpainter.inpaint(im, mask)
+                            elif qwen:
+                                padding = pcfg.drawpanel.qwen_padding
+                                crop_img, crop_mask, bounds, alpha_region = inpaint_crop(
+                                    tgt_img,
+                                    mask,
+                                    edit_rect,
+                                    padding,
+                                    alpha_bounds=(x1, y1, x2, y2),
                                 )
+                                options = {"qwen_padding": padding}
+                                if alpha_region is not None:
+                                    options["alpha_region"] = alpha_region
+                                inpainted = inpainter.inpaint(
+                                    crop_img, crop_mask, **options
+                                )
+                                rx1, ry1 = (
+                                    max(0, ox1 - bounds[0]),
+                                    max(0, oy1 - bounds[1]),
+                                )
+                                rx2, ry2 = (
+                                    min(bounds[2] - bounds[0], ox2 - bounds[0]),
+                                    min(bounds[3] - bounds[1], oy2 - bounds[1]),
+                                )
+                                if ry2 > ry1 and rx2 > rx1:
+                                    region = np.s_[ry1:ry2, rx1:rx2]
+                                    blk.region_inpaint_dict = {
+                                        "img": crop_img[region].copy(),
+                                        "mask": crop_mask[region].copy(),
+                                        "inpaint_rect": edit_rect,
+                                        "inpainted": inpainted[region].copy(),
+                                    }
+                            else:
+                                inpainted = inpainter.inpaint(im, mask)
                                 blk.region_inpaint_dict = {
                                     "img": im,
                                     "mask": mask,
@@ -1304,7 +1363,13 @@ class ModuleManager(QObject):
             LOGGER.warning("Waiting for inpainting to finish")
             return
         inpainter = kwargs.pop("inpainter", None)
-        self.inpaint_thread.inpaint(img, mask, img_key, inpaint_rect, inpainter)
+        qwen_padding = kwargs.pop("qwen_padding", None)
+        prompt = kwargs.pop("prompt", None)
+        alpha_region = kwargs.pop("alpha_region", None)
+        self.inpaint_thread.inpaint(
+            img, mask, img_key, inpaint_rect, inpainter,
+            qwen_padding=qwen_padding, prompt=prompt, alpha_region=alpha_region,
+        )
 
     def terminateRunningThread(self):
         if self.textdetect_thread.isRunning():
@@ -1666,8 +1731,16 @@ class ModuleManager(QObject):
             # signal; the engine calls this on the worker thread, so Qt bridges
             # it back to the GUI-thread slots automatically.
             inpainter.set_progress_callback(self.ai_inpaint_progress.emit)
+        request = dict(inpaint_dict)
+        if not isinstance(inpainter, str):
+            active_name = getattr(inpainter or self.inpainter, "name", None)
+        else:
+            active_name = inpainter
+        active_name = active_name or cfg_module.inpainter
+        if active_name == "qwen-image-2-1-turbo":
+            request.setdefault("qwen_padding", pcfg.drawpanel.qwen_padding)
         self.run_canvas_inpaint = True
-        self.inpaint(**inpaint_dict, inpainter=inpainter)
+        self.inpaint(**request, inpainter=inpainter)
         return True
 
     def _get_ai_inpainter(self):

@@ -56,6 +56,7 @@ class ModuleSpec:
     # 只在有加速设备的机器上才有实用价值的模块：本机没有加速设备时下载入口
     # 一律拒绝（``ui/model_downloads.py::gpu_required_message``）。
     requires_gpu: bool = False
+    promptable_inpainter: bool = False
     supported_src_list: List[str] = None
     supported_tgt_list: List[str] = None
     available: bool = True

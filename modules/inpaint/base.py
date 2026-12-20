@@ -1,10 +1,11 @@
+import sys
 from collections import OrderedDict
 from typing import List
 
 import cv2
 import numpy as np
 
-from utils.imgproc_utils import enlarge_window
+from utils.imgproc_utils import INPAINT_ALPHA_RADIUS, enlarge_window
 from utils.registries import INPAINTERS
 from utils.textblock_mask import extract_ballon_mask
 
@@ -21,29 +22,39 @@ from ..textdetector import TextBlock
 register_inpainter = INPAINTERS.register_module
 
 
-def inpaint_handle_alpha_channel(original_alpha, mask):
-    """
-    perhaps a better idea is to feed the alpha into inpainting model, but it'll double the cost
-    for now it just return the original alpha
+def is_promptable_inpainter(key: str) -> bool:
+    """修复器是否支持自定义 prompt（本地生成式修复器用）。"""
+    if not key:
+        return False
+    module = INPAINTERS.module_dict.get(key)
+    if getattr(module, "promptable_inpainter", False):
+        return True
+    return bool(getattr(getattr(module, "resolved_class", None), "promptable_inpainter", False))
+
+
+def inpaint_handle_alpha_channel(original_alpha, mask, region=None):
+    """Clear masked pixels on transparent backgrounds using only the local sampling ring.
+
+    ``region``（可选）把采样环限制在裁剪窗口内，供带上下文裁剪的修复器
+    （如 Qwen）在映射到裁剪坐标后的 alpha 上使用；缺省为整幅图，保持旧语义。
     """
 
     result_alpha = original_alpha.copy()
-
-    # Analyze the alpha values around the original mask to determine appropriate transparency
-    mask_dilated = cv2.dilate(
-        (mask > 127).astype(np.uint8), np.ones((15, 15), np.uint8), iterations=1
-    )
-    surrounding_mask = mask_dilated - (mask > 127).astype(np.uint8)
+    if region is None:
+        region = np.s_[:, :]
+    binary = (mask[region] > 127).astype(np.uint8)
+    size = 2 * INPAINT_ALPHA_RADIUS + 1
+    mask_dilated = cv2.dilate(binary, np.ones((size, size), np.uint8), iterations=1)
+    surrounding_mask = mask_dilated - binary
 
     if np.any(surrounding_mask > 0):
-        surrounding_alpha = original_alpha[surrounding_mask > 0]
+        surrounding_alpha = original_alpha[region][surrounding_mask > 0]
         if len(surrounding_alpha) > 0:
             median_surrounding_alpha = np.median(surrounding_alpha)
             # If surrounding area is mostly transparent (median alpha < 128),
             # make inpainted areas transparent too
             if median_surrounding_alpha < 128:
-                inpainted_mask = mask > 127
-                result_alpha[inpainted_mask] = median_surrounding_alpha
+                result_alpha[region][binary != 0] = median_surrounding_alpha
 
     return result_alpha
 
@@ -128,6 +139,7 @@ def classify_simple(im: np.ndarray, msk: np.ndarray, blk_rect=None):
 
 
 class InpainterBase(BaseModule):
+    promptable_inpainter = False
     inpaint_by_block = True
     check_need_inpaint = True
 
@@ -143,34 +155,41 @@ class InpainterBase(BaseModule):
                 break
 
     def memory_safe_inpaint(
-        self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None
+        self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None,
+        **kwargs: object,
     ) -> np.ndarray:
         """
         handle cuda out of memory
         """
-        try:
-            return self._inpaint(img, mask, textblock_list)
-        except Exception as e:
-            if DEFAULT_DEVICE == "cuda" and isinstance(e, TorchOOMError):
-                soft_empty_cache()
-                try:
-                    return self._inpaint(img, mask, textblock_list)
-                except Exception as ee:
-                    if isinstance(ee, TorchOOMError):
-                        self.logger.warning(
-                            f"CUDA out of memory while calling {self.name}, fall back to cpu...\n\
-                                            if running into it frequently, consider lowering the inpaint_size"
-                        )
-                        self.moveToDevice("cpu")
-                        inpainted = self._inpaint(img, mask, textblock_list)
-                        precision = None
-                        if hasattr(self, "precision"):
-                            precision = self.precision
-                        self.moveToDevice("cuda", precision)
+        def is_cuda_oom(exc: Exception) -> bool:
+            torch_mod = sys.modules.get("torch")
+            return hasattr(torch_mod, "cuda") and isinstance(
+                exc, torch_mod.cuda.OutOfMemoryError
+            )
 
-                        return inpainted
+        try:
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        except Exception as e:
+            if isinstance(e, TorchOOMError) or is_cuda_oom(e):
+                soft_empty_cache()
             else:
-                raise e
+                raise
+        # Leave the handler first: its traceback can retain the failed GPU tensors.
+        try:
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        except Exception as ee:
+            if not (isinstance(ee, TorchOOMError) or is_cuda_oom(ee)) or not self.params or "device" not in self.params:
+                raise
+        self.logger.warning(
+            f"CUDA out of memory while calling {self.name}, fall back to cpu..."
+        )
+        original_device = self.get_param_value("device")
+        precision = getattr(self, "precision", None)
+        try:
+            self.moveToDevice("cpu")
+            return self._inpaint(img, mask, textblock_list, **kwargs)
+        finally:
+            self.moveToDevice(original_device, precision)
 
     def inpaint(
         self,
@@ -179,6 +198,9 @@ class InpainterBase(BaseModule):
         textblock_list: List[TextBlock] = None,
         check_need_inpaint: bool = False,
         only_simple: bool = False,
+        *,
+        alpha_region=None,
+        **kwargs: object,
     ) -> np.ndarray:
         """按块修复。
 
@@ -226,10 +248,10 @@ class InpainterBase(BaseModule):
                         if original_alpha is not None:
                             return np.concatenate([result_rgb, original_alpha], axis=2)
                         return result_rgb
-            result_rgb = self.memory_safe_inpaint(img_rgb, mask, textblock_list)
+            result_rgb = self.memory_safe_inpaint(img_rgb, mask, textblock_list, **kwargs)
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
-                result_alpha = inpaint_handle_alpha_channel(original_alpha, mask)
+                result_alpha = inpaint_handle_alpha_channel(original_alpha, mask, alpha_region)
                 return np.concatenate([result_rgb, result_alpha], axis=2)
             return result_rgb
         else:
@@ -268,7 +290,7 @@ class InpainterBase(BaseModule):
                 # only_simple：判据取真的块（复杂块）保持原样，不调模型
                 if need_inpaint and not only_simple:
                     inpainted[xyxy_e[1] : xyxy_e[3], xyxy_e[0] : xyxy_e[2]] = (
-                        self.memory_safe_inpaint(im, msk)
+                        self.memory_safe_inpaint(im, msk, **kwargs)
                     )
 
                 mask[xyxy[1] : xyxy[3], xyxy[0] : xyxy[2]] = 0
@@ -276,7 +298,7 @@ class InpainterBase(BaseModule):
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
                 result_alpha = inpaint_handle_alpha_channel(
-                    original_alpha, original_mask
+                    original_alpha, original_mask, alpha_region
                 )
                 return np.concatenate([inpainted, result_alpha], axis=2)
             return inpainted

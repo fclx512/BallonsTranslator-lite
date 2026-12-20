@@ -1,1 +1,1 @@
-from .base import INPAINTERS, InpainterBase
+from .base import INPAINTERS, InpainterBase, is_promptable_inpainter

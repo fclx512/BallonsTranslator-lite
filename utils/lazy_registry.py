@@ -38,6 +38,7 @@ LAZY_CLASS_ATTRS = frozenset(
         "requires_packages",
         "dependencies",
         "requires_gpu",
+        "promptable_inpainter",
     }
 )
 
@@ -688,6 +689,7 @@ def _scan_file(path: str, module_type: str) -> List[ModuleSpec]:
                         requires_packages=deepcopy(attrs.get("requires_packages", [])),
                         dependencies=deepcopy(attrs.get("dependencies", [])),
                         requires_gpu=bool(attrs.get("requires_gpu", False)),
+                        promptable_inpainter=bool(attrs.get("promptable_inpainter", False)),
                         supported_src_list=src,
                         supported_tgt_list=tgt,
                         metadata_warnings=metadata_warnings,

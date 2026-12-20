@@ -3,6 +3,7 @@ from typing import Callable
 from qtpy.QtCore import QCoreApplication, QLocale, QSignalBlocker, Qt, Signal
 from qtpy.QtGui import QDoubleValidator
 from qtpy.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QGridLayout,
     QHBoxLayout,
@@ -34,6 +35,8 @@ from .custom_widget import (
     ConfigComboBox,
     ConfigLineEdit,
     ConfigTextEdit,
+    NoArrowsSpinBox,
+    PaintQSlider,
     ParamComboBox,
     ParamNameLabel,
 )
@@ -156,6 +159,80 @@ class ParamCheckBox(QCheckBox):
         self.paramwidget_edited.emit(self.param_key, self.isChecked())
 
 
+class _DefaultLastSpinBox(NoArrowsSpinBox):
+    """Step through 1..maximum, then the saved default (0), like the slider."""
+
+    def stepBy(self, steps: int) -> None:
+        self.interpretText()
+        end = self.maximum() + 1
+        position = (self.value() or end) + steps * self.singleStep()
+        position = min(end, max(1, position))
+        self.setValue(0 if position == end else position)
+
+    def stepEnabled(self):
+        flags = QAbstractSpinBox.StepEnabledFlag
+        enabled = flags.StepNone
+        if not self.isReadOnly():
+            if self.value() != 1:
+                enabled |= flags.StepDownEnabled
+            if self.value() != 0:
+                enabled |= flags.StepUpEnabled
+        return enabled
+
+
+class ParamIntSlider(QWidget):
+    """Bounded integer param edited by a slider or an exact number field.
+
+    An optional ``zero_is_default`` makes 0 sit at the right end of the
+    slider and display as "Default".
+    """
+
+    paramwidget_edited = Signal(str, int)
+
+    def __init__(self, param_key: str, spec: dict, label: str) -> None:
+        super().__init__()
+        self.param_key = param_key
+        self.zero_is_default = bool(spec.get("zero_is_default", False))
+        self.slider = PaintQSlider(parent=self)
+        self.editor = (
+            _DefaultLastSpinBox(self) if self.zero_is_default else NoArrowsSpinBox(self)
+        )
+        self.slider.setAccessibleName(label)
+        self.editor.setAccessibleName(label)
+        self.setFixedWidth(size2width("short"))
+        self.slider.show_hover_value = False
+        self.slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.editor.setRange(spec["minimum"], spec["maximum"])
+        if self.zero_is_default:
+            self.editor.setSpecialValueText(self.tr("Default"))
+            self.slider.setRange(1, spec["maximum"] + 1)
+        else:
+            self.slider.setRange(spec["minimum"], spec["maximum"])
+        value = int(spec["value"])
+        self.editor.setValue(value)
+        self.slider.setValue(
+            self.slider.maximum() if self.zero_is_default and value == 0 else value
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE_2)
+        layout.addWidget(self.slider, 1)
+        layout.addWidget(self.editor)
+        self.slider.valueChanged.connect(self._on_slider_changed)
+        self.editor.valueChanged.connect(self._on_editor_changed)
+
+    def _on_slider_changed(self, value: int) -> None:
+        self.editor.setValue(
+            0 if self.zero_is_default and value == self.slider.maximum() else value
+        )
+
+    def _on_editor_changed(self, value: int) -> None:
+        self.slider.setValue(
+            self.slider.maximum() if self.zero_is_default and value == 0 else value
+        )
+        self.paramwidget_edited.emit(self.param_key, value)
+
+
 def get_param_display_name(param_key: str, param_dict: dict = None):
     if param_dict is not None and isinstance(param_dict, dict):
         if "display_name" in param_dict:
@@ -232,6 +309,8 @@ class ParamWidget(QWidget):
             elif isinstance(params[param_key], dict):
                 param_dict = params[param_key]
                 display_param_name = get_param_display_name(param_key, param_dict)
+                if "display_name" in param_dict:
+                    display_param_name = self.tr(display_param_name)
                 value = params[param_key]["value"]
                 param_widget = None  # Ensure initialization
                 param_type = (
@@ -270,6 +349,9 @@ class ParamWidget(QWidget):
                 elif param_type == "editor":
                     param_widget = ParamEditor(param_key)
                     param_widget.setText(value)
+
+                elif param_type == "int_slider":
+                    param_widget = ParamIntSlider(param_key, param_dict, display_param_name)
 
                 elif param_type == "checkbox":
                     param_widget = ParamCheckBox(param_key)

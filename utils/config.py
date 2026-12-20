@@ -10,6 +10,7 @@ from typing import Dict, List
 
 from . import shared
 from .fontformat import FontFormat, PunctuationPosition
+from .imgproc_utils import QwenPadding
 from .io_utils import json_dump_nested_obj, np, serialize_np
 from .logger import logger as LOGGER
 from .structures import Config, nested_dataclass
@@ -189,6 +190,7 @@ class DrawPanelConfig(Config):
     rectool_method: int = 0
     recttool_dilate_ksize: int = 0
     photoshop_path: str = ""
+    qwen_padding: QwenPadding = field(default_factory=QwenPadding)
 
 
 @nested_dataclass
@@ -741,6 +743,15 @@ class ProgramConfig(Config):
                 LOGGER.warning(f"Discard invalid {setting.name} config: expected an object.")
                 config_dict.pop(setting.name)
 
+        # Qwen 的上下文边距是冻结值对象：先逐项校验，坏字段只回落该字段，
+        # 不能因为一个手改坏的配置让整个 config.json 被判损坏。
+        if isinstance(config_dict.get("drawpanel"), dict):
+            drawpanel_cfg = config_dict["drawpanel"]
+            if "qwen_padding" in drawpanel_cfg:
+                drawpanel_cfg["qwen_padding"] = _load_qwen_padding(
+                    drawpanel_cfg["qwen_padding"]
+                )
+
         # Tolerate stale persisted keys: a field removed from ProgramConfig
         # (e.g. ``effects_dock_open`` after the effect panel moved into the
         # right column) would otherwise crash ``ProgramConfig(**config_dict)``
@@ -755,6 +766,40 @@ class ProgramConfig(Config):
 pcfg = ProgramConfig()
 text_styles: List[FontFormat] = []
 active_format: FontFormat = None
+
+
+def _load_qwen_padding(raw: object) -> QwenPadding:
+    """逐项容错恢复 drawpanel.qwen_padding，非法字段回落到默认值。"""
+    if not isinstance(raw, dict):
+        LOGGER.warning("Discard invalid drawpanel.qwen_padding config.")
+        return QwenPadding()
+    for key in raw.keys() - {"ratio", "minimum", "maximum"}:
+        LOGGER.warning("Discard unknown drawpanel.qwen_padding.%s config.", key)
+    ratio = raw.get("ratio", QwenPadding.ratio)
+    if type(ratio) not in (int, float) or not 1 <= ratio <= QwenPadding.MAX_RATIO:
+        LOGGER.warning("Discard invalid drawpanel.qwen_padding.ratio %r.", ratio)
+        ratio = QwenPadding.ratio
+    bounds = {}
+    for key in ("minimum", "maximum"):
+        if key in raw:
+            value = raw[key]
+            if type(value) is int and 0 <= value <= QwenPadding.MAX_PIXELS:
+                bounds[key] = value
+            else:
+                LOGGER.warning(
+                    "Discard invalid drawpanel.qwen_padding.%s %r.", key, value
+                )
+    minimum = bounds.get("minimum", QwenPadding.minimum)
+    maximum = bounds.get("maximum", QwenPadding.maximum)
+    if minimum > maximum:
+        LOGGER.warning(
+            "Conflicting Qwen padding limits %s and %s.", minimum, maximum
+        )
+        if "maximum" in bounds:
+            minimum = min(QwenPadding.minimum, maximum)
+        else:
+            maximum = minimum
+    return QwenPadding(round(ratio, 1), minimum, maximum)
 
 
 def load_textstyle_from(p: str, raise_exception=False):
