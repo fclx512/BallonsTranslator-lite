@@ -26,7 +26,16 @@ from utils import shared
 from utils.config import pcfg
 
 from .nav_model import NavItemModel
+from .settings_app import AppController
 from .settings_controller import SettingsController
+from .settings_llm import LlmProfileController
+from .settings_models import ModelsController
+from .settings_pipeline import PipelineController
+from .settings_project import ProjectController
+from .settings_quickmenus import QuickMenusController
+from .settings_shortcuts import ShortcutsController
+from .settings_typesetting import FontExclusionController, TypesettingController
+from .settings_workbench import WorkbenchController
 from .theme_bridge import ThemeBridge
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +51,16 @@ class QmlAppContext:
     theme: ThemeBridge
     controller: SettingsController
     nav_model: NavItemModel
+    project: ProjectController | None = None
+    typesetting: TypesettingController | None = None
+    fonts: FontExclusionController | None = None
+    app_settings: AppController | None = None
+    workbench: WorkbenchController | None = None
+    models: ModelsController | None = None
+    pipeline: PipelineController | None = None
+    llm: LlmProfileController | None = None
+    shortcuts: ShortcutsController | None = None
+    quick_menus: QuickMenusController | None = None
     translator: QTranslator | None = None
     warnings: list[str] = field(default_factory=list)
 
@@ -105,6 +124,17 @@ def create_qml_app(
     app.setFont(QFont(theme.fontFamily))
     controller = SettingsController(theme, persist=persist)
     nav_model = NavItemModel()
+    project = ProjectController(persist=persist)
+    typesetting = TypesettingController(persist=persist)
+    fonts = FontExclusionController(persist=persist)
+    app_settings = AppController(persist=persist)
+    workbench = WorkbenchController(persist=persist)
+    models = ModelsController(persist=persist)
+    pipeline = PipelineController(persist=persist)
+    llm = LlmProfileController(persist=persist)
+    shortcuts = ShortcutsController(persist=persist)
+    quick_menus = QuickMenusController(persist=persist)
+    llm.profilesChanged.connect(pipeline.refreshProfiles)
 
     if args.theme is not None:
         controller.setThemeFamily(1 if args.theme == "eva" else 0)
@@ -121,6 +151,19 @@ def create_qml_app(
     qmlRegisterSingletonInstance(
         NavItemModel, "Ballons.Backend", 1, 0, "NavModel", nav_model
     )
+    for cls, name, obj in (
+        (ProjectController, "SettingsProject", project),
+        (TypesettingController, "SettingsTypesetting", typesetting),
+        (FontExclusionController, "SettingsFonts", fonts),
+        (AppController, "SettingsApp", app_settings),
+        (WorkbenchController, "SettingsWorkbench", workbench),
+        (ModelsController, "SettingsModels", models),
+        (PipelineController, "SettingsPipeline", pipeline),
+        (LlmProfileController, "SettingsLlm", llm),
+        (ShortcutsController, "SettingsShortcuts", shortcuts),
+        (QuickMenusController, "SettingsQuickMenus", quick_menus),
+    ):
+        qmlRegisterSingletonInstance(cls, "Ballons.Backend", 1, 0, name, obj)
 
     engine = QQmlApplicationEngine()
     warnings: list[str] = []
@@ -140,6 +183,16 @@ def create_qml_app(
         theme=theme,
         controller=controller,
         nav_model=nav_model,
+        project=project,
+        typesetting=typesetting,
+        fonts=fonts,
+        app_settings=app_settings,
+        workbench=workbench,
+        models=models,
+        pipeline=pipeline,
+        llm=llm,
+        shortcuts=shortcuts,
+        quick_menus=quick_menus,
         translator=translator,
         warnings=warnings,
     )

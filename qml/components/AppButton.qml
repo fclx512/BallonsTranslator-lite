@@ -5,6 +5,8 @@ import Ballons.Theme 1.0
 Button {
     id: control
     property string variant: "secondary" // "primary" | "secondary" | "ghost"
+    property bool selected: false
+    property string tip: ""
 
     focusPolicy: Qt.StrongFocus
     implicitHeight: Theme.controlHeight
@@ -14,6 +16,10 @@ Button {
     bottomPadding: 0
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeBody
+
+    ToolTip.visible: control.tip.length > 0 && control.hovered
+    ToolTip.text: control.tip
+    ToolTip.delay: 400
 
     contentItem: Text {
         text: control.text
@@ -38,13 +44,18 @@ Button {
                 return Theme.accent
             if (control.variant === "ghost")
                 return "transparent"
+            if (control.selected)
+                return Theme.accent
             return control.activeFocus ? Theme.accent : Theme.border
         }
         color: {
             if (control.variant === "primary")
                 return Theme.accent
             if (control.variant === "ghost")
-                return control.hovered ? Theme.bgHover : "transparent"
+                return control.selected ? Theme.accentSelected
+                     : control.hovered ? Theme.bgHover : "transparent"
+            if (control.selected)
+                return control.pressed ? Theme.bgPressed : Theme.accentSelected
             return control.pressed ? Theme.bgPressed
                  : control.hovered ? Theme.bgHover
                  : Theme.bgButton

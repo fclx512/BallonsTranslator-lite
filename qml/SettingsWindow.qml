@@ -4,11 +4,11 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Backend 1.0
-import "components"
 import "pages"
 
 ApplicationWindow {
     id: window
+    objectName: "settingsWindow"
     width: 1040
     height: 720
     minimumWidth: 880
@@ -21,6 +21,12 @@ ApplicationWindow {
 
     property string currentPage: "interface"
     readonly property string currentPageTitle: NavModel.titleFor(currentPage)
+
+    function selectPage(key) {
+        if (window.currentPage === "llm_profile" && key !== "llm_profile")
+            SettingsLlm.flush()
+        window.currentPage = key
+    }
 
     Behavior on color {
         enabled: Theme.animationEnabled
@@ -142,7 +148,7 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: window.currentPage = navDelegate.key
+                                onClicked: window.selectPage(navDelegate.key)
                             }
                         }
                     }
@@ -203,9 +209,32 @@ ApplicationWindow {
                             InterfacePage {
                                 visible: window.currentPage === "interface"
                             }
-                            PlaceholderPage {
-                                visible: window.currentPage !== "interface"
-                                pageTitle: window.currentPageTitle
+                            ProjectPage {
+                                visible: window.currentPage === "project"
+                            }
+                            TypesettingPage {
+                                visible: window.currentPage === "typesetting"
+                            }
+                            AppPage {
+                                visible: window.currentPage === "config_mgmt"
+                            }
+                            WorkbenchPage {
+                                visible: window.currentPage === "workbench_temp"
+                            }
+                            ModelsPage {
+                                visible: window.currentPage === "models"
+                            }
+                            PipelinePage {
+                                visible: window.currentPage === "pipeline"
+                            }
+                            LlmProfilePage {
+                                visible: window.currentPage === "llm_profile"
+                            }
+                            ShortcutsPage {
+                                visible: window.currentPage === "shortcuts"
+                            }
+                            QuickMenusPage {
+                                visible: window.currentPage === "quick_menus"
                             }
                         }
                     }

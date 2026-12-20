@@ -12,6 +12,11 @@ ComboBox {
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeBody
     hoverEnabled: true
+    property string tip: ""
+
+    ToolTip.visible: control.tip.length > 0 && control.hovered
+    ToolTip.text: control.tip
+    ToolTip.delay: 400
 
     background: Rectangle {
         radius: Theme.radiusMd
@@ -88,16 +93,16 @@ ComboBox {
             color: delegateItem.highlighted ? Theme.bgHover : "transparent"
         }
         onClicked: {
-            control.currentIndex = delegateItem.index
-            control.activated(delegateItem.index)
             control.popup.close()
+            control.activated(delegateItem.index)
         }
     }
 
     popup: Popup {
         y: control.height + Theme.space1
         width: control.width
-        implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
+        implicitHeight: Math.min(Math.max(control.count, 1), 10) * Theme.controlHeight
+                        + topPadding + bottomPadding
         padding: Theme.space1
 
         background: Rectangle {
@@ -108,7 +113,6 @@ ComboBox {
         }
         contentItem: ListView {
             clip: true
-            implicitHeight: contentHeight
             model: control.popup.visible ? control.delegateModel : null
             currentIndex: control.highlightedIndex
             boundsBehavior: Flickable.StopAtBounds

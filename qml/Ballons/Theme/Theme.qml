@@ -30,6 +30,10 @@ QtObject {
     readonly property color inverseText: ThemeBridge.inverseText
     readonly property color accentSoft: ThemeBridge.accentSoft
     readonly property color accentSelected: ThemeBridge.accentSelected
+    readonly property color accentDetect: ThemeBridge.accentDetect
+    readonly property color accentOCR: ThemeBridge.accentOCR
+    readonly property color accentInpaint: ThemeBridge.accentInpaint
+    readonly property color accentTranslate: ThemeBridge.accentTranslate
     readonly property color danger: ThemeBridge.danger
     readonly property color success: ThemeBridge.success
     readonly property color warning: ThemeBridge.warning

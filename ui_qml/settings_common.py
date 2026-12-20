@@ -1,0 +1,200 @@
+"""Shared helpers for the QML settings controllers.
+
+Pure-Python helpers only (no QtWidgets / qtpy).  Controllers wrap the real
+``utils.config.pcfg`` so QML and the legacy panel keep a single source of
+truth; every mutating slot writes ``pcfg`` and calls ``save_config()`` unless
+the controller was constructed with ``persist=False`` (smoke / tests).
+"""
+
+from __future__ import annotations
+
+from typing import Iterable
+
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QCoreApplication,
+    QModelIndex,
+    QObject,
+    QUrl,
+    Qt,
+    Slot,
+)
+
+from utils.config import pcfg, save_config
+from utils.logger import logger as LOGGER
+
+
+def translate(context: str, text: str) -> str:
+    return QCoreApplication.translate(context, text)
+
+
+def local_path(value: object) -> str:
+    """Normalise a QML file dialog URL (or plain path) into a local path."""
+    text = str(value or "")
+    if text.startswith("file:"):
+        return QUrl(text).toLocalFile()
+    if text.startswith("qrc:"):
+        return ""
+    return text
+
+
+class BaseSettingsController(QObject):
+    """Common save/persist plumbing shared by the page controllers."""
+
+    def __init__(self, persist: bool = True, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._persist = bool(persist)
+
+    def _save(self) -> None:
+        if not self._persist:
+            return
+        try:
+            save_config()
+        except Exception as exc:  # keep QML responsive; log the failure
+            LOGGER.error(f"QML settings save failed: {exc}")
+
+
+class StringListModel(QAbstractListModel):
+    """Read-only string option list with a ``modelData`` role.
+
+    Used for dynamically generated option lists (detectors, profiles, sizes)
+    so QML never receives a whole Python list property as ``model``.
+    """
+
+    ValueRole = int(Qt.ItemDataRole.UserRole) + 1
+
+    def __init__(self, values: Iterable[str] | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self._values: list[str] = []
+        if values:
+            self._values = [str(v) for v in values]
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._values)
+
+    def roleNames(self):
+        return {self.ValueRole: b"modelData"}
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._values)):
+            return None
+        if role in (Qt.ItemDataRole.DisplayRole, self.ValueRole):
+            return self._values[index.row()]
+        return None
+
+    def values(self) -> list[str]:
+        return list(self._values)
+
+    def set_values(self, values: Iterable[str]) -> None:
+        new_values = [str(v) for v in values]
+        if new_values == self._values:
+            return
+        self.beginResetModel()
+        self._values = new_values
+        self.endResetModel()
+
+    def index_of(self, value: str) -> int:
+        try:
+            return self._values.index(str(value))
+        except ValueError:
+            return 0
+
+    @Slot(int, result=str)
+    def textAt(self, index: int) -> str:
+        if 0 <= index < len(self._values):
+            return self._values[index]
+        return ""
+
+
+__all__ = [
+    "BaseSettingsController",
+    "StringListModel",
+    "local_path",
+    "pcfg",
+    "save_config",
+    "translate",
+]
+
+_LAZY_REGISTRY_READY = False
+
+
+def ensure_lazy_registry() -> None:
+    """Populate module registries from AST metadata (no heavy imports)."""
+    global _LAZY_REGISTRY_READY
+    if _LAZY_REGISTRY_READY:
+        return
+    _LAZY_REGISTRY_READY = True
+    try:
+        from utils.lazy_registry import init_lazy_module_registries
+
+        init_lazy_module_registries()
+        _register_base_module_specs()
+    except Exception as exc:  # keep UI usable with empty option lists
+        LOGGER.warning(f"Lazy module registry scan failed: {exc}")
+
+
+def _register_base_module_specs() -> None:
+    """Add the two modules registered inside ``base.py`` files.
+
+    ``utils.lazy_registry`` only scans ``trans_*.py`` / ``inpaint_*.py`` etc.;
+    ``TransNone`` and ``lama_large_512px`` live in the package base modules
+    (which import torch/PyQt at runtime, so they are represented by a lazy
+    ``ModuleSpec`` here).  Without them the Pipeline dropdown would silently
+    drop the default ``None`` translator and ``lama_large_512px`` inpainter.
+    """
+    from utils.registries import INPAINTERS, TRANSLATORS
+    from utils.registry import ModuleSpec
+
+    if "None" not in TRANSLATORS.module_dict:
+        TRANSLATORS.register_lazy_module(
+            ModuleSpec(
+                key="None",
+                import_path="modules.translators.base",
+                class_name="TransNone",
+                module_type="translator",
+                params={"description": "Return existing translation"},
+            )
+        )
+    if "lama_large_512px" not in INPAINTERS.module_dict:
+        INPAINTERS.register_lazy_module(
+            ModuleSpec(
+                key="lama_large_512px",
+                import_path="modules.inpaint.base",
+                class_name="LamaLarge",
+                module_type="inpainter",
+                params={
+                    "inpaint_size": {
+                        "type": "selector",
+                        "options": [512, 768, 1024, 1536, 2048],
+                        "value": 1536,
+                        "description": "Maximum image dimension for inpainting (larger images are resized)",
+                    },
+                    "device": {
+                        "type": "selector",
+                        "options": ["cpu"],
+                        "value": "cpu",
+                    },
+                    "precision": {
+                        "type": "selector",
+                        "options": ["fp32", "bf16"],
+                        "value": "fp32",
+                        "description": "Model precision (bf16 is faster on supported GPUs, fp32 is more compatible)",
+                    },
+                },
+                download_file_list=[
+                    {
+                        "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting/resolve/main/lama_large_512px.ckpt",
+                        "sha256_pre_calculated": "11d30fbb3000fb2eceae318b75d9ced9229d99ae990a7f8b3ac35c8d31f2c935",
+                        "files": "data/models/lama_large_512px.ckpt",
+                    }
+                ],
+                requires_packages=["torch"],
+            )
+        )
+
+
+def module_registry(stage: str):
+    ensure_lazy_registry()
+    from utils.registries import MODULETYPE_TO_REGISTRIES
+
+    return MODULETYPE_TO_REGISTRIES.get(stage)

@@ -6,6 +6,7 @@ import "../components"
 
 ColumnLayout {
     id: page
+    objectName: "interfacePage"
     spacing: Theme.space4
     Layout.fillWidth: true
 
@@ -124,6 +125,71 @@ ColumnLayout {
             AppCheckBox {
                 checked: Settings.showDecorationsDuringDrag
                 onClicked: Settings.setShowDecorationsDuringDrag(checked)
+            }
+        }
+
+        SettingRow {
+            label: qsTranslate("ConfigPanel", "Undo Steps Limit")
+            note: qsTranslate("ConfigPanel", "<p>Maximum number of undo steps kept per page. <b>0</b> means unlimited. Applies to both the text and drawing histories; the oldest steps are dropped first once the limit is reached. Changing the limit applies right away if the history is empty, otherwise after the next page switch.</p>")
+
+            AppNumberField {
+                objectName: "undoLimitField"
+                minimum: 0
+                maximum: 500
+                fieldValue: Settings.undoStepsLimit
+                onValueEdited: function(newValue) {
+                    Settings.setUndoStepsLimit(newValue)
+                }
+            }
+        }
+
+        SettingRow {
+            label: qsTranslate("ConfigPanel", "Region Re-detect Detector")
+            note: qsTranslate("ConfigPanel", "<p>Detector used by the bottom-bar <b>region re-detect</b> tool: drag a box on the canvas and detection + OCR run inside it only. Its point is to run a <b>different</b> detector than the pipeline's, so it is not tied to the bottom-bar selector.</p><p><b>PP-OCRv6</b> is the recommended value: a small crop is fed at native resolution, which makes it noticeably finer at catching text a whole-page pass misses.</p>")
+
+            AppComboBox {
+                objectName: "redetectDetectorCombo"
+                Layout.preferredWidth: Theme.comboWidthMedium
+                model: Settings.redetectDetectorsModel
+                currentIndex: Settings.redetectDetector
+                onActivated: function(index) {
+                    Settings.setRedetectDetector(index)
+                }
+            }
+        }
+
+        SettingRow {
+            label: qsTranslate("ConfigPanel", "Region Re-detect Device")
+            note: qsTranslate("ConfigPanel", "<p>Device the region re-detect detector runs on. <b>CPU</b> is the default: this workload is one small crop at a time, and a GPU (CUDA) session costs several hundred MB of memory that cannot be reclaimed afterwards, for only ~20 ms less per gesture.</p><p>Pick <b>GPU</b> only if the CPU feels too slow.</p>")
+
+            AppComboBox {
+                objectName: "redetectDeviceCombo"
+                Layout.preferredWidth: Theme.comboWidthMedium
+                model: Settings.redetectDevicesModel
+                currentIndex: Settings.redetectDevice
+                onActivated: function(index) {
+                    Settings.setRedetectDevice(index)
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        Layout.fillWidth: true
+        title: qsTranslate("ConfigPanel", "Original Compare")
+
+        SettingRow {
+            label: qsTranslate("ConfigPanel", "Original Compare Preset")
+            note: qsTranslate("ConfigPanel", "<p>Background opacity level when using the <b>Original Compare</b> shortcut. Lower values show more of the original image beneath the translation.</p>")
+
+            AppNumberField {
+                objectName: "originalCompareField"
+                minimum: 0
+                maximum: 99
+                fieldValue: Settings.originalTransparencyPreset
+                onValueEdited: function(newValue) {
+                    Settings.setOriginalTransparencyPreset(newValue)
+                }
             }
         }
     }

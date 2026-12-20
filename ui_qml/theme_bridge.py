@@ -253,6 +253,22 @@ class ThemeBridge(QObject):
         return self._color("@inverseTextColor", "#ffffff")
 
     @Property(QColor, notify=changed)
+    def accentDetect(self) -> QColor:
+        return self._color("@accentDetect", "#1e93e5")
+
+    @Property(QColor, notify=changed)
+    def accentOCR(self) -> QColor:
+        return self._color("@accentOCR", "#27ae60")
+
+    @Property(QColor, notify=changed)
+    def accentInpaint(self) -> QColor:
+        return self._color("@accentInpaint", "#8e44ad")
+
+    @Property(QColor, notify=changed)
+    def accentTranslate(self) -> QColor:
+        return self._color("@accentTranslate", "#e67e22")
+
+    @Property(QColor, notify=changed)
     def accentSoft(self) -> QColor:
         return parse_css_color(self._raw("@accentPrimary20"), "#1f1f1f")
 

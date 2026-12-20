@@ -13,11 +13,13 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from utils.config import pcfg, save_config
 from utils.logger import logger as LOGGER
 
+from .settings_common import BaseSettingsController, StringListModel, module_registry
+
 _ANIMATION_INDEX_TO_FPS = {0: 0, 1: 60, 2: 30, 3: -1}
 _ANIMATION_FPS_TO_INDEX = {0: 0, 60: 1, 30: 2, -1: 3}
 
 
-class SettingsController(QObject):
+class SettingsController(BaseSettingsController):
     themeFamilyChanged = Signal()
     darkModeChanged = Signal()
     animationModeChanged = Signal()
@@ -27,13 +29,24 @@ class SettingsController(QObject):
     showTagBadgeChanged = Signal()
     clipTextOverflowChanged = Signal()
     showDecorationsDuringDragChanged = Signal()
+    undoStepsLimitChanged = Signal()
+    redetectDetectorChanged = Signal()
+    redetectDeviceChanged = Signal()
+    originalTransparencyPresetChanged = Signal()
 
     def __init__(self, theme, persist: bool = True, parent: QObject | None = None):
-        super().__init__(parent)
+        super().__init__(persist, parent)
         self._theme = theme
-        self._persist = bool(persist)
         self._theme.apply_theme(self.themeFamily, bool(pcfg.darkmode))
         self._theme.set_animation_enabled(int(getattr(pcfg, "animation_fps", 0)) >= 0)
+        self._detector_model = StringListModel(self._detector_keys())
+        self._device_model = StringListModel(["CPU", "GPU"])
+
+    def _detector_keys(self) -> list[str]:
+        registry = module_registry("textdetector")
+        if registry is None:
+            return ["ppocrv6_onnx"]
+        return list(registry.module_dict.keys())
 
     # ── helpers ───────────────────────────────────────────────
 
@@ -174,4 +187,77 @@ class SettingsController(QObject):
             return
         pcfg.show_decorations_during_drag = enabled
         self.showDecorationsDuringDragChanged.emit()
+        self._save()
+
+    # ── placeholder / remaining canvas fields (Interface page) ──
+
+    @Property("QVariant", constant=True)
+    def redetectDetectorsModel(self):
+        return self._detector_model
+
+    @Property("QVariant", constant=True)
+    def redetectDevicesModel(self):
+        return self._device_model
+
+    @Property(int, notify=undoStepsLimitChanged)
+    def undoStepsLimit(self) -> int:
+        return int(getattr(pcfg, "undo_steps_limit", 0))
+
+    @Slot(int)
+    def setUndoStepsLimit(self, value: int) -> None:
+        try:
+            value = max(0, min(500, int(value)))
+        except (TypeError, ValueError):
+            return
+        if value == int(getattr(pcfg, "undo_steps_limit", 0)):
+            return
+        pcfg.undo_steps_limit = value
+        self.undoStepsLimitChanged.emit()
+        self._save()
+
+    @Property(int, notify=redetectDetectorChanged)
+    def redetectDetector(self) -> int:
+        return self._detector_model.index_of(
+            str(getattr(pcfg, "region_redetect_detector", ""))
+        )
+
+    @Slot(int)
+    def setRedetectDetector(self, index: int) -> None:
+        keys = self._detector_model.values()
+        if not (0 <= int(index) < len(keys)):
+            return
+        key = keys[int(index)]
+        if key == str(getattr(pcfg, "region_redetect_detector", "")):
+            return
+        pcfg.region_redetect_detector = key
+        self.redetectDetectorChanged.emit()
+        self._save()
+
+    @Property(int, notify=redetectDeviceChanged)
+    def redetectDevice(self) -> int:
+        return 1 if str(getattr(pcfg, "region_redetect_device", "cpu")).lower() == "cuda" else 0
+
+    @Slot(int)
+    def setRedetectDevice(self, index: int) -> None:
+        value = "cuda" if int(index) == 1 else "cpu"
+        if value == str(getattr(pcfg, "region_redetect_device", "cpu")).lower():
+            return
+        pcfg.region_redetect_device = value
+        self.redetectDeviceChanged.emit()
+        self._save()
+
+    @Property(int, notify=originalTransparencyPresetChanged)
+    def originalTransparencyPreset(self) -> int:
+        return int(getattr(pcfg, "original_transparency_preset", 20))
+
+    @Slot(int)
+    def setOriginalTransparencyPreset(self, value: int) -> None:
+        try:
+            value = max(0, min(99, int(value)))
+        except (TypeError, ValueError):
+            return
+        if value == int(getattr(pcfg, "original_transparency_preset", 20)):
+            return
+        pcfg.original_transparency_preset = value
+        self.originalTransparencyPresetChanged.emit()
         self._save()

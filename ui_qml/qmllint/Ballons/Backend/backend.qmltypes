@@ -27,6 +27,10 @@ Module {
         Property { name: "textDisabled"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "accent"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "inverseText"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "accentDetect"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "accentOCR"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "accentInpaint"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "accentTranslate"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "accentSoft"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "accentSelected"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "danger"; type: "QColor"; isReadonly: true; notify: "changed" }
@@ -97,6 +101,12 @@ Module {
         Property { name: "showTagBadge"; type: "bool"; isReadonly: true; notify: "showTagBadgeChanged" }
         Property { name: "clipTextOverflow"; type: "bool"; isReadonly: true; notify: "clipTextOverflowChanged" }
         Property { name: "showDecorationsDuringDrag"; type: "bool"; isReadonly: true; notify: "showDecorationsDuringDragChanged" }
+        Property { name: "redetectDetectorsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "redetectDevicesModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "undoStepsLimit"; type: "int"; isReadonly: true; notify: "undoStepsLimitChanged" }
+        Property { name: "redetectDetector"; type: "int"; isReadonly: true; notify: "redetectDetectorChanged" }
+        Property { name: "redetectDevice"; type: "int"; isReadonly: true; notify: "redetectDeviceChanged" }
+        Property { name: "originalTransparencyPreset"; type: "int"; isReadonly: true; notify: "originalTransparencyPresetChanged" }
         Signal { name: "themeFamilyChanged" }
         Signal { name: "darkModeChanged" }
         Signal { name: "animationModeChanged" }
@@ -106,6 +116,10 @@ Module {
         Signal { name: "showTagBadgeChanged" }
         Signal { name: "clipTextOverflowChanged" }
         Signal { name: "showDecorationsDuringDragChanged" }
+        Signal { name: "undoStepsLimitChanged" }
+        Signal { name: "redetectDetectorChanged" }
+        Signal { name: "redetectDeviceChanged" }
+        Signal { name: "originalTransparencyPresetChanged" }
         Method {
             name: "setThemeFamily"
             Parameter { name: "arg0"; type: "int" }
@@ -142,6 +156,22 @@ Module {
             name: "setShowDecorationsDuringDrag"
             Parameter { name: "arg0"; type: "bool" }
         }
+        Method {
+            name: "setUndoStepsLimit"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setRedetectDetector"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setRedetectDevice"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setOriginalTransparencyPreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
     }
     Component {
         file: "ui_qml/nav_model.py"
@@ -153,6 +183,866 @@ Module {
             name: "titleFor"
             type: "QString"
             Parameter { name: "arg0"; type: "QString" }
+        }
+    }
+    Component {
+        file: "ui_qml/settings_project.py"
+        name: "ProjectController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsProject 1.0"]
+        Property { name: "openRecentOnStartup"; type: "bool"; isReadonly: true; notify: "openRecentOnStartupChanged" }
+        Property { name: "imgsaveFormat"; type: "int"; isReadonly: true; notify: "imgsaveFormatChanged" }
+        Property { name: "imgsaveAutoFormat"; type: "bool"; isReadonly: true; notify: "imgsaveAutoFormatChanged" }
+        Property { name: "qualityEditable"; type: "bool"; isReadonly: true; notify: "qualityEditableChanged" }
+        Property { name: "imgsaveQuality"; type: "int"; isReadonly: true; notify: "imgsaveQualityChanged" }
+        Property { name: "intermediateFormat"; type: "int"; isReadonly: true; notify: "intermediateFormatChanged" }
+        Property { name: "batchBackupVersions"; type: "int"; isReadonly: true; notify: "batchBackupVersionsChanged" }
+        Property { name: "autoCleanTempProjects"; type: "bool"; isReadonly: true; notify: "autoCleanTempProjectsChanged" }
+        Signal { name: "openRecentOnStartupChanged" }
+        Signal { name: "imgsaveFormatChanged" }
+        Signal { name: "imgsaveAutoFormatChanged" }
+        Signal { name: "imgsaveQualityChanged" }
+        Signal { name: "qualityEditableChanged" }
+        Signal { name: "intermediateFormatChanged" }
+        Signal { name: "batchBackupVersionsChanged" }
+        Signal { name: "autoCleanTempProjectsChanged" }
+        Method {
+            name: "setOpenRecentOnStartup"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setImgsaveFormat"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setImgsaveAutoFormat"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setImgsaveQuality"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setIntermediateFormat"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setBatchBackupVersions"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setAutoCleanTempProjects"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+    }
+    Component {
+        file: "ui_qml/settings_typesetting.py"
+        name: "TypesettingController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsTypesetting 1.0"]
+        Property { name: "applyStatus"; type: "QString"; isReadonly: true; notify: "applyStatusChanged" }
+        Property { name: "letFntsizeFlag"; type: "int"; isReadonly: true; notify: "letFntsizeFlagChanged" }
+        Property { name: "letFntstrokeFlag"; type: "int"; isReadonly: true; notify: "letFntstrokeFlagChanged" }
+        Property { name: "letAlignmentFlag"; type: "int"; isReadonly: true; notify: "letAlignmentFlagChanged" }
+        Property { name: "letWritingModeFlag"; type: "int"; isReadonly: true; notify: "letWritingModeFlagChanged" }
+        Property { name: "letFamilyFlag"; type: "int"; isReadonly: true; notify: "letFamilyFlagChanged" }
+        Property { name: "letFntcolorFlag"; type: "int"; isReadonly: true; notify: "letFntcolorFlagChanged" }
+        Property { name: "maxFontSize"; type: "int"; isReadonly: true; notify: "maxFontSizeChanged" }
+        Property { name: "letUppercase"; type: "bool"; isReadonly: true; notify: "letUppercaseChanged" }
+        Property { name: "autoSqueezeAfterRun"; type: "bool"; isReadonly: true; notify: "autoSqueezeAfterRunChanged" }
+        Property { name: "strokeAutoFollow"; type: "bool"; isReadonly: true; notify: "strokeAutoFollowChanged" }
+        Property { name: "letAutolayout"; type: "bool"; isReadonly: true; notify: "letAutolayoutChanged" }
+        Property { name: "bubbleMargin"; type: "double"; isReadonly: true; notify: "bubbleMarginChanged" }
+        Property { name: "consistentDialogueSize"; type: "bool"; isReadonly: true; notify: "consistentDialogueSizeChanged" }
+        Property { name: "fontSizePresets"; type: "QString"; isReadonly: true; notify: "fontSizePresetsChanged" }
+        Property { name: "lineSpacingPresets"; type: "QString"; isReadonly: true; notify: "lineSpacingPresetsChanged" }
+        Property { name: "letterSpacingPresets"; type: "QString"; isReadonly: true; notify: "letterSpacingPresetsChanged" }
+        Property { name: "opacityPresets"; type: "QString"; isReadonly: true; notify: "opacityPresetsChanged" }
+        Property { name: "quickInsertCharacters"; type: "QString"; isReadonly: true; notify: "quickInsertCharactersChanged" }
+        Property { name: "symbolKeyboardSourceOnly"; type: "bool"; isReadonly: true; notify: "symbolKeyboardSourceOnlyChanged" }
+        Property { name: "punctuationPosition"; type: "int"; isReadonly: true; notify: "punctuationPositionChanged" }
+        Property { name: "compactPunctuation"; type: "bool"; isReadonly: true; notify: "compactPunctuationChanged" }
+        Property { name: "halfwidthCornerBrackets"; type: "bool"; isReadonly: true; notify: "halfwidthCornerBracketsChanged" }
+        Property { name: "halfwidthHorizontal"; type: "bool"; isReadonly: true; notify: "halfwidthHorizontalChanged" }
+        Property { name: "autoTateChuYoko"; type: "bool"; isReadonly: true; notify: "autoTateChuYokoChanged" }
+        Property { name: "tcyMaxLength"; type: "int"; isReadonly: true; notify: "tcyMaxLengthChanged" }
+        Property { name: "tcyNumbers"; type: "bool"; isReadonly: true; notify: "tcyNumbersChanged" }
+        Property { name: "tcyLetters"; type: "bool"; isReadonly: true; notify: "tcyLettersChanged" }
+        Property { name: "tcyAdditionalChars"; type: "QString"; isReadonly: true; notify: "tcyAdditionalCharsChanged" }
+        Signal { name: "fontSettingsChanged" }
+        Signal { name: "letFntsizeFlagChanged" }
+        Signal { name: "letFntstrokeFlagChanged" }
+        Signal { name: "letAlignmentFlagChanged" }
+        Signal { name: "letWritingModeFlagChanged" }
+        Signal { name: "letFamilyFlagChanged" }
+        Signal { name: "letFntcolorFlagChanged" }
+        Signal { name: "maxFontSizeChanged" }
+        Signal { name: "letUppercaseChanged" }
+        Signal { name: "autoSqueezeAfterRunChanged" }
+        Signal { name: "strokeAutoFollowChanged" }
+        Signal { name: "letAutolayoutChanged" }
+        Signal { name: "bubbleMarginChanged" }
+        Signal { name: "consistentDialogueSizeChanged" }
+        Signal { name: "fontSizePresetsChanged" }
+        Signal { name: "lineSpacingPresetsChanged" }
+        Signal { name: "letterSpacingPresetsChanged" }
+        Signal { name: "opacityPresetsChanged" }
+        Signal { name: "quickInsertCharactersChanged" }
+        Signal { name: "symbolKeyboardSourceOnlyChanged" }
+        Signal { name: "punctuationPositionChanged" }
+        Signal { name: "compactPunctuationChanged" }
+        Signal { name: "halfwidthCornerBracketsChanged" }
+        Signal { name: "halfwidthHorizontalChanged" }
+        Signal { name: "autoTateChuYokoChanged" }
+        Signal { name: "tcyMaxLengthChanged" }
+        Signal { name: "tcyNumbersChanged" }
+        Signal { name: "tcyLettersChanged" }
+        Signal { name: "tcyAdditionalCharsChanged" }
+        Signal { name: "applyStatusChanged" }
+        Method {
+            name: "setLetFntsizeFlag"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setLetFntstrokeFlag"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setLetAlignmentFlag"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setLetWritingModeFlag"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setLetFamilyFlag"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setLetFntcolorFlag"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setMaxFontSize"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setLetUppercase"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setAutoSqueezeAfterRun"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setStrokeAutoFollow"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setLetAutolayout"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setBubbleMargin"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setConsistentDialogueSize"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setFontSizePresets"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setLineSpacingPresets"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setLetterSpacingPresets"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setOpacityPresets"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setQuickInsertCharacters"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSymbolKeyboardSourceOnly"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setPunctuationPosition"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setCompactPunctuation"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setHalfwidthCornerBrackets"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setHalfwidthHorizontal"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setAutoTateChuYoko"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setTcyMaxLength"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setTcyNumbers"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setTcyLetters"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setTcyAdditionalChars"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "applyAutoTateChuYoko" }
+    }
+    Component {
+        file: "ui_qml/settings_typesetting.py"
+        name: "FontExclusionController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsFonts 1.0"]
+        Property { name: "availableModel"; type: "QVariant"; isReadonly: true; notify: "availableChanged" }
+        Property { name: "excludedModel"; type: "QVariant"; isReadonly: true; notify: "excludedChanged" }
+        Property { name: "messageTitle"; type: "QString"; isReadonly: true; notify: "messageChanged" }
+        Property { name: "messageText"; type: "QString"; isReadonly: true; notify: "messageChanged" }
+        Property { name: "confirmVisible"; type: "bool"; isReadonly: true; notify: "confirmChanged" }
+        Property { name: "confirmTitle"; type: "QString"; isReadonly: true; notify: "confirmChanged" }
+        Property { name: "confirmText"; type: "QString"; isReadonly: true; notify: "confirmChanged" }
+        Property { name: "searchText"; type: "QString"; isReadonly: true; notify: "availableChanged" }
+        Signal { name: "availableChanged" }
+        Signal { name: "excludedChanged" }
+        Signal { name: "messageChanged" }
+        Signal { name: "confirmChanged" }
+        Signal { name: "fontExclusionChanged" }
+        Method { name: "prepareDialog" }
+        Method {
+            name: "setSearchText"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setAvailableChecked"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method {
+            name: "setExcludedChecked"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method { name: "hideSelected" }
+        Method { name: "showSelected" }
+        Method { name: "clearMessage" }
+        Method { name: "addLegacyFonts" }
+        Method { name: "simplify" }
+        Method { name: "confirmSimplify" }
+        Method { name: "cancelSimplify" }
+        Method { name: "acceptDialog" }
+        Method { name: "cancelDialog" }
+    }
+    Component {
+        file: "ui_qml/settings_app.py"
+        name: "AppController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsApp 1.0"]
+        Property { name: "checkUpdateOnStartup"; type: "bool"; isReadonly: true; notify: "checkUpdateOnStartupChanged" }
+        Property { name: "currentVersion"; type: "QString"; isReadonly: true }
+        Property { name: "latestVersion"; type: "QString"; isReadonly: true; notify: "latestVersionChanged" }
+        Property { name: "updateChecking"; type: "bool"; isReadonly: true; notify: "updateCheckingChanged" }
+        Property { name: "statusMessage"; type: "QString"; isReadonly: true; notify: "statusMessageChanged" }
+        Property { name: "photoshopPath"; type: "QString"; isReadonly: true; notify: "photoshopPathChanged" }
+        Property { name: "dialogFolderUrl"; type: "QString"; isReadonly: true }
+        Property { name: "workbenchConfirmCostly"; type: "bool"; isReadonly: true; notify: "workbenchConfirmCostlyChanged" }
+        Property { name: "exportExcludeApiKeys"; type: "bool"; isReadonly: true; notify: "exportExcludeApiKeysChanged" }
+        Property { name: "helpAnimStatus"; type: "QString"; isReadonly: true; notify: "helpAnimStatusChanged" }
+        Property { name: "helpAnimTotal"; type: "int"; isReadonly: true; notify: "helpAnimStatusChanged" }
+        Property { name: "helpAnimBusy"; type: "bool"; isReadonly: true; notify: "helpAnimBusyChanged" }
+        Property { name: "helpAnimRestoreEnabled"; type: "bool"; isReadonly: true; notify: "helpAnimStatusChanged" }
+        Property { name: "helpAnimError"; type: "QString"; isReadonly: true; notify: "helpAnimErrorChanged" }
+        Signal { name: "checkUpdateOnStartupChanged" }
+        Signal { name: "photoshopPathChanged" }
+        Signal { name: "workbenchConfirmCostlyChanged" }
+        Signal { name: "exportExcludeApiKeysChanged" }
+        Signal { name: "latestVersionChanged" }
+        Signal { name: "updateCheckingChanged" }
+        Signal { name: "statusMessageChanged" }
+        Signal { name: "helpAnimStatusChanged" }
+        Signal { name: "helpAnimBusyChanged" }
+        Signal { name: "helpAnimErrorChanged" }
+        Method {
+            name: "setCheckUpdateOnStartup"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method { name: "checkUpdate" }
+        Method {
+            name: "_on_update_checked"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Method {
+            name: "_on_update_failed"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "checkCommitUpdates" }
+        Method {
+            name: "setPhotoshopPath"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setWorkbenchConfirmCostly"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setExportExcludeApiKeys"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "exportConfig"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "importConfig"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "startRegenHelpAnim" }
+        Method { name: "_on_help_stdout" }
+        Method { name: "_on_help_stderr" }
+        Method {
+            name: "_on_help_finished"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QProcess::ExitStatus" }
+        }
+        Method { name: "restoreHelpAnim" }
+    }
+    Component {
+        file: "ui_qml/settings_workbench.py"
+        name: "WorkbenchController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsWorkbench 1.0"]
+        Property { name: "mergeOversizePercent"; type: "int"; isReadonly: true; notify: "mergeOversizeRatioChanged" }
+        Signal { name: "mergeOversizeRatioChanged" }
+        Method {
+            name: "setMergeOversizePercent"
+            Parameter { name: "arg0"; type: "int" }
+        }
+    }
+    Component {
+        file: "ui_qml/settings_models.py"
+        name: "ModelsController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsModels 1.0"]
+        Property { name: "loadModelOnDemand"; type: "bool"; isReadonly: true; notify: "loadModelOnDemandChanged" }
+        Property { name: "emptyRuncache"; type: "bool"; isReadonly: true; notify: "emptyRuncacheChanged" }
+        Property { name: "operationStatus"; type: "QString"; isReadonly: true; notify: "operationStatusChanged" }
+        Property { name: "networkGithubPreset"; type: "int"; isReadonly: true; notify: "networkGithubPresetChanged" }
+        Property { name: "networkPipPreset"; type: "int"; isReadonly: true; notify: "networkPipPresetChanged" }
+        Property { name: "networkGithubCustom"; type: "QString"; isReadonly: true; notify: "networkGithubCustomChanged" }
+        Property { name: "networkPipCustom"; type: "QString"; isReadonly: true; notify: "networkPipCustomChanged" }
+        Property { name: "networkPipExtra"; type: "QString"; isReadonly: true; notify: "networkPipExtraChanged" }
+        Property { name: "networkHfEndpoint"; type: "QString"; isReadonly: true; notify: "networkHfEndpointChanged" }
+        Property { name: "networkAdvanced"; type: "bool"; isReadonly: true; notify: "networkAdvancedChanged" }
+        Property { name: "filesModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "filesStatus"; type: "QString"; isReadonly: true; notify: "filesChanged" }
+        Property { name: "canDownload"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "canCancel"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "canDelete"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "canOpenFolder"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "deleteConfirmTitle"; type: "QString"; isReadonly: true; notify: "filesChanged" }
+        Property { name: "deleteConfirmText"; type: "QString"; isReadonly: true; notify: "filesChanged" }
+        Signal { name: "loadModelOnDemandChanged" }
+        Signal { name: "emptyRuncacheChanged" }
+        Signal { name: "operationStatusChanged" }
+        Signal { name: "filesChanged" }
+        Signal { name: "actionsChanged" }
+        Signal { name: "networkGithubPresetChanged" }
+        Signal { name: "networkPipPresetChanged" }
+        Signal { name: "networkGithubCustomChanged" }
+        Signal { name: "networkPipCustomChanged" }
+        Signal { name: "networkPipExtraChanged" }
+        Signal { name: "networkHfEndpointChanged" }
+        Signal { name: "networkAdvancedChanged" }
+        Method {
+            name: "setLoadModelOnDemand"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setEmptyRuncache"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method { name: "unloadAllModels" }
+        Method { name: "releaseMemory" }
+        Method {
+            name: "setNetworkGithubPreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setNetworkPipPreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setNetworkGithubCustom"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setNetworkPipCustom"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setNetworkPipExtra"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setNetworkHfEndpoint"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setNetworkAdvanced"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method { name: "prepareNetworkDialog" }
+        Method { name: "resetNetworkDefaults" }
+        Method { name: "quickSetupChina" }
+        Method { name: "saveNetworkSettings" }
+        Method { name: "refreshFiles" }
+        Method {
+            name: "setFileChecked"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "bool" }
+        }
+        Method { name: "downloadSelected" }
+        Method {
+            name: "_on_task_status"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "_on_task_progress"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "int" }
+            Parameter { name: "arg3"; type: "int" }
+        }
+        Method {
+            name: "_on_task_done"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "bool" }
+            Parameter { name: "arg3"; type: "bool" }
+        }
+        Method { name: "cancelSelected" }
+        Method { name: "openSelectedFolder" }
+        Method { name: "deleteSelected" }
+        Method { name: "confirmDeleteSelected" }
+        Method { name: "cancelDeleteSelected" }
+    }
+    Component {
+        file: "ui_qml/settings_pipeline.py"
+        name: "PipelineController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsPipeline 1.0"]
+        Property { name: "paramStatus"; type: "QString"; isReadonly: true; notify: "paramStatusChanged" }
+        Property { name: "detectModuleOptions"; type: "QVariant"; isReadonly: true }
+        Property { name: "ocrModuleOptions"; type: "QVariant"; isReadonly: true }
+        Property { name: "inpaintModuleOptions"; type: "QVariant"; isReadonly: true }
+        Property { name: "translatorModuleOptions"; type: "QVariant"; isReadonly: true }
+        Property { name: "detectParamsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "ocrParamsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "inpaintParamsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "translatorParamsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "translatorProfileOptions"; type: "QVariant"; isReadonly: true }
+        Property { name: "detectModuleIndex"; type: "int"; isReadonly: true; notify: "detectModuleIndexChanged" }
+        Property { name: "ocrModuleIndex"; type: "int"; isReadonly: true; notify: "ocrModuleIndexChanged" }
+        Property { name: "inpaintModuleIndex"; type: "int"; isReadonly: true; notify: "inpaintModuleIndexChanged" }
+        Property { name: "translatorModuleIndex"; type: "int"; isReadonly: true; notify: "translatorModuleIndexChanged" }
+        Property { name: "detectIntro"; type: "QString"; isReadonly: true; notify: "detectIntroChanged" }
+        Property { name: "ocrIntro"; type: "QString"; isReadonly: true; notify: "ocrIntroChanged" }
+        Property { name: "inpaintIntro"; type: "QString"; isReadonly: true; notify: "inpaintIntroChanged" }
+        Property { name: "translatorIntro"; type: "QString"; isReadonly: true; notify: "translatorIntroChanged" }
+        Property { name: "translatorProfileIndex"; type: "int"; isReadonly: true; notify: "translatorProfileChanged" }
+        Property { name: "translatorHasProfile"; type: "bool"; isReadonly: true; notify: "translatorProfileChanged" }
+        Property { name: "ocrManageProfiles"; type: "bool"; isReadonly: true; notify: "ocrManageProfilesChanged" }
+        Signal { name: "detectModuleIndexChanged" }
+        Signal { name: "detectModuleChanged" }
+        Signal { name: "detectIntroChanged" }
+        Signal { name: "detectParamsChanged" }
+        Signal { name: "ocrModuleIndexChanged" }
+        Signal { name: "ocrModuleChanged" }
+        Signal { name: "ocrIntroChanged" }
+        Signal { name: "ocrParamsChanged" }
+        Signal { name: "ocrManageProfilesChanged" }
+        Signal { name: "inpaintModuleIndexChanged" }
+        Signal { name: "inpaintModuleChanged" }
+        Signal { name: "inpaintIntroChanged" }
+        Signal { name: "inpaintParamsChanged" }
+        Signal { name: "translatorModuleIndexChanged" }
+        Signal { name: "translatorModuleChanged" }
+        Signal { name: "translatorIntroChanged" }
+        Signal { name: "translatorParamsChanged" }
+        Signal { name: "translatorProfileChanged" }
+        Signal { name: "paramStatusChanged" }
+        Method {
+            name: "triggerParamButton"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "flushParam"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method { name: "refreshProfiles" }
+        Method {
+            name: "setModule"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "setProfile"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "setParamText"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "setParamBool"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "bool" }
+        }
+        Method {
+            name: "setParamOption"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "int" }
+        }
+        Method {
+            name: "setParamGroup"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "bool" }
+        }
+        Method {
+            name: "setParamIntSlider"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "int" }
+        }
+    }
+    Component {
+        file: "ui_qml/settings_llm.py"
+        name: "LlmProfileController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsLlm 1.0"]
+        Property { name: "profileModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "profileCount"; type: "int"; isReadonly: true; notify: "modelChanged" }
+        Property { name: "activeProfileName"; type: "QString"; isReadonly: true; notify: "modelChanged" }
+        Property { name: "messageTitle"; type: "QString"; isReadonly: true; notify: "messageChanged" }
+        Property { name: "messageText"; type: "QString"; isReadonly: true; notify: "messageChanged" }
+        Property { name: "pickerVisible"; type: "bool"; isReadonly: true; notify: "pickerChanged" }
+        Property { name: "pickerTitle"; type: "QString"; isReadonly: true; notify: "pickerChanged" }
+        Property { name: "pickerModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "listEditorVisible"; type: "bool"; isReadonly: true; notify: "listEditorChanged" }
+        Property { name: "listEditorTitle"; type: "QString"; isReadonly: true; notify: "listEditorChanged" }
+        Property { name: "listEditorModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "reasoningDefaultLabel"; type: "QString"; isReadonly: true }
+        Property { name: "modelLabel"; type: "QString"; isReadonly: true }
+        Property { name: "imageModelLabel"; type: "QString"; isReadonly: true }
+        Property { name: "hostLabel"; type: "QString"; isReadonly: true }
+        Property { name: "apiKeyLabel"; type: "QString"; isReadonly: true }
+        Property { name: "imageEndpointLabel"; type: "QString"; isReadonly: true }
+        Property { name: "textBadgeLabel"; type: "QString"; isReadonly: true }
+        Property { name: "visionBadgeLabel"; type: "QString"; isReadonly: true }
+        Property { name: "imageBadgeLabel"; type: "QString"; isReadonly: true }
+        Property { name: "connectionTitle"; type: "QString"; isReadonly: true }
+        Property { name: "generationTitle"; type: "QString"; isReadonly: true }
+        Signal { name: "profilesChanged" }
+        Signal { name: "modelChanged" }
+        Signal { name: "messageChanged" }
+        Signal { name: "pickerChanged" }
+        Signal { name: "listEditorChanged" }
+        Signal { name: "presentationChanged" }
+        Method { name: "addProfile" }
+        Method {
+            name: "deleteProfile"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "useProfile"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "renameProfile"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "toggleExpanded"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "toggleVision"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "toggleImage"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "restoreBuiltins" }
+        Method {
+            name: "setModelChoice"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "int" }
+        }
+        Method {
+            name: "addModelOptions"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "removeCurrentModel"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "openModelListEditor"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "setListEditorVisible"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setListEditorChecked"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method {
+            name: "setListEditorAllChecked"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setListEditorSearch"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "confirmModelListEditor"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "setPickerChecked"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "confirmPicker" }
+        Method { name: "cancelPicker" }
+        Method {
+            name: "setFieldText"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "setFieldBool"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "bool" }
+        }
+        Method {
+            name: "setReasoningEffortIndex"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "int" }
+        }
+        Method {
+            name: "setOcrDetailLevelIndex"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method { name: "flush" }
+        Method { name: "closeMessage" }
+        Method {
+            name: "_on_net_loaded"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "PyObject" }
+        }
+        Method {
+            name: "_on_net_failed"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "PyObject" }
+        }
+        Method {
+            name: "testConnection"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "fetchModels"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "testImageConnection"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "fetchImageModels"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+    }
+    Component {
+        file: "ui_qml/settings_shortcuts.py"
+        name: "ShortcutsController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsShortcuts 1.0"]
+        Property { name: "groupsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "recordingAction"; type: "QString"; isReadonly: true; notify: "recordingActionChanged" }
+        Property { name: "noneText"; type: "QString"; isReadonly: true; notify: "modelChanged" }
+        Property { name: "clearText"; type: "QString"; isReadonly: true; notify: "modelChanged" }
+        Property { name: "resetText"; type: "QString"; isReadonly: true; notify: "modelChanged" }
+        Signal { name: "modelChanged" }
+        Signal { name: "recordingActionChanged" }
+        Signal { name: "shortcutsEdited" }
+        Method {
+            name: "startRecording"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "cancelRecording" }
+        Method {
+            name: "commitRecording"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "removeKey"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "clearAction"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "resetAction"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+    }
+    Component {
+        file: "ui_qml/settings_quickmenus.py"
+        name: "QuickMenusController"
+        isSingleton: true
+        prototype: "QObject"
+        exports: ["Ballons.Backend/SettingsQuickMenus 1.0"]
+        Property { name: "tabsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "previewModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "commandsModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "togglesModel"; type: "QVariant"; isReadonly: true }
+        Property { name: "menuCount"; type: "int"; isReadonly: true; notify: "menusChanged" }
+        Property { name: "previewSlotCount"; type: "int"; isReadonly: true; notify: "previewChanged" }
+        Property { name: "currentIndex"; type: "int"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentHasMenu"; type: "bool"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentName"; type: "QString"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentTriggerDisplay"; type: "QString"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentStyleIndex"; type: "int"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentIsList"; type: "bool"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentSectorsIndex"; type: "int"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentDirectionIndex"; type: "int"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentHasTrigger"; type: "bool"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "conflictVisible"; type: "bool"; isReadonly: true; notify: "conflictChanged" }
+        Property { name: "conflictText"; type: "QString"; isReadonly: true; notify: "conflictChanged" }
+        Property { name: "paletteHint"; type: "QString"; isReadonly: true; notify: "hintChanged" }
+        Property { name: "toggleHint"; type: "QString"; isReadonly: true }
+        Property { name: "statusMessage"; type: "QString"; isReadonly: true; notify: "statusMessageChanged" }
+        Property { name: "triggerRecording"; type: "bool"; isReadonly: true; notify: "triggerRecordingChanged" }
+        Signal { name: "menusChanged" }
+        Signal { name: "currentChanged" }
+        Signal { name: "previewChanged" }
+        Signal { name: "paletteChanged" }
+        Signal { name: "conflictChanged" }
+        Signal { name: "statusMessageChanged" }
+        Signal { name: "hintChanged" }
+        Signal { name: "triggerRecordingChanged" }
+        Method {
+            name: "setCurrentIndex"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setName"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "startTriggerRecording" }
+        Method { name: "cancelTriggerRecording" }
+        Method {
+            name: "commitTriggerRecording"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method { name: "clearTrigger" }
+        Method {
+            name: "setStyleIndex"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setSectorsIndex"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setDirectionIndex"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "newMenu" }
+        Method {
+            name: "deleteMenu"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "resetDefaults" }
+        Method { name: "saveAsDefault" }
+        Method {
+            name: "addCommand"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "int" }
+            Parameter { name: "arg4"; type: "int" }
+        }
+        Method {
+            name: "removeCommand"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
         }
     }
 }
