@@ -42,6 +42,10 @@ INTRO_TEXTS = {
         "ModelIntros",
         "PaddleOCR-VL-1.8 multilingual recognition, one detected text block at a time.\nGPU recommended; about 1.9 GB of model files. Use a matching complete package for offline recognition.\nTo compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.\nModel files: Settings > Models > Model files. Keep the output limit at 256 for dialogue; raise it if dense text is cut off. Generative OCR does not provide reliable confidence scores.",
     ),
+    "ocr:paddleocr_vl_1_8_manga_ft": QCoreApplication.translate(
+        "ModelIntros",
+        "PaddleOCR-VL-1.8 manga-ft (GGUF) recognition, one detected text block at a time.\nManga-fine-tuned checkpoint run by a bundled llama.cpp Vulkan server; about 1.4 GB of model files; GPU required.\nTo compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.\nModel files: Settings > Models > Model files. Output normalization may turn full-width punctuation into ASCII; generative OCR does not provide reliable confidence scores.",
+    ),
     "ocr:llm_ocr": QCoreApplication.translate(
         "ModelIntros",
         "Recognizes text with a multimodal model from your LLM profile. Suits stylized lettering and handwriting that regular OCR misses; requires a vision-capable API, with speed and cost set by the provider.",

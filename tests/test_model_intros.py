@@ -28,6 +28,7 @@ class ModelIntroTextTest(unittest.TestCase):
             "textdetector:none",
             "ocr:paddleocr_v6_onnx",
             "ocr:paddleocr_vl_1_8",
+            "ocr:paddleocr_vl_1_8_manga_ft",
             "ocr:llm_ocr",
             "ocr:none_ocr",
             "inpainter:patchmatch",
