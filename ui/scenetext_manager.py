@@ -582,6 +582,7 @@ class SceneTextManager(QObject):
         self.canvas.end_create_textblock.connect(self.onEndCreateTextBlock)
         self.canvas.paste2selected_textitems.connect(self.on_paste2selected_textitems)
         self.canvas.delete_textblks.connect(self.onDeleteBlkItems)
+        self.canvas.delete_blk_masks.connect(self.onDeleteBlkMask)
         self.canvas.copy_textblks.connect(self.onCopyBlkItems)
         self.canvas.paste_textblks.connect(self.onPasteBlkItems)
         self.canvas.format_textblks.connect(self.onFormatTextblks)
@@ -1005,6 +1006,69 @@ class SceneTextManager(QObject):
             self.canvas.push_undo_command(
                 DeleteBlkItemsCommand(selected_blks, mode, self)
             )
+
+    def onDeleteBlkMask(self):
+        """Clear the inpaint mask under selected blocks while keeping the blocks.
+
+        Del (``delete_textblks.emit(1)``) deletes blocks together with their
+        mask/inpaint result; the context-menu ``Delete`` only removes blocks.
+        This action gives the third, explicit choice: restore the original
+        pixels and zero the mask for the selected blocks, leaving boxes/text
+        untouched, as one image-history undo step.
+        """
+        selected_blks = self.canvas.selected_text_items()
+        if len(selected_blks) == 0 and self.txtblkShapeControl.blk_item is not None:
+            selected_blks.append(self.txtblkShapeControl.blk_item)
+        if len(selected_blks) == 0:
+            return
+
+        proj = self.canvas.imgtrans_proj
+        img_array = proj.inpainted_array
+        mask_array = proj.mask_array
+        original_array = proj.img_array
+        if img_array is None or mask_array is None or original_array is None:
+            return
+
+        regions = []
+        for blkitem in selected_blks:
+            if not isinstance(blkitem, TextBlkItem):
+                continue
+            msk, xyxy = get_block_mask(
+                blkitem.absBoundingRect(), mask_array, blkitem.rotation()
+            )
+            if msk is None:
+                continue
+            pts = np.where(np.asarray(msk) > 0)
+            if len(pts[0]) == 0:
+                continue
+            x1, y1, x2, y2 = xyxy
+            regions.append((x1, y1, x2, y2, pts))
+        if not regions:
+            return
+
+        ux1 = min(r[0] for r in regions)
+        uy1 = min(r[1] for r in regions)
+        ux2 = max(r[2] for r in regions)
+        uy2 = max(r[3] for r in regions)
+        cleared_img = img_array[uy1:uy2, ux1:ux2].copy()
+        cleared_mask = mask_array[uy1:uy2, ux1:ux2].copy()
+        for x1, y1, x2, y2, pts in regions:
+            ty = pts[0] + (y1 - uy1)
+            tx = pts[1] + (x1 - ux1)
+            cleared_img[ty, tx] = original_array[y1 + pts[0], x1 + pts[1]]
+            cleared_mask[ty, tx] = 0
+
+        from .drawing_commands import InpaintUndoCommand
+
+        self.canvas.push_undo_command(
+            InpaintUndoCommand(
+                self.canvas,
+                cleared_img,
+                cleared_mask,
+                [ux1, uy1, ux2, uy2],
+                label=QCoreApplication.translate("UndoCommand", "Delete mask"),
+            )
+        )
 
     def onCopyBlkItems(self):
         selected_blks = self.canvas.selected_text_items()

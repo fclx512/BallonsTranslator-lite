@@ -38,7 +38,7 @@ from utils.config import pcfg, save_config
 # ── Default layout (mirrors the current hardcoded order) ────
 # This is the fallback used when ``pcfg.context_menu_order`` is empty / reset.
 DEFAULT_ORDER: List[str] = [
-    "copy", "paste", "delete",
+    "copy", "paste", "delete", "delete_mask",
     "copy_src", "paste_src",
     "---",
     "reset_angle", "squeeze",
@@ -48,7 +48,7 @@ DEFAULT_ORDER: List[str] = [
     "merge",
     "behavior",
     "---",
-    QCoreApplication.translate("Canvas", "translate"), "ocr", "ocr_translate", "ocr_translate_inpaint",
+    QCoreApplication.translate("Canvas", "translate"), "ocr", "ocr_translate", "ocr_translate_inpaint", "inpaint",
     "---",
     "act_ocr_fix", "act_retranslate",
 ]
@@ -217,6 +217,13 @@ _reg(CmdDef("delete", QCoreApplication.translate("Canvas", "Delete"),
     enabled_fn=lambda mw: mw.canvas.have_selected_blkitem,
     category=CAT_BASIC))
 
+_reg(CmdDef("delete_mask", QCoreApplication.translate("Canvas", "Delete mask"),
+    build_fn=lambda m, c: _act(m, c, QCoreApplication.translate("Canvas", "Delete mask"),
+        connect=lambda: c.delete_blk_masks.emit()),
+    run_fn=lambda mw: mw.canvas.delete_blk_masks.emit(),
+    enabled_fn=lambda mw: mw.canvas.have_selected_blkitem,
+    category=CAT_BASIC))
+
 _reg(CmdDef("copy_src", QCoreApplication.translate("Canvas", "Copy source text"),
     build_fn=lambda m, c: _act(m, c, QCoreApplication.translate("Canvas", "Copy source text"),
         shortcut=QKeySequence("Ctrl+Shift+C"),
@@ -320,6 +327,12 @@ _reg(CmdDef("ocr_translate_inpaint", QCoreApplication.translate("Canvas", "OCR, 
     build_fn=lambda m, c: _act(m, c, QCoreApplication.translate("Canvas", "OCR, translate and inpaint"),
         connect=lambda: c.run_blktrans.emit(2)),
     run_fn=lambda mw: mw.canvas.run_blktrans.emit(2),
+    category=CAT_PIPELINE))
+
+_reg(CmdDef("inpaint", QCoreApplication.translate("Canvas", "Inpaint only"),
+    build_fn=lambda m, c: _act(m, c, QCoreApplication.translate("Canvas", "Inpaint only"),
+        connect=lambda: c.run_blktrans.emit(3)),
+    run_fn=lambda mw: mw.canvas.run_blktrans.emit(3),
     category=CAT_PIPELINE))
 
 # --- Undo / Redo (no longer offered in the pie palette 2026-08-14: they

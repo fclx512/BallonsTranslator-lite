@@ -439,6 +439,7 @@ class Canvas(QGraphicsScene):
     finish_painting = Signal(StrokeImgItem)
     finish_erasing = Signal(StrokeImgItem)
     delete_textblks = Signal(int)
+    delete_blk_masks = Signal()
     copy_textblks = Signal()
     paste_textblks = Signal(QPointF)
     copy_src_signal = Signal()

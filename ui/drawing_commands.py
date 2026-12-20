@@ -65,8 +65,9 @@ class InpaintUndoCommand(QUndoCommand):
         mask: np.ndarray,
         inpaint_rect: List[int],
         merge_existing_mask=False,
+        label: str = None,
     ):
-        super().__init__(QCoreApplication.translate("UndoCommand", "Inpaint"))
+        super().__init__(label or QCoreApplication.translate("UndoCommand", "Inpaint"))
         self.canvas = canvas
         img_array = self.canvas.imgtrans_proj.inpainted_array
         mask_array = self.canvas.imgtrans_proj.mask_array

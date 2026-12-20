@@ -598,7 +598,7 @@ class ProgramConfig(Config):
 
     # ── Right-click context menu customization ─────────────
     context_menu_order: List[str] = field(default_factory=lambda: [
-        "copy", "paste", "delete",
+        "copy", "paste", "delete", "delete_mask",
         "copy_src", "paste_src",
         "---",
         "reset_angle", "squeeze", "normalize_breaks",
@@ -609,7 +609,7 @@ class ProgramConfig(Config):
         "merge",
         "behavior",
         "---",
-        "translate", "ocr", "ocr_translate", "ocr_translate_inpaint",
+        "translate", "ocr", "ocr_translate", "ocr_translate_inpaint", "inpaint",
         ])
 
     # ── Pie menus (canvas ring menus) ─────────────────────────
