@@ -102,7 +102,7 @@ from ui.workbench_tasks import (
     build_batch_tasks,
 )
 from utils.config import pcfg
-from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_HALF
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3
 
 logger = logging.getLogger("glossary_agent_panel")
 

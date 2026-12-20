@@ -23,7 +23,7 @@ from modules import (
     GPUINTENSIVE_SET,
     BaseTranslator,
 )
-from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_4
+from utils.design_tokens import SPACE_1, SPACE_2, SPACE_4
 from utils.logger import logger as LOGGER
 from utils.shared import (
     CONFIG_COMBOBOX_HEIGHT,
