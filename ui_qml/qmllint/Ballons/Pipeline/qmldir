@@ -1,0 +1,3 @@
+module Ballons.Pipeline
+typeinfo pipeline.qmltypes
+depends QtQuick
