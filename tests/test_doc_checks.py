@@ -87,6 +87,23 @@ class TestDocsIndexCheck(unittest.TestCase):
             check_docs.check_docs_index(root), [check_docs.DOC_INDEX_REL]
         )
 
+    def test_exempt_doc_only_needs_no_index(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "docs/基础速查").mkdir(parents=True)
+        (root / "docs/基础速查/经验教训.md").write_text(
+            "# log\n", encoding="utf-8"
+        )
+        self.assertEqual(check_docs.check_docs_index(root), [])
+
+    def test_exempt_doc_is_not_required_in_index(self):
+        root = self._make_root(
+            ["docs/基础速查/经验教训.md", "docs/基础速查/快捷键.md"],
+            "| `快捷键.md` | x |\n",
+        )
+        self.assertEqual(check_docs.check_docs_index(root), [])
+
 
 class TestScriptsReadmeCheck(unittest.TestCase):
     def _make_root(self, scripts, readme_text):

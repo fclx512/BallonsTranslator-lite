@@ -242,21 +242,33 @@ def check_scripts_readme(root=None):
 
 
 def check_docs_index(root=None):
-    """docs/基础速查 与 docs/技术实现 下的每个 .md 都必须登记在项目概述索引。"""
+    """docs/基础速查 与 docs/技术实现 下的活文档都必须登记在项目概述索引。
+
+    豁免文档（SKIP_DOCS，如 经验教训.md 历史记录）不要求入索引；目录里
+    没有受管文档时也不要求索引文件存在（供最小化/裁剪条件仓库使用）。
+    """
     root = Path(root or ROOT)
-    index = root / DOC_INDEX_REL
-    if not index.is_file():
-        return [DOC_INDEX_REL]
-    text = index.read_text(encoding="utf-8")
-    missing = []
+    candidates = []
     for rel_dir in DOC_INDEX_DIRS:
         directory = root / rel_dir
         if not directory.is_dir():
             continue
         for p in sorted(directory.glob("*.md")):
-            pattern = r"(?<![\w.-])" + re.escape(p.name) + r"(?![\w.-])"
-            if not re.search(pattern, text):
-                missing.append(p.relative_to(root).as_posix())
+            rel = p.relative_to(root).as_posix()
+            if rel in SKIP_DOCS:
+                continue
+            candidates.append(p)
+    if not candidates:
+        return []
+    index = root / DOC_INDEX_REL
+    if not index.is_file():
+        return [DOC_INDEX_REL]
+    text = index.read_text(encoding="utf-8")
+    missing = []
+    for p in candidates:
+        pattern = r"(?<![\w.-])" + re.escape(p.name) + r"(?![\w.-])"
+        if not re.search(pattern, text):
+            missing.append(p.relative_to(root).as_posix())
     return missing
 
 
