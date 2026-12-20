@@ -1,0 +1,3 @@
+module Ballons.Shell
+typeinfo shell.qmltypes
+depends QtQuick

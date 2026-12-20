@@ -1,0 +1,11 @@
+<?xml version="1.0" standalone="no"?>
+<svg class="icon" viewBox="0 0 24 24" width="24" height="24" version="1.1" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <g stroke="#ffffff" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="4.6" cy="6.5" r="1.4" fill="#ffffff" stroke="none"/>
+    <circle cx="4.6" cy="12" r="1.4" fill="#ffffff" stroke="none"/>
+    <circle cx="4.6" cy="17.5" r="1.4" fill="#ffffff" stroke="none"/>
+    <path d="M9 6.5H20.5"/>
+    <path d="M9 12H20.5"/>
+    <path d="M9 17.5H20.5"/>
+  </g>
+</svg>
