@@ -1,0 +1,118 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Effects
+import Ballons.Theme 1.0
+
+ComboBox {
+    id: control
+
+    implicitWidth: Theme.comboWidthMedium
+    implicitHeight: Theme.controlHeight
+    font.family: Theme.fontFamily
+    font.pixelSize: Theme.fontSizeBody
+    hoverEnabled: true
+
+    background: Rectangle {
+        radius: Theme.radiusMd
+        color: control.popup.visible ? Theme.bgCard
+             : control.hovered ? Theme.bgHover
+             : Theme.bgInput
+        border.width: 1
+        border.color: control.activeFocus || control.popup.visible
+                      ? Theme.accent
+                      : Theme.border
+        Behavior on color {
+            enabled: Theme.animationEnabled
+            ColorAnimation { duration: Theme.motionFast }
+        }
+        Behavior on border.color {
+            enabled: Theme.animationEnabled
+            ColorAnimation { duration: Theme.motionFast }
+        }
+    }
+
+    contentItem: Text {
+        leftPadding: Theme.space3
+        rightPadding: control.indicator.width + Theme.space3
+        text: control.displayText
+        font: control.font
+        color: control.enabled ? Theme.textPrimary : Theme.textDisabled
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+    }
+
+    indicator: Item {
+        x: control.width - width - Theme.space3
+        y: (control.height - height) / 2
+        width: Theme.iconSize
+        height: Theme.iconSize
+
+        Image {
+            id: arrowImage
+            anchors.centerIn: parent
+            source: "../assets/icons/chevron-down.svg"
+            sourceSize.width: Theme.iconSizeSm
+            sourceSize.height: Theme.iconSizeSm
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: arrowImage
+            source: arrowImage
+            colorization: 1.0
+            colorizationColor: control.enabled ? Theme.iconNormal : Theme.textDisabled
+        }
+    }
+
+    delegate: ItemDelegate {
+        id: delegateItem
+        required property int index
+        required property var modelData
+
+        width: control.popup.availableWidth
+        height: Theme.controlHeight
+        highlighted: control.highlightedIndex === index
+
+        contentItem: Text {
+            leftPadding: Theme.space3
+            rightPadding: Theme.space3
+            text: delegateItem.modelData
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeBody
+            color: Theme.textPrimary
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: delegateItem.highlighted ? Theme.bgHover : "transparent"
+        }
+        onClicked: {
+            control.currentIndex = delegateItem.index
+            control.activated(delegateItem.index)
+            control.popup.close()
+        }
+    }
+
+    popup: Popup {
+        y: control.height + Theme.space1
+        width: control.width
+        implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
+        padding: Theme.space1
+
+        background: Rectangle {
+            color: Theme.bgCard
+            border.width: 1
+            border.color: Theme.border
+            radius: Theme.radiusMd
+        }
+        contentItem: ListView {
+            clip: true
+            implicitHeight: contentHeight
+            model: control.popup.visible ? control.delegateModel : null
+            currentIndex: control.highlightedIndex
+            boundsBehavior: Flickable.StopAtBounds
+            spacing: 0
+        }
+    }
+}

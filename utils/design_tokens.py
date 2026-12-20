@@ -39,6 +39,18 @@ CONTROL_HEIGHT_SM = 28
 NAV_ITEM_HEIGHT = 32
 CONFIG_LABEL_WIDTH = 120
 
+# 图标/勾选框尺寸（QML 迁移阶段统一用 token，避免散落像素）。
+ICON_SIZE_SM = 12
+ICON_SIZE = 16
+CHECKBOX_SIZE = 16
+
+# 独立 QML 窗口（迁移阶段）沿用的布局与字号 token。
+SIDEBAR_WIDTH = 216
+FONT_SIZE_PAGE_TITLE = 16
+FONT_SIZE_CARD_TITLE = 13
+FONT_SIZE_BODY = 13
+FONT_SIZE_SMALL = 12
+
 
 def qss_vars() -> dict:
     """返回注入样式表的 ``@variable`` 映射（主题同名变量优先覆盖）。"""
