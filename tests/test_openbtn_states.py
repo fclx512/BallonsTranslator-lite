@@ -116,7 +116,9 @@ class OpenBtnStatesTest(unittest.TestCase):
     def test_rest_has_no_fill_and_no_outline(self):
         snap = self._snapshot()
         self.assertEqual(snap.most_common(1)[0][0], self.bar_bg)
-        self.assertEqual(snap.get(self.border, 0), 0, "常态不该有描边")
+        # 留 10px 容差：图标抗锯齿色在中性灰等主题下会偶发命中描边色，
+        # 真描边是一整圈（>40px），hover 用例另有下限断言。
+        self.assertLess(snap.get(self.border, 0), 10, "常态不该有描边")
         self.assertTrue(self._glyph(snap, self.bar_bg), "常态要画出图标")
 
     # ── hover ──────────────────────────────────────────────────
