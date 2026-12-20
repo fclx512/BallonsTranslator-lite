@@ -47,7 +47,6 @@ SKIP_DIRS = {
 }
 SKIP_FILES = {
     "docs/基础速查/经验教训.md",
-    "docs/基础速查/上游参考.md",
     "manifest.json",  # 发版产物，重生成前天然滞后
     "scripts/audit_registry.json",
     "scripts/check_audit.py",  # 自身 docstring 会示范已删文件名

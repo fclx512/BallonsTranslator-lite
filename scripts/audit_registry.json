@@ -1,11 +1,17 @@
 {
     "_comment": "AI 审计登记表。机制见 scripts/check_audit.py。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
+        "docs/技术实现/智能体文档审计_报告_2026-12-04.md": {
+            "note": "2026-12-20：一次性文档审计报告已过期（审计基线、daily_log 与上游参考均为历史），结论已落到 AGENTS.md 与 verify 门禁；删除。",
+            "allowed_mentions": []
+        },
+        "docs/基础速查/上游参考.md": {
+            "note": "2026-12-20：2026-07 的上游 UI 迁移快照已过期（TreeView 导航/管线拆页等描述均被后续实现取代），不再作为现状参考，删除；上游最新功能以 git dev 与 docs/技术实现/上游兼容策略_长期规范.md 为准。",
+            "allowed_mentions": []
+        },
         "docs/daily_log.md": {
             "note": "2026-12-06：仓库内改动日志退役——改动记录改由 AI 侧记忆插件（dsh-memory 的 recent.md / .journal.jsonl）承担，不再在仓库里写留痕文档，也不再进 git。历史内容仍可从提交历史取回。",
-            "allowed_mentions": [
-                "docs/技术实现/智能体文档审计_报告_2026-12-04.md"
-            ]
+            "allowed_mentions": []
         },
         "scripts/trim_daily_log.py": {
             "note": "2026-12-06：随 daily_log 退役一并删除（只服务该日志的 3 天窗口裁剪）。",
