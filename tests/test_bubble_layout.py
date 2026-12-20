@@ -167,7 +167,7 @@ class BalancedFlowBreaksTest(unittest.TestCase):
 
     def test_docstring_example_splits_evenly(self):
         units = [FlowUnit(i + 1, 10., 0., True, i == 5, 0.) for i in range(6)]
-        self.assertEqual(balanced_flow_breaks(units, [40., 40.]), [3, 6])
+        self.assertEqual(balanced_flow_breaks(units, [40., 40.]).ends, [3, 6])
 
     def test_returns_none_when_the_text_cannot_fill_the_plan(self):
         units = self.units([10.] * 6)
@@ -180,7 +180,7 @@ class BalancedFlowBreaksTest(unittest.TestCase):
     def test_mandatory_unit_forces_the_paragraph_break(self):
         units = self.units([10.] * 4, mandatory={1})
         # 第 2 个单元必须断行，均衡器只能把第一行正好收在它后面。
-        self.assertEqual(balanced_flow_breaks(units, [40., 40.]), [2, 4])
+        self.assertEqual(balanced_flow_breaks(units, [40., 40.]).ends, [2, 4])
 
     def test_unbreakable_units_cannot_end_a_line(self):
         units = self.units([10.] * 3, breakable=[False, False, True], mandatory={2})
@@ -188,7 +188,7 @@ class BalancedFlowBreaksTest(unittest.TestCase):
 
     def test_trailing_gap_does_not_count_against_the_line_width(self):
         units = [FlowUnit(1, 12., 4., True, True, 0.)]
-        self.assertEqual(balanced_flow_breaks(units, [9.]), [1])
+        self.assertEqual(balanced_flow_breaks(units, [9.]).ends, [1])
 
 
 class FlowUnitResultTest(unittest.TestCase):
@@ -209,3 +209,63 @@ class FlowUnitResultTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BubbleFlowContractsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_flow_breaks_report_used_advances(self):
+        units = [FlowUnit(i + 1, 10., 0., True, i == 5, 0.) for i in range(6)]
+        breaks = balanced_flow_breaks(units, [40., 40.])
+        self.assertEqual(breaks.ends, [3, 6])
+        self.assertEqual(breaks.used, [30., 30.])
+        self.assertGreaterEqual(breaks.cost, 0.)
+
+    def test_flow_anchor_centers_or_clamps_alignment(self):
+        from qtpy.QtCore import QRectF
+        from ui.text_engine.bubble_layout import flow_anchor
+        from utils.fontformat import TextAlignment
+
+        slots = [QRectF(10., 0., 60., 20.), QRectF(40., 30., 30., 20.)]
+        self.assertEqual(
+            flow_anchor(slots, 50., [20., 10.], False, TextAlignment.Center),
+            (50., False),
+        )
+        # Left wraps from the shared edge, but the widest line can still move
+        # inward to stay inside its own band margin.
+        anchor, overflow = flow_anchor(slots, 50., [20., 10.], False, TextAlignment.Left)
+        self.assertFalse(overflow)
+        self.assertGreaterEqual(anchor, 10.)
+        anchor, overflow = flow_anchor(slots, 50., [100.], False, TextAlignment.Right)
+        self.assertTrue(overflow)
+
+    def test_bubble_flow_bands_use_configured_margin(self):
+        from unittest.mock import patch
+        from qtpy.QtCore import QRectF
+        from ui.text_engine.bubble_layout import BubbleProfile
+        from utils import config as C
+        from utils.fontformat import FontFormat, TextAlignment
+
+        class LayoutStub:
+            flow_profile = BubbleProfile(BubbleShape.rectangle((0., 0., 100., 200.)))
+            flow_vertical = False
+            flow_step = 10.
+            available_width = 200.
+            available_height = 100.
+            fontformat = FontFormat(alignment=int(TextAlignment.Center))
+
+        from ui.text_engine.bubble_layout import BubbleFlow
+
+        with patch.object(C.pcfg, 'bubble_margin_ratio', 0.25):
+            flow = BubbleFlow(LayoutStub(), 20.)
+            slots, _axis = flow.bands(1)
+        narrow_left, narrow_right = slots[0].left(), slots[0].right()
+        self.assertAlmostEqual(narrow_left, 5.0, delta=1.0)
+        self.assertAlmostEqual(narrow_right, 195.0, delta=1.0)
+        with patch.object(C.pcfg, 'bubble_margin_ratio', 0.75):
+            flow = BubbleFlow(LayoutStub(), 20.)
+            slots, _axis = flow.bands(1)
+        self.assertAlmostEqual(slots[0].left() - narrow_left, 10.0, delta=0.1)
+        self.assertAlmostEqual(narrow_right - slots[0].right(), 10.0, delta=0.1)

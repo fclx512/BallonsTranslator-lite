@@ -8,7 +8,10 @@ import cv2
 import numpy as np
 
 from modules.textdetector.base import TEXTDETECTORS, TextBlock
-from modules.textdetector.detector_koharu import KoharuDetector
+from modules.textdetector.detector_koharu import (
+    KoharuDetector,
+    _suppress_duplicates,
+)
 
 torch = None
 try:  # The detector itself imports torch lazily, but the synthetic RF-DETR
@@ -317,9 +320,26 @@ class TestKoharuHybrid(unittest.TestCase):
         self.assertEqual(len(stub.crop_shapes), 2)
         self.assertTrue(all(block.bubble_layout for block in blocks))
         self.assertTrue(all(block.bubble_shape is not None for block in blocks))
+        groups = {block.bubble_group for block in blocks}
+        self.assertEqual(len(groups), 1)
+        self.assertIsNotNone(next(iter(groups)))
+        self.assertRegex(next(iter(groups)), r'^[0-9a-f]{32}$')
         centres = sorted(block.center()[0] for block in blocks)
         self.assertLess(centres[0], 90)
         self.assertGreater(centres[1], 90)
+
+    def test_duplicate_text_detections_are_suppressed_before_proposals(self):
+        text_mask = np.zeros((100, 120), bool)
+        text_mask[30:70, 30:90] = True
+        stub = _StubLineDetector(_one_line)
+        _, blocks = self._run(
+            [(0, 0.9), (0, 0.8)],
+            [[0.5, 0.5, 0.5, 0.4], [0.5, 0.5, 0.5, 0.4]],
+            np.stack([text_mask, text_mask]),
+            stub,
+        )
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(len(stub.crop_shapes), 1)
 
     def test_disabled_labels_skip_inference_entirely(self):
         self.detector.set_param_value(
@@ -350,6 +370,35 @@ class TestKoharuHybrid(unittest.TestCase):
         self.detector.updateParam("device", "cpu")
         self.assertIsNone(self.detector.model)
         self.assertIsNone(self.detector.line_detector)
+
+
+class TestKoharuDuplicateSuppression(unittest.TestCase):
+    def test_one_label_per_query_prefers_text(self):
+        boxes = np.array([[0, 0, 20, 20], [0, 0, 20, 20]])
+        kept = _suppress_duplicates(
+            np.array([4, 4]), np.array([1, 0]), boxes, (32, 32)
+        )
+        self.assertEqual(kept.tolist(), [1])
+
+    def test_class_aware_nms_keeps_nested_bubbles_and_suppresses_duplicate_text(self):
+        boxes = np.array([
+            [0, 0, 30, 30], [1, 1, 29, 29],   # duplicate text, second nested
+            [0, 0, 30, 30], [0, 0, 30, 30],   # duplicate bubbles
+            [10, 10, 20, 20],                  # nested text inside first bubble
+        ])
+        labels = np.array([0, 0, 2, 2, 1])
+        kept = _suppress_duplicates(
+            np.arange(5), labels, boxes, (32, 32)
+        ).tolist()
+        self.assertEqual(kept, [0, 2, 4])
+
+    def test_off_page_boxes_do_not_suppress_visible_text(self):
+        boxes = np.array([[100, 100, 120, 120], [0, 0, 20, 20]])
+        labels = np.array([0, 0])
+        kept = _suppress_duplicates(
+            np.array([1, 2]), labels, boxes, (32, 32)
+        ).tolist()
+        self.assertEqual(kept, [1])
 
 
 class TestKoharuMetadata(unittest.TestCase):

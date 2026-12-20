@@ -923,6 +923,9 @@ class MainWindow(mainwindow_cls):
         self.configPanel.seq_badge_changed.connect(self._on_seq_badge_changed)
         self.configPanel.tag_badge_changed.connect(self._on_tag_badge_changed)
         self.configPanel.clip_overflow_changed.connect(self._sync_view_menu_actions)
+        self.configPanel.bubble_margin_changed.connect(
+            self.st_manager.refresh_bubble_layouts
+        )
         self.titleBar.seq_badge_trigger.connect(self.on_seq_badge_menu_toggled)
         self.titleBar.clip_overflow_trigger.connect(
             self.on_clip_overflow_menu_toggled
@@ -3031,6 +3034,8 @@ class MainWindow(mainwindow_cls):
         ):
             # 整本对齐模式开着：Esc＝取消对齐（关对话框并清画布基准线）
             self._align_dialog.reject()
+        elif self.canvas.cancel_bubble_drag():
+            return
         elif self.canvas.search_widget.isVisible():
             self.canvas.search_widget.hide()
         elif (
@@ -3782,8 +3787,7 @@ class MainWindow(mainwindow_cls):
             and not inpaint_only
             and not translation_failed
         ):
-            for blkitem in self.st_manager.textblk_item_list:
-                self.st_manager.layout_textblk(blkitem)
+            self.st_manager.layout_textblks(self.st_manager.textblk_item_list)
 
         if (
             pcfg.auto_squeeze_after_run

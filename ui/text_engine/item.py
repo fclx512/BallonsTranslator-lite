@@ -89,6 +89,7 @@ from .font_weight import (
 )
 from .geometry import TextItemGeometryController
 from .horizontal_layout import HorizontalTextDocumentLayout
+from .layout import DocumentFontSizes, font_point_size
 from .vertical_layout import VerticalTextDocumentLayout
 
 TEXTRECT_SHOW_COLOR = QColor(30, 147, 229, 170)
@@ -661,7 +662,11 @@ class TextBlkItem(QGraphicsTextItem):
         if not preview:
             self.blk.bubble_shape = shape
             self.blk.bubble_layout = enabled
-        self.layout.set_flow_shape(shape if enabled else None)
+            if shape is None:
+                self.blk.bubble_group = None
+        self.layout.flow_profile = self.layout.profile_for_shape(
+            shape if enabled else None
+        )
         self.setRect(rect, update_blk_rect=not preview)
         self.update()
 
@@ -862,7 +867,7 @@ class TextBlkItem(QGraphicsTextItem):
             else:
                 layout = HorizontalTextDocumentLayout(doc, self.fontformat)
             if self.blk is not None:
-                layout.set_flow_shape(
+                layout.flow_profile = layout.profile_for_shape(
                     self.blk.bubble_shape if self.blk.bubble_layout else None
                 )
             if valid_layout:
@@ -950,9 +955,11 @@ class TextBlkItem(QGraphicsTextItem):
         repaint_background: bool = True,
     ) -> None:
         """Refresh derived vertical geometry after a global setting change."""
-        if not isinstance(self.layout, VerticalTextDocumentLayout):
-            return
+        if isinstance(self.layout, VerticalTextDocumentLayout):
+            self.refresh_layout(repaint_background)
 
+    def refresh_layout(self, repaint_background: bool = True) -> None:
+        """Reflow existing text after a layout preference changes, preserving its frame."""
         # Punctuation and orientation changes can expose ink outside the box.
         self.prepareGeometryChange()
         self.layout.reLayout()
@@ -1224,33 +1231,33 @@ class TextBlkItem(QGraphicsTextItem):
         if block.isValid():
             it = block.begin()
             if it.atEnd():
-                firstFontSize = block.charFormat().fontPointSize()
+                firstFontSize = font_point_size(block.charFormat().font())
             else:
                 # empty blocks causes frozen for pyside==6.8.1
                 # also randomly freezes pyqt==6.6.1 https://github.com/dmMaze/BallonsTranslator/issues/736
-                firstFontSize = it.fragment().charFormat().fontPointSize()
+                firstFontSize = font_point_size(it.fragment().charFormat().font())
         else:
             return False
         while block.isValid():
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
-                font_size = fragment.charFormat().fontPointSize()
+                font_size = font_point_size(fragment.charFormat().font())
                 if not firstFontSize == font_size:
                     return True
                 it += 1
             block = block.next()
         return False
 
-    def minFontSize(self, to_px=True):
+    def minFontSize(self, to_px: bool = True) -> float:
         doc = self.document()
         block = doc.firstBlock()
-        min_font_size = self.textCursor().charFormat().fontPointSize()
+        min_font_size = font_point_size(self.textCursor().charFormat().font())
         while block.isValid():
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
-                font_size = fragment.charFormat().fontPointSize()
+                font_size = font_point_size(fragment.charFormat().font())
                 min_font_size = min(min_font_size, font_size)
                 it += 1
             block = block.next()
@@ -2134,48 +2141,12 @@ class TextBlkItem(QGraphicsTextItem):
         if repaint_background:
             self.update()
 
-    def setRelFontSize(self, value: float, repaint_background: bool = False, set_selected: bool = False, restore_cursor: bool = False, clip_size: bool = False, **kwargs):
+    def setRelFontSize(self, value: float, repaint_background: bool = False, set_selected: bool = False, restore_cursor: bool = False, clip_size: bool = False, sizes: Optional[DocumentFontSizes] = None, **kwargs):
         self.layout.relayout_on_changed = False
         _, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
         doc = self.document()
         cursor = QTextCursor(doc)
-        ranges: List[Tuple[int, int, QTextCharFormat]] = []
-        block_formats: List[Tuple[int, QTextCharFormat]] = []
-        block = doc.firstBlock()
-        while block.isValid():
-            # Empty paragraphs carry their size on the block format only; font
-            # probes must scale them too or the measured extent stops changing.
-            block_format = block.charFormat()
-            size = block_format.fontPointSize()
-            if size > 0 or not block.text():
-                block_format.setFontPointSize(
-                    round(
-                        (size if size > 0 else doc.defaultFont().pointSizeF())
-                        * value,
-                        2,
-                    )
-                )
-                block_formats.append((block.position(), block_format))
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                old_font_size = fragment.charFormat().fontPointSize()
-                new_font_size = round(old_font_size * value, 2)
-                cfmt = fragment.charFormat()
-                cfmt.setFontPointSize(new_font_size)
-                pos1 = fragment.position()
-                pos2 = pos1 + fragment.length()
-                ranges.append((pos1, pos2, cfmt))
-                it += 1
-            block = block.next()
-        # QTextCursor formatting can invalidate a live fragment iterator.
-        for pos1, pos2, cfmt in ranges:
-            cursor.setPosition(pos1)
-            cursor.setPosition(pos2, QTextCursor.MoveMode.KeepAnchor)
-            cursor.mergeCharFormat(cfmt)
-        for position, cfmt in block_formats:
-            cursor.setPosition(position)
-            cursor.setBlockCharFormat(cfmt)
+        (sizes or DocumentFontSizes(doc)).apply(cursor, value)
         self.layout.relayout_on_changed = True
         self.layout.reLayoutEverything()
         self._update_effect_padding()

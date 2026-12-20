@@ -180,6 +180,44 @@ class _HostContractMixin:
         )
         self.assertEqual(len(self.scene.commands), 1)
 
+    def test_bubble_rotation_handle_rotates_and_cancels_preview(self):
+        item = self._make_item()
+        control = self._make_control()
+        control.setBlkItem(item)
+        handle = control.bubble_control.rotation_handle
+        self.assertTrue(handle.isVisible())
+        center = control.visualCenterInScene()
+        start = handle.scenePos()
+        radial = start - center
+        quarter = center + QPointF(-radial.y(), radial.x())
+
+        control.beginRotation(start)
+        self.assertTrue(control.rotating)
+        control.rotateFromScene(quarter)
+        self.assertNotEqual(item.rotation(), item.angle)
+        control.cancelDrag()
+        self.assertFalse(control.rotating)
+        self.assertAlmostEqual(item.rotation(), item.angle, places=3)
+
+        # Finish emits rotated; the manager reads the pre-drag angle through
+        # rotationUndoAngle while the signal is synchronous.
+        captured = {}
+
+        def on_rotated(angle):
+            captured["before"] = control.rotationUndoAngle(item)
+            captured["after"] = angle
+            item.setAngle(angle)
+
+        item.rotated.connect(on_rotated)
+        control.beginRotation(start)
+        control.rotateFromScene(quarter)
+        control.finishRotation(quarter)
+        self.assertFalse(control.rotating)
+        self.assertEqual(captured["before"], 0.0)
+        self.assertAlmostEqual(captured["after"], 90.0, delta=1.0)
+        self.assertAlmostEqual(item.rotation(), captured["after"], places=3)
+        self.assertAlmostEqual(item.angle, captured["after"], places=3)
+
 
 class EngineShapeControlBubbleTest(_HostContractMixin, unittest.TestCase):
     CONTROL_MODULE = "ui.text_engine.shape_control"

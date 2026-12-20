@@ -203,6 +203,40 @@ class ConfigPanelNode3Test(unittest.TestCase):
         )
 
 
+    def test_autolayout_margin_and_consistent_dialogue_controls(self):
+        from unittest.mock import patch
+        from utils import config as C
+
+        old_ratio = pcfg.bubble_margin_ratio
+        old_consistent = pcfg.consistent_dialogue_size
+        old_layout = pcfg.let_autolayout_flag
+        self.addCleanup(setattr, pcfg, "bubble_margin_ratio", old_ratio)
+        self.addCleanup(
+            setattr, pcfg, "consistent_dialogue_size", old_consistent
+        )
+        self.addCleanup(setattr, pcfg, "let_autolayout_flag", old_layout)
+
+        with patch.object(C, "save_config") as save:
+            self.panel.setupConfig()
+            self.panel.let_autolayout_checker.setChecked(True)
+            self.assertFalse(self.panel.bubble_margin_row.isHidden())
+            self.assertFalse(self.panel.consistent_dialogue_row.isHidden())
+
+            emitted = []
+            self.panel.bubble_margin_changed.connect(lambda: emitted.append(True))
+            self.panel.bubble_margin_spin.setValue(0.35)
+            self.assertAlmostEqual(pcfg.bubble_margin_ratio, 0.35)
+            self.assertEqual(len(emitted), 1)
+            self.assertTrue(save.called)
+
+            self.panel.consistent_dialogue_checker.setChecked(True)
+            self.assertTrue(pcfg.consistent_dialogue_size)
+            self.assertTrue(save.called)
+
+            self.panel.let_autolayout_checker.setChecked(False)
+            self.assertTrue(self.panel.bubble_margin_row.isHidden())
+            self.assertTrue(self.panel.consistent_dialogue_row.isHidden())
+
 class QuickSymbolCustomGroupTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -243,6 +277,8 @@ class QuickSymbolCustomGroupTest(unittest.TestCase):
             self.assertIn("「", texts)
         finally:
             panel.deleteLater()
+
+
 
 
 if __name__ == "__main__":

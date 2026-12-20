@@ -30,6 +30,7 @@ API adaptations (``blk_item.startReshape()/endReshape()``, the
 """
 
 import math
+from typing import Optional
 
 from qtpy.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt
 from qtpy.QtGui import (
@@ -254,20 +255,20 @@ class ControlBlockItem(QGraphicsRectItem):
         self.CURSOR_IDX = -1
         self.setCursor(Qt.CursorShape.SizeAllCursor)
 
+    def sceneEvent(self, event: QEvent) -> bool:
+        if self.drag_mode == self.DRAG_ROTATE and event.type() == QEvent.Type.UngrabMouse:
+            self.ctrl.finishRotation()
+        return super().sceneEvent(event)
+
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        scene = self.scene()
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self.ctrl.blk_item is not None
+            and self.ctrl.ctrlblockPressed(event.modifiers())
+            and (scene is None or scene.mouseGrabberItem() in (self, None))
         ):
             blk_item = self.ctrl.blk_item
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                # Control-click is selection input even when the fixed-size
-                # handle happens to be the topmost scene item.
-                blk_item.setSelected(not blk_item.isSelected())
-                event.accept()
-                return
-            self.ctrl.ctrlblockPressed()
-            blk_item.setSelected(True)
             if self.visible_rect.contains(event.pos()):
                 self.ctrl.reshaping = True
                 self.drag_mode = self.DRAG_RESHAPE
@@ -285,14 +286,7 @@ class ControlBlockItem(QGraphicsRectItem):
                 blk_item.startReshape()
             else:
                 self.drag_mode = self.DRAG_ROTATE
-                self.rotate_start, self.rotate_original = self.ctrl.beginRotation(
-                    event.scenePos(), self.idx
-                )
-                # The angle label appears only once rotation actually moves.
-                # Showing it on press makes a plain click over a handle's
-                # rotation zone flash a small "0.0°" window — which happens
-                # over transformed text where the large device-fixed handles
-                # sit on the warped outline.
+                self.ctrl.beginRotation(event.scenePos(), self.idx)
         event.accept()
 
     def updateAngleLabelPos(self):
@@ -326,9 +320,7 @@ class ControlBlockItem(QGraphicsRectItem):
             )
             self.ctrl.resizeFromScene(self.idx, event.scenePos())
         elif self.drag_mode == self.DRAG_ROTATE:
-            self.ctrl.rotateFromScene(
-                event.scenePos(), self.rotate_start, self.idx
-            )
+            self.ctrl.rotateFromScene(event.scenePos())
             angle_idx = scene_angle_to_cursor_index(
                 self.ctrl.handleSceneAngle(self.idx)
             )
@@ -346,16 +338,14 @@ class ControlBlockItem(QGraphicsRectItem):
             self.ctrl.reshaping = False
             if self.drag_mode == self.DRAG_RESHAPE:
                 self.ctrl.blk_item.endReshape()
+                self.ctrl.finishResize()
+                self.ctrl.finishProxyDrag()
+                self.ctrl.blk_item.update()
             elif self.drag_mode == self.DRAG_ROTATE:
-                preview_angle = self.ctrl.finishRotationPreview(
-                    self.rotate_original
-                )
-                self.ctrl.blk_item.rotated.emit(preview_angle)
+                self.ctrl.finishRotation(event.scenePos())
             self.drag_mode = self.DRAG_NONE
             self.ctrl.angleLabel.setVisible(False)
             self.ctrl.blk_item.update()
-            self.ctrl.finishResize()
-            self.ctrl.finishProxyDrag()
         return super().mouseReleaseEvent(event)
 
 
@@ -407,6 +397,9 @@ class TextBlkShapeControl(QGraphicsRectItem):
         self._display_handle_scene_points = []
         self._reported_angle = 0.0
         self._updating_bounds = False
+        self._rotation = None
+        self._rotation_start = None
+        self._rotation_origin = None
         self._resize_opposite_scene = None
         self._resize_opposite_idx = None
         self._resize_center_anchor = False
@@ -524,6 +517,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
         ):
             return
         # 旧绑定的气泡锚点必须跟着换绑一起收掉（含进行中的拖拽预览）。
+        self.cancelDrag()
         self.bubble_control.bind(None)
         if self.blk_item is not None:
             try:
@@ -962,7 +956,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
     def resetInteraction(self) -> None:
         """Clear transient state before the control crosses an item/page boundary."""
         self.reshaping = False
-        self.bubble_control.cancel_drag()
+        self.cancelDrag()
         self.finishResize()
         self.finishProxyDrag()
         self.angleLabel.hide()
@@ -1198,39 +1192,146 @@ class TextBlkShapeControl(QGraphicsRectItem):
         item.blk._bounding_rect = item.absBoundingRect()
         self.requestGeometryRefresh()
 
+    @property
+    def rotating(self) -> bool:
+        return self._rotation is not None
+
+    def _showRotationAngle(self, pointer: QPointF) -> None:
+        angle_label = self.angleLabel
+        idx = self._proxy_drag_idx
+        pos = self.gv.mapFromScene(
+            self.handleScenePoint(idx) if idx is not None else pointer
+        )
+        x = max(min(pos.x(), self.gv.width() - angle_label.width()), 0)
+        y = max(min(pos.y(), self.gv.height() - angle_label.height()), 0)
+        angle_label.move(QPoint(x, y))
+        angle_label.setText("{:.1f}\N{DEGREE SIGN}".format(self.blk_item.rotation()))
+        if not angle_label.isVisible():
+            angle_label.show()
+            angle_label.raise_()
+
+    def _pointerAngleInScene(self, position: QPointF) -> float:
+        delta = position - self.visualCenterInScene()
+        return math.degrees(math.atan2(delta.y(), delta.x()))
+
     def beginRotation(self, scene_pos: QPointF, idx: int = None):
-        if idx is not None:
+        if idx is None:
+            self.finishProxyDrag()
+            handle = self.bubble_control.rotation_handle
+        else:
             self._beginProxyDrag(idx, scene_pos)
-            scene_pos = self._proxySceneTarget(idx, scene_pos)
-        rotate_vec = scene_pos - self.visualCenterInScene()
-        pointer_angle = math.degrees(math.atan2(rotate_vec.y(), rotate_vec.x()))
-        original_angle = self.blk_item.rotation()
-        return original_angle - pointer_angle, original_angle
+            handle = self.ctrlblock_group[idx]
+        pointer = self._proxySceneTarget(idx, scene_pos)
+        start = self._pointerAngleInScene(pointer)
+        original = self.blk_item.rotation()
+        self._rotation = self._rotation_start = handle, start
+        self._rotation_origin = self.blk_item, original
+        # Legacy tuple return kept for existing direct-call tests.
+        return original - start, original
+
+    def rotationUndoAngle(self, item: 'TextBlkItem') -> float:
+        if self._rotation_origin is not None and self._rotation_origin[0] is item:
+            return self._rotation_origin[1]
+        return item.angle
+
+    def _rotationAt(self, scene_pos: QPointF) -> float:
+        _, start = self._rotation_start
+        _, original = self._rotation_origin
+        pointer = self._proxySceneTarget(self._proxy_drag_idx, scene_pos)
+        target = original + self._pointerAngleInScene(pointer) - start
+        current = self.blk_item.rotation()
+        return current + math.remainder(target - current, 360.0)
 
     def rotateFromScene(
-        self, scene_pos: QPointF, rotate_start: float, idx: int = None
+        self, scene_pos: QPointF, rotate_start: float = None, idx: int = None
     ) -> float:
         if idx is not None:
             scene_pos = self._proxySceneTarget(idx, scene_pos)
-        rotate_vec = scene_pos - self.visualCenterInScene()
-        pointer_angle = math.degrees(math.atan2(rotate_vec.y(), rotate_vec.x()))
-        preview_angle = pointer_angle + rotate_start
+        if self._rotation_start is None:
+            # Legacy fallback when called without beginRotation.
+            pointer_angle = self._pointerAngleInScene(scene_pos)
+            preview_angle = pointer_angle + (rotate_start or 0.0)
+            self.blk_item.setRotation(preview_angle)
+            self.requestGeometryRefresh()
+            return preview_angle
+        preview_angle = self._rotationAt(scene_pos)
         self.blk_item.setRotation(preview_angle)
         self.requestGeometryRefresh()
+        self._showRotationAngle(scene_pos)
         return preview_angle
+
+    def finishRotation(self, release_position: Optional[QPointF] = None) -> None:
+        if self._rotation_start is None:
+            return
+        handle, _ = self._rotation_start
+        origin = self._rotation_origin
+        item, original = origin
+        angle = (
+            original
+            if release_position is None
+            else self._rotationAt(release_position)
+        )
+        self._rotation = self._rotation_start = None
+        self.angleLabel.hide()
+        if release_position is None and hasattr(handle, 'drag_mode'):
+            handle.drag_mode = handle.DRAG_NONE
+        self.finishProxyDrag()
+        changed = not math.isclose(
+            math.remainder(angle - original, 360.0), 0, abs_tol=1e-9
+        )
+        try:
+            if changed:
+                item.rotated.emit(angle)
+        finally:
+            if self._rotation_origin is origin:
+                self._rotation_origin = None
+        # An unhandled signal leaves the model untouched and rolls back preview.
+        if not changed or item.angle != angle:
+            item.setRotation(original)
 
     def finishRotationPreview(self, original_angle: float) -> float:
         preview_angle = self.blk_item.rotation()
+        self._rotation = None
+        self._rotation_start = None
+        self._rotation_origin = None
+        self.angleLabel.hide()
         # Keep the model angle as the command's sole owner during preview.
         self.blk_item.setRotation(original_angle)
         self.finishProxyDrag()
-        self.updateBoundingRect()
+        self.requestGeometryRefresh()
         return preview_angle
 
-    def ctrlblockPressed(self):
-        self.scene().clearSelection()
-        if self.blk_item is not None:
-            self.blk_item.endEdit()
+    def cancelDrag(self) -> None:
+        if self._rotation is not None:
+            handle = self._rotation[0]
+            self.finishRotation()
+            scene = handle.scene() if handle is not None else None
+            if scene is not None and scene.mouseGrabberItem() is handle:
+                handle.ungrabMouse()
+        self.bubble_control.cancel_drag()
+
+    def handle_shortcut(self, key: int, modifiers: Qt.KeyboardModifier) -> bool:
+        if self.rotating:
+            if key == Qt.Key.Key_Escape:
+                self.cancelDrag()
+            return True
+        return self.bubble_control.handle_shortcut(key, modifiers)
+
+    def ctrlblockPressed(self, modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier) -> bool:
+        item = self.blk_item
+        if item is None:
+            return False
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            item.setSelected(not item.isSelected())
+            return False
+        scene = self.scene()
+        if scene.selectedItems() != [item]:
+            scene.clearSelection()
+            if self.blk_item is not item:
+                return False
+        item.endEdit()
+        item.setSelected(True)
+        return self.blk_item is item and self.isVisible()
 
     def paint(
         self,
@@ -1253,7 +1354,7 @@ class TextBlkShapeControl(QGraphicsRectItem):
         painter.restore()
 
     def hideControls(self):
-        self.bubble_control.cancel_drag()
+        self.cancelDrag()
         self._handles_visible = False
         self.bubble_control.hide()
         for ctrl in self.ctrlblock_group:

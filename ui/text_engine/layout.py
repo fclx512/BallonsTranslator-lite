@@ -12,10 +12,11 @@ from qtpy.QtGui import (
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
+    QTextFormat,
     QTextFrame,
 )
 
-from utils.fontformat import FontFormat, LineSpacingType, TextAlignment, pt2px
+from utils.fontformat import FontFormat, LineSpacingType, TextAlignment, pt2px, px2pt
 
 from .annotations import (
     AnnotationProperty,
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
     # Bubble shapes pull in OpenCV/Shapely; keep the layout module's own import
     # light and resolve the type only for static checking.
     from utils.bubble_shape import BubbleShape
+
+    from .bubble_layout import BubbleProfile
 
 
 def selection_segments_excluding(
@@ -150,6 +153,54 @@ def _block_cursor_position(block: QTextBlock, cursor_position: int) -> int:
     return -1
 
 
+def font_point_size(font: QFont) -> float:
+    # Imported HTML can specify CSS pixels. QFont then reports -1 points,
+    # while QTextCharFormat.fontPointSize() reports zero as for inherited sizes.
+    points = font.pointSizeF()
+    return points if points > 0 else px2pt(font.pixelSize())
+
+
+class DocumentFontSizes:
+    """Original point sizes at Qt document positions, including blank paragraphs.
+
+    An automatic fit can apply many ratios to a clone without accumulating
+    rounding error or losing a range when Qt coalesces adjacent fragments.
+
+    >>> callable(DocumentFontSizes.apply)
+    True
+    """
+
+    def __init__(self, document: QTextDocument) -> None:
+        self.ranges: list[tuple[int, int, float]] = []
+        self.blocks: list[tuple[int, float]] = []
+        block = document.firstBlock()
+        while block.isValid():
+            fmt = block.charFormat()
+            if block.length() == 1 or fmt.fontPointSize() > 0 or fmt.hasProperty(QTextFormat.Property.FontPixelSize):
+                self.blocks.append((block.position(), font_point_size(fmt.font())))
+            iterator = block.begin()
+            while not iterator.atEnd():
+                fragment = iterator.fragment()
+                size = font_point_size(fragment.charFormat().font())
+                start = fragment.position()
+                self.ranges.append((start, start + fragment.length(), size))
+                iterator += 1
+            block = block.next()
+
+    def apply(self, cursor: QTextCursor, ratio: float) -> None:
+        # Snapshotting above also avoids editing through a live Qt iterator.
+        fmt = QTextCharFormat()
+        for start, end, size in self.ranges:
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            fmt.setFontPointSize(round(size * ratio, 2))
+            cursor.mergeCharFormat(fmt)
+        for position, size in self.blocks:
+            cursor.setPosition(position)
+            fmt.setFontPointSize(round(size * ratio, 2))
+            cursor.mergeBlockCharFormat(fmt)
+
+
 class CharFontFormat:
     def __init__(
         self,
@@ -197,7 +248,7 @@ class CharFontFormat:
 
     @property
     def size(self) -> float:
-        return self.font.pointSizeF()
+        return font_point_size(self.font)
 
 class SceneTextLayout(QAbstractTextDocumentLayout):
     size_enlarged = Signal()
@@ -215,6 +266,7 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.flow_line = 0
         self.flow_overflow = False
         self.flow_vertical = False
+        self.flow_axis = 0.
         self.flow_step = 1.
         self.flow_ink: Optional[QRectF] = None
         self.flow_breaks: Optional[List[int]] = None
@@ -308,14 +360,18 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         if handler is not None:
             handler(error, effect_pass)
 
-    def set_flow_shape(self, shape: Optional['BubbleShape']) -> None:
-        """Attach (or clear) the contour used for banded text flow."""
+    def profile_for_shape(self, shape: Optional['BubbleShape']) -> Optional['BubbleProfile']:
         from .bubble_layout import BubbleProfile
 
         if shape is None:
-            self.flow_profile = None
-        elif self.flow_profile is None or self.flow_profile.shape != shape:
-            self.flow_profile = BubbleProfile(shape)
+            return None
+        if self.flow_profile is not None and self.flow_profile.shape == shape:
+            return self.flow_profile
+        return BubbleProfile(shape)
+
+    def set_flow_shape(self, shape: Optional['BubbleShape']) -> None:
+        """Attach (or clear) the contour used for banded text flow."""
+        self.flow_profile = self.profile_for_shape(shape)
         self.flow_slots = []
         self.flow_overflow = False
 
@@ -325,12 +381,13 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         >>> callable(SceneTextLayout.flow_layout_passes)
         True
         """
-        from .bubble_layout import balanced_flow_breaks, measure_flow_units
+        from .bubble_layout import BubbleFlow, measure_flow_units
 
         self.flow_overflow = False
         self.flow_breaks = None
         self.flow_ink = None
         if self.flow_profile is None:
+            self.flow_slots = []
             yield
             return
         self.flow_vertical = vertical
@@ -378,138 +435,61 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
             step = max(step, self.calculate_line_spacing(extent, spacing, kind))
             block = block.next()
         self.flow_step = step
-        width, height = self.available_width, self.available_height
-        across, inline = (width, height) if vertical else (height, width)
-        # Keep half an ink band of breathing room, with a four-pixel floor.
-        inset = max(4., extent / 2)
-        maximum = max(
-            1,
-            min(64, int(max(0., across - inset * 2 - extent) / step) + 1),
-        )
-        units = []
-        fallback = None
-        # FontFormat.vertical_alignment (upstream v1.5.22) defaults to Center,
-        # which is this fork's historical flow behavior; explicit Top/Bottom
-        # narrows the shared band towards the occupied edge.
-        vertical_alignment = getattr(self.fontformat, 'vertical_alignment', None)
-        vertical_alignment_name = getattr(
-            vertical_alignment, 'name', vertical_alignment
-        )
-        for count in range(1, maximum + 1):
-            self.flow_slots = []
-            self.flow_line = 0
-            self.flow_overflow = False
-            self.flow_actual_ends = []
-            slack = across - ((count - 1) * step + extent)
-            origin = slack / 2
-            # Traced frames can include empty margin outside the usable body.
-            # Keep the first/last band inside the occupied range; a zero band
-            # would otherwise reject every column count.
-            occupied_low, occupied_high = self.flow_profile.across_bounds(vertical)
-            occupied_low *= across
-            occupied_high *= across
-            if vertical and self.fontformat.alignment == TextAlignment.Left:
-                origin = max(inset, occupied_low)
-            elif vertical and self.fontformat.alignment == TextAlignment.Right:
-                origin = min(slack - inset, max(inset, occupied_high - extent))
-            elif count > 1:
-                origin = min(
-                    max(origin, occupied_low),
-                    max(occupied_low, occupied_high - extent),
-                )
-            starts = [origin + index * step for index in range(count)]
-            spans = [
-                self.flow_profile.band(
-                    start / max(across, 1),
-                    (start + extent) / max(across, 1),
-                    vertical,
-                )
-                for start in starts
-            ]
-            def unusable(span) -> bool:
-                low, high = span
-                return high <= low or (high - low) * inline <= inset * 2 + .5
+        flow = BubbleFlow(self, extent)
+        # The first Qt pass both handles single lines and shapes the units for
+        # all later plans. Keep an editable band even if no margin can fit.
+        self.flow_slots, self.flow_axis = flow.bands(1)
+        self.flow_line = 0
+        self.flow_actual_ends = []
+        self.flow_overflow = flow.remaining < 0
+        yield
+        if not self.flow_overflow and self.flow_line == 1:
+            return
+        if flow.maximum == 1 or self.document().isEmpty():
+            self.flow_overflow = True
+            return
 
-            if any(unusable(span) for span in spans):
-                # A preferred edge alignment can land in the empty margin of a
-                # traced frame; recentre this count before giving up on it.
-                centered = slack / 2
-                if abs(centered - origin) > .5:
-                    origin = centered
-                    starts = [origin + index * step for index in range(count)]
-                    spans = [
-                        self.flow_profile.band(
-                            start / max(across, 1),
-                            (start + extent) / max(across, 1),
-                            vertical,
-                        )
-                        for start in starts
-                    ]
-            # A plan reaching into the empty margin cannot produce a usable
-            # band; let a smaller count win instead of widening the frame.
-            if (
-                count > 1
-                and (
-                    any(unusable(span) for span in spans)
-                    or starts[0] < occupied_low - .5
-                    or starts[-1] + extent > occupied_high + .5
-                )
-            ):
-                continue
-            common_left = max(low for low, _ in spans)
-            common_right = min(high for _, high in spans)
-            # Keep one visual axis, but derive it from the usable spans rather
-            # than the frame center, which can lie in a tail or near a cut.
-            center = sum((low + high) / 2 for low, high in spans) / count
-            center = min(max(center, common_left), common_right)
-            for start, (low, high) in zip(starts, spans):
-                half = max(0., min(center - low, high - center) * inline - inset)
-                begin, length = center * inline - half, half * 2
-                # Keep a common top/bottom across columns without reserving
-                # unused space on the opposite side of an irregular bubble.
-                if vertical and vertical_alignment_name == 'Top':
-                    begin = common_left * inline + inset
-                    length = max(0., high * inline - inset - begin)
-                elif vertical and vertical_alignment_name == 'Bottom':
-                    begin = low * inline + inset
-                    length = max(0., common_right * inline - inset - begin)
-                self.flow_slots.append(
-                    QRectF(start, begin, extent, length)
-                    if vertical
-                    else QRectF(begin, start, length, extent)
-                )
-            if vertical:
-                self.flow_slots.reverse()
-            if units:
-                self.flow_breaks = balanced_flow_breaks(
-                    units,
-                    [
-                        slot.height() if vertical else slot.width()
-                        for slot in self.flow_slots
-                    ],
-                )
+        units = measure_flow_units(self, vertical)
+        # Native Qt widths can differ from summed advances. Check the best
+        # measured plan first and try alternatives if shaping disagrees.
+        for plan in flow.ranked_plans(units, self.flow_axis):
+            self.flow_slots, self.flow_axis, self.flow_breaks = plan.slots, plan.axis, plan.ends
+            self.flow_line = 0
+            self.flow_actual_ends = []
+            self.flow_overflow = False
+            yield
+            if not self.flow_overflow and self.flow_actual_ends == self.flow_breaks:
+                return
+
+        # Keep native shaping for Ruby/bidi, long documents and continuation
+        # rows. If Qt rejects every measured plan, retain an editable wrap.
+        self.flow_breaks = None
+        for count in range(2, flow.maximum + 1):
+            self.flow_slots, self.flow_axis = flow.bands(count)
+            self.flow_line = 0
+            self.flow_actual_ends = []
+            self.flow_overflow = False
             yield
             if not self.flow_overflow and self.flow_line == count:
-                if not units or (
-                    self.flow_breaks is not None
-                    and self.flow_actual_ends == self.flow_breaks
-                ):
-                    return
-                # Keep a fully occupied native wrap for editing if no legal
-                # plan succeeds; the final trial can leave many empty bands.
-                if fallback is None:
-                    fallback = self.flow_slots, self.flow_breaks
-            if count == 1:
-                units = measure_flow_units(self, vertical)
-        if fallback is not None and self.flow_slots is not fallback[0]:
-            self.flow_slots, self.flow_breaks = fallback
-            self.flow_line = 0
-            self.flow_actual_ends = []
-            self.flow_overflow = False
-            yield
-        # Native wrapping may split a protected word or punctuation run. It
-        # remains editable, but must not qualify as a successful automatic fit.
+                if units:
+                    legal = {unit.end for unit in units if unit.breakable}
+                    self.flow_overflow = not legal.issuperset(self.flow_actual_ends)
+                return
         self.flow_overflow = True
+
+    def _flow_anchor(self, used: Sequence[float]) -> float:
+        from .bubble_layout import flow_anchor
+
+        vertical = self.flow_vertical
+        alignment = TextAlignment(
+            self.fontformat.vertical_alignment if vertical
+            else self.fontformat.alignment
+        )
+        anchor, overflow = flow_anchor(
+            self.flow_slots, self.flow_axis, used, vertical, alignment
+        )
+        self.flow_overflow |= overflow
+        return anchor + self._effect_padding
 
     def flow_rect(self, index: int) -> QRectF:
         if index >= len(self.flow_slots):
@@ -525,6 +505,8 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
                     last.width(),
                     max(1., self.available_height),
                 )
+            if last.width() >= 1.:
+                return last.translated(0., distance)
             return QRectF(
                 0,
                 last.top() + distance,
@@ -670,7 +652,7 @@ class SceneTextLayout(QAbstractTextDocumentLayout):
         self.reLayout()
 
     def max_font_size(self, to_px=False) -> float:
-        fs = self._max_font_size if self._max_font_size > 0 else self.document().defaultFont().pointSizeF()
+        fs = self._max_font_size if self._max_font_size > 0 else font_point_size(self.document().defaultFont())
         if to_px:
             fs = pt2px(fs)
         return fs

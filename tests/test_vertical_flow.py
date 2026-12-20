@@ -20,20 +20,26 @@ os.chdir(APP_ROOT)
 os.environ["QT_API"] = "pyqt6"
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from qtpy.QtCore import QPointF  # noqa: E402
 from qtpy.QtGui import QTextDocument  # noqa: E402
 from qtpy.QtWidgets import QApplication  # noqa: E402
 
 from utils.bubble_shape import BubbleShape  # noqa: E402
-from utils.fontformat import FontFormat  # noqa: E402
+from utils.fontformat import FontFormat, VerticalAlignment  # noqa: E402
 from ui.text_engine.vertical_layout import (  # noqa: E402
     VerticalTextDocumentLayout,
 )
 
 
-def _make_layout(text, width, height, shape=None):
+def _make_layout(text, width, height, shape=None, vertical_alignment=None):
     doc = QTextDocument()
     doc.setPlainText(text)
-    fontformat = FontFormat(vertical=True)
+    if vertical_alignment is None:
+        fontformat = FontFormat(vertical=True)
+    else:
+        fontformat = FontFormat(
+            vertical=True, vertical_alignment=vertical_alignment
+        )
     layout = VerticalTextDocumentLayout(doc, fontformat)
     doc.setDocumentLayout(layout)
     layout.relayout_on_changed = False
@@ -149,7 +155,10 @@ class TestVerticalFlow(unittest.TestCase):
         # Recorded before the flow port: 200x200 box, six 12px glyphs, one
         # column at x=4 with line pitch equal to the tight glyph height.
         text = "测试竖排文本"
-        doc, layout = _make_layout(text, 200, 200)
+        doc, layout = _make_layout(
+            text, 200, 200,
+            vertical_alignment=VerticalAlignment.Top,
+        )
 
         self.assertIsNone(layout.flow_profile)
         self.assertEqual(layout.flow_slots, [])
@@ -196,6 +205,45 @@ class TestVerticalFlow(unittest.TestCase):
         self.assertIsNone(layout.flow_profile)
         self.assertEqual(layout.flow_slots, [])
         self.assertAlmostEqual(layout.layout_left, 4.0, places=6)
+
+
+    def test_non_flow_vertical_alignment_moves_column_ink(self):
+        from qtpy.QtCore import QRectF
+        from ui.text_engine.rendering.glyph import glyph_geometry
+
+        for alignment in (VerticalAlignment.Top, VerticalAlignment.Center, VerticalAlignment.Bottom):
+            with self.subTest(alignment=alignment):
+                doc, layout = _make_layout(
+                    "天地玄黄宇宙", 200, 300,
+                    vertical_alignment=alignment,
+                )
+                ink = QRectF()
+                block = doc.firstBlock()
+                text_layout = block.layout()
+                for number in range(text_layout.lineCount()):
+                    placement = layout.vertical_line_placement(block, number)
+                    self.assertIsNotNone(placement)
+                    line, offset, orientation = placement
+                    bounds = glyph_geometry(
+                        line, line.textStart(), line.textLength(),
+                        offset, orientation, 0.,
+                    ).bounds
+                    if not bounds.isEmpty():
+                        ink = bounds if ink.isEmpty() else ink.united(bounds)
+                self.assertFalse(ink.isEmpty())
+                padding = layout.effectPadding()
+                if alignment == VerticalAlignment.Top:
+                    self.assertAlmostEqual(ink.top(), padding, delta=3.0)
+                elif alignment == VerticalAlignment.Bottom:
+                    self.assertAlmostEqual(
+                        ink.bottom(), padding + layout.available_height, delta=1.0
+                    )
+                else:
+                    self.assertAlmostEqual(
+                        ink.center().y(),
+                        padding + layout.available_height / 2,
+                        delta=1.0,
+                    )
 
 
 if __name__ == "__main__":

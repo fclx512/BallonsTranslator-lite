@@ -87,6 +87,7 @@ from .custom_widget import (
     ConfigComboBox,
     ConfigLineEdit,
     ConfigScrollBar,
+    NoArrowsDoubleSpinBox,
     NoArrowsSpinBox,
     PanelGroupBox,
     Widget,
@@ -1939,6 +1940,7 @@ class ConfigPanel(Widget):
         self.let_autolayout_checker = ConfigCheckBox(
             self.tr("Fit text inside detected bubbles")
         )
+        self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
         self.let_autolayout_checker.stateChanged.connect(
             self.on_let_autolayout_changed
         )
@@ -1949,6 +1951,58 @@ class ConfigPanel(Widget):
                 note=self.tr("<p>After a run, refit text in blocks detected by Koharu so the lines follow the bubble outline and the font size shrinks until it fits. Blocks without a bubble outline keep the rectangular behavior.</p>"),
             )
         )
+
+        margin_label = self.tr("Auto layout bubble margin")
+        self.bubble_margin_spin = NoArrowsDoubleSpinBox(self)
+        self.bubble_margin_spin.setObjectName("BubbleMarginSpin")
+        self.bubble_margin_spin.setAccessibleName(margin_label)
+        self.bubble_margin_spin.setToolTip(self.tr(
+            "Set the space between text and the bubble edge as a fraction of character size (0 to 1). The minimum margin is 4 pixels, even at 0."
+        ))
+        self.bubble_margin_spin.setRange(0, 1)
+        self.bubble_margin_spin.setSingleStep(0.05)
+        self.bubble_margin_spin.setKeyboardTracking(False)
+        self.bubble_margin_spin.setFixedWidth(CONFIG_COMBOBOX_SHORT)
+        self.bubble_margin_spin.setValue(pcfg.bubble_margin_ratio)
+        self.bubble_margin_spin.valueChanged.connect(
+            self.on_bubble_margin_changed
+        )
+        self.bubble_margin_row = ConfigFormRow(
+            margin_label,
+            self.bubble_margin_spin,
+            note=self.tr(
+                "<p>Space kept between text ink and the bubble outline, as a fraction of the character size. It also applies to manual bubble wrapping and never drops below 4 pixels.</p>"
+            ),
+        )
+        self.bubble_margin_row.setVisible(
+            self.let_autolayout_checker.isChecked()
+        )
+        self.let_autolayout_checker.toggled.connect(
+            self.bubble_margin_row.setVisible
+        )
+        ts_layout.addWidget(self.bubble_margin_row)
+
+        self.consistent_dialogue_checker = ConfigCheckBox(
+            self.tr("Consistent dialogue size")
+        )
+        self.consistent_dialogue_checker.setChecked(pcfg.consistent_dialogue_size)
+        self.consistent_dialogue_checker.stateChanged.connect(
+            self.on_consistent_dialogue_changed
+        )
+        self.consistent_dialogue_row = ConfigFormRow(
+            "",
+            self.consistent_dialogue_checker,
+            note=self.tr(
+                "<p>With automatic font sizing, limit larger dialogue to the median fitted size on the page or in the selection. Similar text in a shared bubble uses one common size.</p>"
+            ),
+        )
+        self.consistent_dialogue_row.setVisible(
+            self.let_autolayout_checker.isChecked()
+        )
+        self.let_autolayout_checker.toggled.connect(
+            self.consistent_dialogue_row.setVisible
+        )
+        ts_layout.addWidget(self.consistent_dialogue_row)
 
         self.stroke_auto_follow_checker = ConfigCheckBox(
             self.tr("Stroke color follows text color on creation")
@@ -3339,6 +3393,22 @@ class ConfigPanel(Widget):
     def on_let_autolayout_changed(self):
         pcfg.let_autolayout_flag = self.let_autolayout_checker.isChecked()
 
+    def on_bubble_margin_changed(self, value: float):
+        if pcfg.bubble_margin_ratio != value:
+            pcfg.bubble_margin_ratio = value
+            from utils.config import save_config
+
+            save_config()
+            self.bubble_margin_changed.emit()
+
+    def on_consistent_dialogue_changed(self):
+        enabled = self.consistent_dialogue_checker.isChecked()
+        if pcfg.consistent_dialogue_size != enabled:
+            pcfg.consistent_dialogue_size = enabled
+            from utils.config import save_config
+
+            save_config()
+
     def on_stroke_auto_follow_changed(self):
         pcfg.stroke_auto_follow = self.stroke_auto_follow_checker.isChecked()
 
@@ -3709,6 +3779,10 @@ class ConfigPanel(Widget):
         self.let_uppercase_checker.setChecked(pcfg.let_uppercase_flag)
         self.auto_squeeze_checker.setChecked(pcfg.auto_squeeze_after_run)
         self.let_autolayout_checker.setChecked(pcfg.let_autolayout_flag)
+        self.bubble_margin_spin.setValue(pcfg.bubble_margin_ratio)
+        self.consistent_dialogue_checker.setChecked(
+            pcfg.consistent_dialogue_size
+        )
         self.stroke_auto_follow_checker.setChecked(pcfg.stroke_auto_follow)
         self.rst_imgformat_combobox.setCurrentText(
             pcfg.imgsave_ext.replace(".", "").upper()

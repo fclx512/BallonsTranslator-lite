@@ -2,7 +2,7 @@ import copy
 import math
 import re
 from dataclasses import field
-from typing import Callable, Dict, List, Union
+from typing import Callable, Dict, List, Optional, Union
 
 import cv2
 import numpy as np
@@ -57,6 +57,7 @@ class TextBlock:
     # validates the shape lazily, keeping ordinary blocks free of that import.
     bubble_shape: object = None
     bubble_layout: bool = False
+    bubble_group: Optional[str] = None
 
     region_mask: np.ndarray = None
     region_inpaint_dict: Dict = None
@@ -264,6 +265,9 @@ class TextBlock:
                     "Disabling bubble layout on a block without a bubble shape"
                 )
                 self.bubble_layout = False
+        if not self._valid_bubble_group():
+            LOGGER.warning("Ignoring invalid shared bubble group %r", self.bubble_group)
+            self.bubble_group = None
 
         if self.rich_text:
             self.rich_text = fix_fontweight_qt(self.rich_text)
@@ -487,7 +491,17 @@ class TextBlock:
     def __getitem__(self, idx):
         return self.lines[idx]
 
+    def _valid_bubble_group(self) -> bool:
+        return self.bubble_group is None or (
+            self.bubble_shape is not None and isinstance(self.bubble_group, str)
+            and re.fullmatch('[0-9a-f]{32}', self.bubble_group) is not None
+        )
+
     def to_dict(self, deep_copy=False):
+        if not self._valid_bubble_group():
+            raise ValueError(
+                "bubble_group requires a UUID hex string and an attached shape"
+            )
         # vars() 返回的是实例真实的 __dict__（不是副本），下面要 pop 键，
         # 必须先浅拷贝，否则会从 TextBlock 实例上把属性删掉。
         blk_dict = dict(vars(self))
@@ -507,6 +521,8 @@ class TextBlock:
             blk_dict.pop("bubble_shape", None)
         if not blk_dict.get("bubble_layout"):
             blk_dict.pop("bubble_layout", None)
+        if blk_dict.get("bubble_group") is None:
+            blk_dict.pop("bubble_group", None)
         if deep_copy:
             blk_dict = copy.deepcopy(blk_dict)
         return blk_dict

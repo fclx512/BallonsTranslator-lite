@@ -19,7 +19,12 @@ from qtpy.QtGui import (
 
 from utils import shared as C
 from utils.config import pcfg
-from utils.fontformat import FontFormat, PunctuationPosition, TextAlignment
+from utils.fontformat import (
+    FontFormat,
+    PunctuationPosition,
+    TextAlignment,
+    VerticalAlignment,
+)
 
 from .annotations import text_combine_upright_ranges
 from .cache import KeyedLruCache
@@ -431,10 +436,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
     def apply_alignment(self) -> bool:
         """Translate settled columns without reshaping or resizing the box."""
         if self.flow_profile is not None:
-            # Column x positions are owned by the contour slots, so a full
-            # re-layout is the only way to apply a new alignment.
-            self.reLayout()
-            return True
+            return False
         x_shift = self._alignment_column_shift()
         if abs(x_shift) <= 1e-9:
             return False
@@ -576,6 +578,7 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._translate_columns(x_shift)
         self._translate_columns(self._alignment_column_shift())
         self.updateDrawOffsets()
+        self._align_column_ink()
         self._refresh_base_ink_bounds()
         self._refresh_annotation_ink_bounds()
         # A contour layout cannot seed the rectangular resize shortcut after
@@ -586,6 +589,67 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         self._resize_layout_available_height = self.available_height
         self._resize_layout_padding = self._effect_padding
         self.documentSizeChanged.emit(QSizeF(self.max_width, self.max_height))
+
+    def _align_column_ink(self) -> None:
+        """Align column ink while keeping caret and whitespace cells attached.
+
+        >>> callable(VerticalTextDocumentLayout._align_column_ink)
+        True
+        """
+        alignment = self.fontformat.vertical_alignment
+        # Overset columns remain editable and must follow the selected alignment.
+        if self.flow_profile is None and alignment == VerticalAlignment.Top:
+            return
+        columns: dict[float, list[tuple[QTextBlock, int]]] = {}
+        bounds: dict[float, QRectF] = {}
+        block = self.document().firstBlock()
+        while block.isValid():
+            layout = block.layout()
+            for number in range(layout.lineCount()):
+                source = layout.lineAt(number)
+                x = source.x()
+                columns.setdefault(x, []).append((block, number))
+                placement = self.vertical_line_placement(block, number)
+                if placement is not None:
+                    line, offset, orientation = placement
+                    ink = glyph_geometry(
+                        line, line.textStart(), line.textLength(),
+                        offset, orientation, 0.,
+                    ).bounds
+                    if not ink.isEmpty():
+                        bounds[x] = bounds.get(x, QRectF()).united(ink)
+            block = block.next()
+        fraction = int(alignment) / 2
+        if self.flow_profile is None:
+            anchor = self._effect_padding + self.available_height * fraction
+        else:
+            # Iterate in document order so empty columns still consume their band.
+            anchor = self._flow_anchor([
+                bounds[x].height() if x in bounds else 0. for x in columns
+            ])
+        for x, entries in columns.items():
+            ink = bounds.get(x)
+            if ink is None:
+                if self.flow_profile is None:
+                    continue
+                block, number = entries[0]
+                shift = anchor - block.layout().lineAt(number).y()
+            else:
+                shift = anchor - ink.top() - ink.height() * fraction
+            for block, number in entries:
+                line = block.layout().lineAt(number)
+                before = line.y()
+                line.setPosition(QPointF(x, before + shift))
+                actual = line.y() - before
+                offsets = self.line_spaces_lst[block.blockNumber()][number][2]
+                offsets[:] = [value + actual for value in offsets]
+        if self.flow_overflow and self.flow_line > len(self.flow_slots) and bounds:
+            # The planned slots omit overflow columns; align the full group.
+            left = min(ink.left() for ink in bounds.values())
+            right = max(ink.right() for ink in bounds.values())
+            slack = self.available_width - (right - left)
+            target = self._effect_padding + slack / 2
+            self._translate_columns(target - left)
 
     def reLayoutForResize(self):
         """Translate a width-only resize; height changes still reflow columns."""
@@ -2262,8 +2326,11 @@ class VerticalTextDocumentLayout(SceneTextLayout):
             blk_line_spaces.append([num_rspaces, num_lspaces, char_yoffset_lst, char_idx - num_lspaces])
 
             char_bottom = char_yoffset_lst[-1] + tbr_h
+            # The mandatory end of an empty paragraph is also its start.
+            # Only wrap before a cell when the current column already has one.
             planned_break = (
-                self.flow_breaks is not None
+                bool(line_not_set)
+                and self.flow_breaks is not None
                 and self.flow_line < len(self.flow_breaks)
                 and block.position() + char_idx
                 >= self.flow_breaks[self.flow_line]

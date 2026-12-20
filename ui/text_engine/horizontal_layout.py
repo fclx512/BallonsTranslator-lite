@@ -15,7 +15,7 @@ from qtpy.QtGui import (
 )
 
 from utils import shared as C
-from utils.fontformat import FontFormat, LineSpacingType
+from utils.fontformat import FontFormat, LineSpacingType, TextAlignment
 
 from .layout import (
     SceneTextLayout,
@@ -61,6 +61,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self._cursor_update_rect = QRectF()
         self._ruby_metrics: List[RubyBlockMetrics] = []
         self._annotation_ink_bounds = QRectF()
+        self._flow_widths: List[float] = []
 
     @staticmethod
     def _cursor_x(line: QTextLine, position: int) -> float:
@@ -113,8 +114,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         self,
         block: QTextBlock,
         line: QTextLine,
-    ) -> Tuple[int, List[Tuple[int, float]]]:
-        """Return the content end and trailing spaces that need relocation.
+    ) -> Tuple[int, List[Tuple[int, float]], Optional[float]]:
+        """Return the content end, relocated spaces and any pre-suffix advance.
 
         Qt preserves the positions of hanging spaces but clamps their cursor
         advances to the line edge. Normal single U+0020 soft-wrap separators
@@ -137,17 +138,17 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         # units absent from the committed block text and format tables.
         # Equality is safe: that line ends immediately before the insertion.
         if preedit_text and line_end > preedit_start:
-            return line_end, []
+            return line_end, [], None
 
         # Keep a final safety net for transient layout positions even when
         # the binding does not expose matching preedit metadata.
         if line_end > _utf16_length(text):
-            return line_end, []
+            return line_end, [], None
 
         line_text = _utf16_slice(text, line_start, line_length)
         suffix_length = len(line_text) - len(line_text.rstrip(' '))
         if suffix_length == 0 or self.available_width <= 0:
-            return line_end, []
+            return line_end, [], None
 
         line_content = line_text[:-suffix_length]
         suffix_start = line_start + _utf16_length(line_content)
@@ -169,7 +170,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             # not overflowing trailing whitespace that needs relocation.
             # An inherited synthetic row can still merge into this line;
             # suffix_start keeps the hanging separator out of its width.
-            return suffix_start, []
+            return suffix_start, [], None
         cursor_left, cursor_right = self._cursor_span(
             line, line_start, suffix_start
         )
@@ -200,7 +201,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 overflow_started = True
 
         if not spaces:
-            return suffix_start, []
+            return suffix_start, [], None
 
         alignment = text_layout.textOption().alignment()
 
@@ -211,8 +212,12 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             fitted_width,
             max(0.0, line.naturalTextWidth() - base_advance),
         )
-        extra_aligned_width = max(0.0, fitted_width - native_space_width)
-        if extra_aligned_width > 1e-6:
+        # A trailing separator does not lengthen a bubble line. Keep its Qt
+        # cells attached when aligning the preceding visible content.
+        hanging = self.flow_profile is not None and bool(line_content)
+        if hanging:
+            extra_aligned_width = -native_space_width
+        if abs(extra_aligned_width) > 1e-6:
             position = line.position()
             position.setX(
                 position.x()
@@ -223,7 +228,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 )
             )
             line.setPosition(position)
-        return suffix_start + fit_count, spaces[fit_count:]
+        return suffix_start + fit_count, spaces[fit_count:], base_advance if hanging else None
 
     def _append_space_rows(
         self,
@@ -240,45 +245,47 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         if not spaces:
             return y_offset, None
 
-        rows = []
-        row = []
-        row_width = 0.0
-        for space in spaces:
-            width = space[1]
-            if row and row_width + width > self.available_width + 1e-6:
-                rows.append((row, row_width))
-                row = []
-                row_width = 0.0
-            row.append(space)
-            row_width += width
-            if width > self.available_width + 1e-6:
-                rows.append((row, row_width))
-                row = []
-                row_width = 0.0
-        if row:
-            rows.append((row, row_width))
-
         block_number = block.blockNumber()
         alignment = block.layout().textOption().alignment()
         right_to_left = (
             block.textDirection() == Qt.LayoutDirection.RightToLeft
         )
-        content_left = self._effect_padding
         block_rows = self._space_rows[block_number]
-        for row_spaces, row_width in rows:
+        start = 0
+        while start < len(spaces):
+            content_left = self._effect_padding
+            available_width = self.available_width
+            if self.flow_profile is not None:
+                slot = self.flow_rect(self.flow_line)
+                content_left += slot.left()
+                available_width = slot.width()
+                y_offset = self._effect_padding + slot.top()
+            end = start + 1
+            row_width = spaces[start][1]
+            while (
+                end < len(spaces)
+                and row_width + spaces[end][1] <= available_width + 1e-6
+            ):
+                row_width += spaces[end][1]
+                end += 1
+            row_spaces = spaces[start:end]
+            start = end
+            if self.flow_profile is not None:
+                self._flow_widths.append(row_width)
+                self.flow_line += 1
             # The native line height already uses the largest fragment in its
             # complete text range, including the relocated suffix.
             row_height = fallback_height
             row_left = self._row_left(
                 content_left,
-                self.available_width,
+                available_width,
                 row_width,
                 alignment,
             )
             row_rect = QRectF(
                 content_left,
                 y_offset,
-                self.available_width,
+                available_width,
                 row_height,
             )
             cells = []
@@ -324,7 +331,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         _row_rect, cells, right_to_left = row
         if not cells:
             return False
-        remaining_width = self.available_width - sum(
+        remaining_width = _row_rect.width() - sum(
             cell.width() for _position, cell in cells
         )
         if remaining_width <= 1e-6:
@@ -357,8 +364,8 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         combined_width = space_width + line_width
         self.shrink_width = max(self.shrink_width, combined_width)
         target_left = self._row_left(
-            self._effect_padding,
-            self.available_width,
+            _row_rect.left(),
+            _row_rect.width(),
             combined_width,
             block.layout().textOption().alignment(),
         )
@@ -369,13 +376,12 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         )
         cells_shift = target_cells_left - cells_left
         if abs(cells_shift) > 1e-9:
+            # Each space owns its leading caret. Qt owns the final boundary
+            # at the start of the following text on this shared row.
             for position, cell in cells:
                 cell.translate(cells_shift, 0.0)
-                caret = self._space_caret_rects.get(
-                    block.position() + position + 1
-                )
-                if caret is not None:
-                    caret.translate(cells_shift, 0.0)
+                caret = self._space_caret_rects[block.position() + position]
+                caret.translate(cells_shift, 0.0)
         _row_rect.setLeft(min(cell.left() for _position, cell in cells))
         _row_rect.setRight(max(cell.right() for _position, cell in cells))
 
@@ -392,16 +398,24 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             position.setX(position.x() + line_shift)
             line.setPosition(position)
 
-    def _translate_space_rows_y(self, y_shift: float) -> None:
-        if abs(y_shift) <= 1e-9:
+    def _translate_rows(self, dx: float, dy: float) -> None:
+        """Keep Qt lines and derived whitespace geometry on the same anchor."""
+        if abs(dx) <= 1e-9 and abs(dy) <= 1e-9:
             return
+        block = self.document().firstBlock()
+        while block.isValid():
+            layout = block.layout()
+            for number in range(layout.lineCount()):
+                line = layout.lineAt(number)
+                line.setPosition(QPointF(line.x() + dx, line.y() + dy))
+            block = block.next()
         for block_rows in self._space_rows:
             for row_rect, cells, _right_to_left in block_rows:
-                row_rect.translate(0.0, y_shift)
+                row_rect.translate(dx, dy)
                 for _position, cell_rect in cells:
-                    cell_rect.translate(0.0, y_shift)
+                    cell_rect.translate(dx, dy)
         for cursor_rect in self._space_caret_rects.values():
-            cursor_rect.translate(0.0, y_shift)
+            cursor_rect.translate(dx, dy)
 
     def source_cursor_rect(
         self, cursor_position: int
@@ -801,6 +815,7 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
         doc = self.document()
         doc_margin = self._effect_padding
         for _ in self.flow_layout_passes():
+            self._flow_widths = []
             self.text_padding = 0
             self.shrink_height = 0
             self.shrink_width = 0
@@ -824,18 +839,18 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
             self.available_height = new_height
             self._emit_size_enlarged()
 
-        if self.flow_profile is None and doc.defaultTextOption().alignment() == Qt.AlignmentFlag.AlignCenter:
-            block = doc.firstBlock()
-            y_offset = (self.max_height - new_height) / 2 - doc_margin
-            while block.isValid():
-                tl = block.layout()
-                for ii in range(tl.lineCount()):
-                    line = tl.lineAt(ii)
-                    line_pos = line.position()
-                    line_pos.setY(y_offset + line_pos.y())
-                    line.setPosition(line_pos)
-                block = block.next()
-            self._translate_space_rows_y(y_offset)
+        if self.flow_profile is not None:
+            alignment = self.fontformat.alignment
+            if alignment != TextAlignment.Center:
+                first = self.flow_slots[0]
+                edge = first.left() if alignment == TextAlignment.Left else first.right()
+                self._translate_rows(
+                    self._flow_anchor(self._flow_widths) - doc_margin - edge, 0.
+                )
+        elif doc.defaultTextOption().alignment() == Qt.AlignmentFlag.AlignCenter:
+            self._translate_rows(
+                0., (self.max_height - new_height) / 2 - doc_margin
+            )
 
         self._refresh_annotation_ink_bounds()
 
@@ -1013,6 +1028,10 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                             else:
                                 high = columns - 1
                             columns = (low + high) // 2
+            elif self.flow_profile is not None:
+                # This Qt line completes the last continuation band.
+                self.flow_line -= 1
+                self._flow_widths.pop()
             protect_horizontal_ruby_wrap(block, line, ruby_metrics)
             self._settle_horizontal_ruby_wrap(block, line, ruby_metrics)
             nchar = line.textLength()
@@ -1070,18 +1089,14 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                 slot = self.flow_rect(self.flow_line)
                 line_x_offset += slot.left()
                 line_y_offset = doc_margin + slot.top() + over_margin
-                if (
-                    line.naturalTextWidth() > slot.width() + .1
-                    or idea_height + over_margin + under_margin
-                    > slot.height() + .1
-                ):
+                if idea_height + over_margin + under_margin > slot.height() + .1:
                     self.flow_overflow = True
                 self.flow_line += 1
                 self.flow_actual_ends.append(
                     block.position() + line.textStart() + line.textLength()
                 )
             line.setPosition(QPointF(line_x_offset, line_y_offset + dy))
-            relocated_start, relocated_spaces = self._trailing_space_layout(
+            relocated_start, relocated_spaces, content_width = self._trailing_space_layout(
                 block, line
             )
             if shared_space_row is not None:
@@ -1097,19 +1112,36 @@ class HorizontalTextDocumentLayout(SceneTextLayout):
                     relocated_start,
                     relocated_end,
                 )
-            if relocated_spaces:
+            if content_width is not None:
+                tw = content_width
+            elif relocated_spaces:
                 cursor_left, cursor_right = self._cursor_span(
                     line, line.textStart(), relocated_start
                 )
                 tw = cursor_right - cursor_left
             else:
-                tw = line.naturalTextWidth() + sum(
+                tw = line.naturalTextWidth()
+            if ruby_metrics and not relocated_spaces:
+                ruby_gap = sum(
                     metric.base_gap
                     for metric in ruby_metrics.contained(
                         block.position() + line.textStart(),
                         block.position() + line.textStart() + nchar,
                     )
                 )
+                tw += ruby_gap
+                if self.flow_profile is not None and ruby_gap:
+                    # Ruby adds space to the right of the shaped base line.
+                    line.setPosition(QPointF(
+                        line.x() - ruby_gap * int(self.fontformat.alignment) / 2,
+                        line.y(),
+                    ))
+            if self.flow_profile is not None:
+                if shared_space_row is not None:
+                    tw += shared_space_row[0].width()
+                self._flow_widths.append(tw)
+                if tw > slot.width() + .1:
+                    self.flow_overflow = True
             shrink_width = max(tw, shrink_width)
             self.shrink_height = max(
                 idea_height + line_y_offset - doc_margin + under_margin,

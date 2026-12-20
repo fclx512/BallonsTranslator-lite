@@ -1,5 +1,6 @@
 import copy
 from typing import List, Optional, Tuple, Union
+from uuid import uuid4
 
 import numpy as np
 from qtpy.QtCore import (
@@ -713,6 +714,12 @@ class SceneTextManager(QObject):
         # rebuilds during pinch/scroll zoom gestures.
         self._rebuild_timer.start(100)
 
+    def refresh_bubble_layouts(self) -> None:
+        """Reflow constrained text after the bubble margin preference changes."""
+        for item in self.textblk_item_list:
+            if item.layout.flow_profile is not None:
+                item.refresh_layout()
+
     def _rebuild_item_caches(self):
         """Rebuild item rendering caches after zoom."""
         for blk_item in self.textblk_item_list:
@@ -836,6 +843,9 @@ class SceneTextManager(QObject):
         for blkitem, p_widget in zip(blkitem_list, p_widget_list):
             self.textblk_item_list.insert(blkitem.idx, blkitem)
             blkitem.setParentItem(self.canvas.textLayer)
+            # Detached undo items miss changes to the global bubble margin.
+            if blkitem.layout.flow_profile is not None:
+                blkitem.refresh_layout()
             self.pairwidget_list.insert(p_widget.idx, p_widget)
             self.textEditList.insertPairWidget(p_widget, p_widget.idx)
             if self.txtblkShapeControl.blk_item is not None and blkitem.isSelected():
@@ -972,10 +982,19 @@ class SceneTextManager(QObject):
         self.canvas.push_undo_command(ReshapeItemCommand(item))
 
     def onTextBlkItemRotated(self, new_angle: float):
-        blk_item = self.txtblkShapeControl.blk_item
+        blk_item = self.sender()
+        if not isinstance(blk_item, TextBlkItem):
+            blk_item = self.txtblkShapeControl.blk_item
         if blk_item:
+            before = (
+                self.txtblkShapeControl.rotationUndoAngle(blk_item)
+                if hasattr(self.txtblkShapeControl, "rotationUndoAngle")
+                else blk_item.rotation()
+            )
             self.canvas.push_undo_command(
-                RotateItemCommand(blk_item, new_angle, self.txtblkShapeControl)
+                RotateItemCommand(
+                    blk_item, new_angle, self.txtblkShapeControl, before
+                )
             )
 
     def onDeleteBlkItems(self, mode: int):
@@ -1020,8 +1039,13 @@ class SceneTextManager(QObject):
             pos_x = int(pos_x / self.canvas.scale_factor)
             pos_y = int(pos_y / self.canvas.scale_factor)
         blkitem_list, pair_widget_list = [], []
+        groups: dict[str, str] = {}
         for blk in self.canvas.clipboard_blks:
             blk = copy.deepcopy(blk)
+            if blk.bubble_group is not None:
+                if blk.bubble_group not in groups:
+                    groups[blk.bubble_group] = uuid4().hex
+                blk.bubble_group = groups[blk.bubble_group]
             blk.adjust_pos(pos_x, pos_y)
             blkitem = self.addTextBlock(blk)
             pairw = self.pairwidget_list[-1]
@@ -1043,7 +1067,11 @@ class SceneTextManager(QObject):
         self.apply_fontformat(fmt)
 
     def onResetAngle(self):
-        selected_blks = self.canvas.selected_text_items()
+        selected_blks = [
+            blk
+            for blk in self.canvas.selected_text_items()
+            if blk.rotation() != 0
+        ]
         if len(selected_blks) > 0:
             self.canvas.push_undo_command(
                 ResetAngleCommand(selected_blks, self.txtblkShapeControl)
@@ -1073,8 +1101,7 @@ class SceneTextManager(QObject):
         # (573 of 616 translated blocks use Center); the detector leaves the
         # default Left, which hugs the contour edge, most visibly on vertical
         # columns. Auto layout is an explicit typesetting action, so centre it.
-        if blkitem.fontformat.alignment != TextAlignment.Center:
-            blkitem.setAlignment(TextAlignment.Center, repaint_background=False)
+        self._center_for_auto_layout(blkitem)
         source_size = source_font_size(blk)
         fit_text_in_shape(
             blkitem,
@@ -1090,6 +1117,45 @@ class SceneTextManager(QObject):
         )
         return True
 
+    @staticmethod
+    def _center_for_auto_layout(blkitem: TextBlkItem) -> None:
+        if blkitem.fontformat.alignment != TextAlignment.Center:
+            blkitem.setAlignment(TextAlignment.Center, repaint_background=False)
+
+    def _create_text_fit(self, blkitem: TextBlkItem):
+        """Build one measured fit with the fork's centering and source-size prior."""
+        from .text_engine.bubble_layout import TextFit
+
+        self._center_for_auto_layout(blkitem)
+        return TextFit(
+            blkitem,
+            auto_size=pcfg.let_fntsize_flag == 0,
+            use_bubble_frame=blkitem.blk.bubble_layout,
+            max_font_size=source_font_size(blkitem.blk),
+        )
+
+    def layout_textblks(self, items: List[TextBlkItem]) -> None:
+        """Refit a page or batch, balancing dialogue sizes when enabled."""
+        eligible = [
+            item
+            for item in items
+            if item.blk is not None
+            and (item.blk.bubble_layout or item.blk.det_model == "koharu")
+            and item.toPlainText().strip()
+        ]
+        if not eligible:
+            return
+        if pcfg.consistent_dialogue_size and pcfg.let_fntsize_flag == 0:
+            from .text_engine.bubble_layout import limit_dialogue_sizes
+
+            fits = [self._create_text_fit(item) for item in eligible]
+            limit_dialogue_sizes(fits)
+            for fit in fits:
+                fit.apply()
+            return
+        for item in eligible:
+            self.layout_textblk(item)
+
     def onAutoLayoutTextblks(self):
         """Refit every selected bubble/Koharu block as one undoable command."""
         selected_blks = [
@@ -1103,9 +1169,33 @@ class SceneTextManager(QObject):
             return
         from .text_engine.editing.upstream_commands import AutoLayoutCommand
 
-        self.canvas.push_undo_command(
-            AutoLayoutCommand(selected_blks, self.layout_textblk)
+        balanced = (
+            pcfg.consistent_dialogue_size
+            and pcfg.let_fntsize_flag == 0
+            and len(selected_blks) > 1
         )
+        fits = {}
+
+        def prepare_fits() -> None:
+            if fits or not balanced:
+                return
+            from .text_engine.bubble_layout import limit_dialogue_sizes
+
+            for item in selected_blks:
+                fits[item] = self._create_text_fit(item)
+            limit_dialogue_sizes(list(fits.values()))
+
+        def apply(item: TextBlkItem) -> Optional[bool]:
+            if balanced:
+                # Called after AutoLayoutCommand snapshotted undo state.
+                prepare_fits()
+                fit = fits.get(item)
+                if fit is not None:
+                    fit.apply()
+                    return True
+            return self.layout_textblk(item)
+
+        self.canvas.push_undo_command(AutoLayoutCommand(selected_blks, apply))
 
     def onAlignTextBlks(self, operation: str):
         """Handle batch alignment operations from context menu."""
@@ -1165,37 +1255,44 @@ class SceneTextManager(QObject):
         new_text: str,
         char_fmts: List[QTextCharFormat],
     ):
+        from utils.text_processing import half_len
+
         cursor = blkitem.textCursor()
         cpos = 0
         num_text = len(new_text)
         num_fmt = len(char_fmts)
-        blkitem.layout.relayout_on_changed = False
-        blkitem.repaint_on_changed = False
-        if num_text >= num_fmt:
-            for fmt_i in range(num_fmt):
-                fmt = char_fmts[fmt_i]
-                ori_char = text[fmt_i].strip()
-                if ori_char == "":
-                    continue
-                else:
+        layout = blkitem.layout
+        relayout, repaint = layout.relayout_on_changed, blkitem.repaint_on_changed
+        layout.relayout_on_changed = blkitem.repaint_on_changed = False
+        try:
+            if num_text >= num_fmt:
+                for fmt_i in range(num_fmt):
+                    fmt = char_fmts[fmt_i]
+                    ori_char = text[fmt_i].strip()
+                    if ori_char == "":
+                        continue
                     if cursor.atEnd():
                         break
                     matched = False
                     while cpos < num_text:
-                        if new_text[cpos] == ori_char:
+                        if new_text[cpos] in (ori_char, half_len(ori_char)):
                             matched = True
                             break
                         cpos += 1
                     if matched:
                         cursor.clearSelection()
                         cursor.setPosition(cpos)
-                        cursor.setPosition(cpos + 1, QTextCursor.MoveMode.KeepAnchor)
+                        cursor.setPosition(
+                            cpos + 1, QTextCursor.MoveMode.KeepAnchor
+                        )
                         cursor.setCharFormat(fmt)
                         cursor.setBlockCharFormat(fmt)
                         cpos += 1
-        blkitem.repaint_on_changed = True
-        blkitem.layout.relayout_on_changed = True
-        blkitem.layout.reLayout()
+        finally:
+            layout.relayout_on_changed, blkitem.repaint_on_changed = relayout, repaint
+        # The undo command defers Qt's documentChanged until after squeezing.
+        # New paragraphs and rich-text runs need current metrics before placement.
+        layout.reLayoutEverything()
         blkitem.repaint_background()
 
     def onEndCreateTextBlock(self, rect: QRectF):

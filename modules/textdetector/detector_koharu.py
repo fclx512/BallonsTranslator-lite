@@ -25,6 +25,7 @@ import math
 from copy import deepcopy
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -81,6 +82,76 @@ _PPOCRV6_DOWNLOAD_FILE_LIST = [
         "files": "data/models/ppocrv6_onnx/medium/det.onnx",
     },
 ]
+
+
+_TEXT, _SFX, _BUBBLE = 0, 1, 2
+_NMS_IOU = 0.5
+_NESTED_COVERAGE = 0.8
+
+
+def _suppress_duplicates(
+    queries: np.ndarray,
+    labels: np.ndarray,
+    boxes: np.ndarray,
+    image_shape: Tuple[int, int],
+) -> np.ndarray:
+    """Return surviving indices from thresholded query/class pairs.
+
+    ``boxes`` are original float ``[x1, y1, x2, y2]`` boxes in descending
+    score order. One class per query is kept (text preferred, matching
+    Koharu's own ``one_label_per_query``), then class-aware NMS removes
+    duplicate/nested text while preserving nested bubbles.
+
+    >>> boxes = np.array([[0, 0, 20, 20], [0, 0, 20, 20], [2, 2, 8, 8]])
+    >>> _suppress_duplicates(
+    ...     np.array([4, 4, 7]), np.array([1, 0, 0]), boxes, (32, 32)
+    ... ).tolist()
+    [1]
+    """
+    chosen = {}
+    for index, (query, label) in enumerate(zip(queries, labels)):
+        if label == _TEXT or query not in chosen:
+            chosen[query] = index
+    keep = np.zeros(len(labels), dtype=bool)
+    keep[list(chosen.values())] = True
+
+    # Off-page boxes cannot suppress visible lettering. Compare the original
+    # float boxes for NMS, before rounding and clipping them for OCR.
+    height, width = image_shape
+    left, top, right, bottom = boxes.T
+    visible = (
+        (np.minimum(right, width) > np.maximum(left, 0))
+        & (np.minimum(bottom, height) > np.maximum(top, 0))
+    )
+    keep &= visible | (labels == _BUBBLE)
+    if not np.any(keep & (labels != _BUBBLE)):
+        return np.empty(0, dtype=np.intp)
+
+    area = np.maximum(0, right - left) * np.maximum(0, bottom - top)
+    for label in (_TEXT, _SFX, _BUBBLE):
+        ranked = np.flatnonzero(keep & visible & (labels == label))
+        while len(ranked) > 1:
+            best, rest = ranked[0], ranked[1:]
+            dx = np.minimum(right[best], right[rest]) - np.maximum(
+                left[best], left[rest]
+            )
+            dy = np.minimum(bottom[best], bottom[rest]) - np.maximum(
+                top[best], top[rest]
+            )
+            intersection = np.maximum(0, dx) * np.maximum(0, dy)
+            duplicate = intersection >= _NMS_IOU * (
+                area[best] + area[rest] - intersection
+            )
+            # Nested bubbles are valid. Use Koharu's text rule for SFX too,
+            # in place of its separate glyph-mask merging pass.
+            if label != _BUBBLE:
+                duplicate |= intersection >= _NESTED_COVERAGE * np.minimum(
+                    area[best], area[rest]
+                )
+            duplicate &= intersection > 0
+            keep[rest[duplicate]] = False
+            ranked = rest[~duplicate]
+    return np.flatnonzero(keep)
 
 
 def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
@@ -491,21 +562,35 @@ class KoharuDetector(TextDetectorBase):
                 float("inf"),
             ]
         )
-        keep = scores > thresholds[labels]
-        queries = queries[keep]
-        labels = labels[keep].cpu().tolist()
-        if not labels:
+        pairs = torch.stack((queries, labels), dim=1)[
+            scores > thresholds[labels]
+        ]
+        if not len(pairs):
             return []
-
-        boxes = output["pred_boxes"][0, queries]
-        boxes = torch.cat(
-            (boxes[:, :2] - boxes[:, 2:] / 2, boxes[:, :2] + boxes[:, 2:] / 2),
-            dim=-1,
-        )
+        # Even a 256 x 256 box overflows a half-precision area calculation.
+        boxes = output["pred_boxes"][0, pairs[:, 0]].float()
+        centers, half_sizes = boxes[:, :2], boxes[:, 2:] / 2
+        boxes = torch.cat((centers - half_sizes, centers + half_sizes), dim=-1)
         boxes = (
             boxes * boxes.new_tensor([width, height, width, height])
         ).cpu().numpy()
-        native_masks = output["pred_masks"][0, queries].cpu().numpy() > 0
+        queries, labels = pairs.cpu().numpy().T
+        invalid = ~np.isfinite(boxes).all(axis=1)
+        if invalid.any():
+            if np.any(labels[invalid] != _BUBBLE):
+                raise ValueError("Koharu returned non-finite box coordinates")
+            # Bubble association uses only the mask. Exclude an unusable
+            # bubble box from NMS without losing its layout constraint.
+            boxes[invalid] = 0
+        kept = _suppress_duplicates(queries, labels, boxes, image_shape)
+        if not len(kept):
+            return []
+        labels, boxes, queries = labels[kept], boxes[kept], queries[kept]
+        pred_masks = output["pred_masks"][0]
+        mask_queries = torch.as_tensor(queries, device=pred_masks.device)
+        native_masks = (
+            pred_masks.index_select(0, mask_queries).cpu().numpy() > 0
+        )
         native_h, native_w = native_masks.shape[1], native_masks.shape[2]
         mask_scale = np.array(
             [native_w / width, native_h / height], dtype=np.float64
@@ -524,8 +609,6 @@ class KoharuDetector(TextDetectorBase):
         for index, (label, box) in enumerate(zip(labels, boxes)):
             if label == 2:
                 continue
-            if not np.isfinite(box).all():
-                raise ValueError("Koharu returned non-finite box coordinates")
             bbox = self._clip_bbox(box, width, height)
             if bbox is None:
                 continue
@@ -596,6 +679,8 @@ class KoharuDetector(TextDetectorBase):
                     and len(cells) == len(members)
                     and all(np.any(cell) for cell in cells)
                 ):
+                    # Partitioned contours no longer identify their common source.
+                    group = uuid4().hex
                     for (index, clipped, member_bbox), cell in zip(members, cells):
                         cell_bbox = self._bbox_from_mask(
                             cell, mask_scale, width, height
@@ -612,6 +697,7 @@ class KoharuDetector(TextDetectorBase):
                                 "text_mask": clipped if np.any(clipped) else None,
                                 "angle": angle,
                                 "vertical": vertical,
+                                "bubble_group": group,
                             }
                         )
                     continue
@@ -705,6 +791,7 @@ class KoharuDetector(TextDetectorBase):
         # before the automatic-layout round adds this contract to TextBlock.
         block.bubble_shape = None
         block.bubble_layout = False
+        block.bubble_group = None
         bubble_mask = proposal["bubble_mask"]
         if bubble_mask is not None:
             shape = self._trace_bubble(
@@ -715,6 +802,8 @@ class KoharuDetector(TextDetectorBase):
             )
             block.bubble_shape = shape
             block.bubble_layout = shape is not None
+            if block.bubble_layout:
+                block.bubble_group = proposal.get("bubble_group")
         return block
 
     def _merge_line_blocks(

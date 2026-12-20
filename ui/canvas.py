@@ -1062,11 +1062,16 @@ class Canvas(QGraphicsScene):
         return getattr(self.txtblkShapeControl, "bubble_control", None)
 
     def _handle_bubble_shortcut(self, key, modifiers) -> bool:
-        """把按键先交给气泡锚点（选中锚点后的方向键/Delete/Esc）。"""
+        """把按键先交给旋转/气泡锚点（方向键/Delete/Esc）。"""
+        shape = self.txtblkShapeControl
+        if getattr(shape, "rotating", False):
+            if key == QKEY.Key_Escape:
+                shape.cancelDrag()
+            return True
         control = self._bubble_control()
         if control is None or self.editing_textblkitem is not None:
             return False
-        blk_item = self.txtblkShapeControl.blk_item
+        blk_item = shape.blk_item
         if blk_item is None or blk_item.layout.flow_profile is None:
             return False
         return bool(control.handle_shortcut(key, modifiers))
@@ -1081,11 +1086,19 @@ class Canvas(QGraphicsScene):
             return control
         return None
 
-    def cancel_bubble_drag(self) -> None:
-        """取消进行中的气泡锚点拖拽（换页/换工具/撤销前的生命周期口）。"""
+    def cancel_bubble_drag(self) -> bool:
+        """取消进行中的气泡锚点/旋转拖拽（换页/换工具/撤销前的关系口）。"""
         control = self._bubble_control()
-        if control is not None:
+        shape = getattr(self, "txtblkShapeControl", None)
+        active = bool(
+            (control is not None and control.dragging)
+            or getattr(shape, "rotating", False)
+        )
+        if shape is not None and hasattr(shape, "cancelDrag"):
+            shape.cancelDrag()
+        elif control is not None:
             control.cancel_drag()
+        return active
 
     def on_selection_changed(self):
         # 选区变化 = 编辑会话边界：键入会话/格式化手势各落一条快照命令

@@ -244,5 +244,127 @@ class BubbleAutolayoutTest(unittest.TestCase):
         )
 
 
+    def test_koharu_region_without_outline_fits_its_frame(self):
+        """A region fallback block has no contour and must still fit its box."""
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+        from utils.fontformat import FontFormat
+
+        frame = (20, 20, 200, 100)
+        blk = TextBlock(xyxy=list(frame), translation="A plain region fallback block.")
+        blk._bounding_rect = list(frame)
+        blk.det_model = "koharu"
+        blk._detected_font_size = -1
+        blk.fontformat = FontFormat(font_family="DejaVu Sans", font_size=22)
+        item = self.TextBlkItem(blk, 0)
+        result = fit_text_in_shape(item, auto_size=True, use_bubble_frame=False)
+        self.assertFalse(result.overflow)
+        self.assertGreater(result.font_size, 9.0)
+        self.assertEqual(item.absBoundingRect(qrect=True), QRectF(*frame))
+
+    def test_bubble_margin_ratio_reflows_existing_flow_slots(self):
+        from unittest.mock import patch
+        from utils.config import pcfg
+
+        item = self._make_item(frame=(100, 100, 140, 120), text="A short line.")
+        baseline = item.layout.flow_slots[0]
+        with patch.object(pcfg, "bubble_margin_ratio", 0.0):
+            item.refresh_layout()
+            narrow = item.layout.flow_slots[0]
+        with patch.object(pcfg, "bubble_margin_ratio", 1.0):
+            item.refresh_layout()
+            wide = item.layout.flow_slots[0]
+        self.assertLess(narrow.left(), baseline.left())
+        self.assertGreater(wide.left(), narrow.left())
+
+    def test_textfit_consistent_sizes_balance_shared_and_page_dialogue(self):
+        from unittest.mock import patch
+        from ui.text_engine.bubble_layout import TextFit, limit_dialogue_sizes
+        from utils.config import pcfg
+        from utils.fontformat import FontFormat, TextAlignment
+
+        def fit(width, source, group=None):
+            frame = [0, 0, width, 300]
+            blk = TextBlock(
+                xyxy=frame, translation="Hello there", det_model="koharu",
+                label="text",
+            )
+            blk._bounding_rect = frame
+            blk._detected_font_size = source
+            blk.bubble_shape = BubbleShape.rectangle(tuple(frame))
+            blk.bubble_layout = True
+            blk.bubble_group = group
+            blk.fontformat = FontFormat(
+                font_family="DejaVu Sans", font_size=30,
+                alignment=int(TextAlignment.Center),
+            )
+            item = self.TextBlkItem(blk, 0)
+            return TextFit(
+                item, auto_size=True, use_bubble_frame=True,
+                max_font_size=source,
+            )
+
+        with patch.object(pcfg, "bubble_margin_ratio", 0.75):
+            # Two members in one shared bubble with near source sizes share a
+            # fitted size; a >15% source difference keeps them separate.
+            alike = [fit(120, 20, "a" * 32), fit(190, 17, "a" * 32)]
+            limit_dialogue_sizes(alike)
+            self.assertAlmostEqual(alike[0].fitted, alike[1].fitted, delta=0.2)
+            results = [item.apply() for item in alike]
+            self.assertFalse(any(result.overflow for result in results))
+            self.assertAlmostEqual(results[0].font_size, results[1].font_size)
+
+            unlike = [fit(80, 20, "b" * 32), fit(240, 16, "b" * 32)]
+            limit_dialogue_sizes(unlike)
+            self.assertNotAlmostEqual(unlike[0].fitted, unlike[1].fitted, delta=0.5)
+
+            # The median cap limits the widest page dialogue and never raises
+            # the source-size ceiling of a member.
+            page = [fit(90, 100), fit(140, 100), fit(240, 100)]
+            self.assertGreater(page[2].fitted, page[1].fitted)
+            limit_dialogue_sizes(page)
+            self.assertLessEqual(page[2].fitted, page[1].fitted + 0.2)
+            self.assertLessEqual(page[2].fitted, 100.0 + 0.01)
+
+    def test_bubble_group_validation_and_serialization(self):
+        shape = BubbleShape.rectangle((10, 10, 60, 40))
+        valid = TextBlock(
+            bubble_shape=shape, bubble_layout=True, bubble_group="a" * 32
+        )
+        self.assertEqual(valid.to_dict()["bubble_group"], "a" * 32)
+        self.assertNotIn("bubble_group", TextBlock().to_dict())
+        for invalid in (5, [], "", "a" * 33, "q" * 32):
+            with self.subTest(invalid=invalid):
+                block = TextBlock(
+                    translation="keep", bubble_shape=shape,
+                    bubble_layout=True, bubble_group=invalid,
+                )
+                self.assertIsNone(block.bubble_group)
+                self.assertEqual(block.translation, "keep")
+                block.bubble_group = invalid
+                with self.assertRaises(ValueError):
+                    block.to_dict()
+
+    def test_item_clearing_shape_clears_shared_group(self):
+        item = self._make_item()
+        item.blk.bubble_group = "a" * 32
+        item.set_bubble_shape(None, False, QRectF(100, 100, 140, 120))
+        self.assertIsNone(item.blk.bubble_group)
+
+
+    def test_bubble_layout_config_validation(self):
+        from utils.config import ProgramConfig
+
+        cfg = ProgramConfig(
+            bubble_margin_ratio=2.0, consistent_dialogue_size="yes"
+        )
+        self.assertEqual(cfg.bubble_margin_ratio, 0.75)
+        self.assertFalse(cfg.consistent_dialogue_size)
+        cfg = ProgramConfig(
+            bubble_margin_ratio=0.35, consistent_dialogue_size=True
+        )
+        self.assertEqual(cfg.bubble_margin_ratio, 0.35)
+        self.assertTrue(cfg.consistent_dialogue_size)
+
+
 if __name__ == "__main__":
     unittest.main()

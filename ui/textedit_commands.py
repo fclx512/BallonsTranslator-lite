@@ -1,7 +1,7 @@
 import copy
 from contextlib import contextmanager
 from difflib import SequenceMatcher
-from typing import Dict, List, Union
+from typing import Dict, List, Optional, Union
 
 from qtpy.QtCore import QCoreApplication, QPointF
 from qtpy.QtGui import QTextCursor
@@ -598,14 +598,18 @@ class ReshapeItemCommand(QUndoCommand):
 
 class RotateItemCommand(QUndoCommand):
     def __init__(
-        self, item: TextBlkItem, new_angle: float, shape_ctrl: TextBlkShapeControl
+        self,
+        item: TextBlkItem,
+        new_angle: float,
+        shape_ctrl: TextBlkShapeControl,
+        old_angle: Optional[float] = None,
     ):
         super(RotateItemCommand, self).__init__(
             QCoreApplication.translate("UndoCommand", "Rotate")
         )
         self.item = item
         self.blk = item.blk
-        self.old_angle = item.rotation()
+        self.old_angle = item.rotation() if old_angle is None else old_angle
         self.new_angle = new_angle
         self.shape_ctrl = shape_ctrl
 
