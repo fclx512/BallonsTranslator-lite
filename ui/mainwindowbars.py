@@ -20,6 +20,7 @@ from qtpy.QtWidgets import (
 
 from utils import shared as C
 from utils.config import pcfg
+from utils.design_tokens import SPACE_1, SPACE_4, SPACE_5
 from utils.shared import (
     BOTTOMBAR_HEIGHT,
     LEFTBAR_WIDTH,
@@ -27,8 +28,6 @@ from utils.shared import (
     TITLEBAR_HEIGHT,
     WINDOW_BORDER_WIDTH,
 )
-
-from utils.design_tokens import SPACE_1, SPACE_4, SPACE_5
 
 from .custom_widget import PaintQSlider, Widget
 from .framelesswindow import FramelessMoveResize

@@ -14,9 +14,8 @@ UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，�
 
 - Python：`./ballontrans_pylibs_win/python.exe`
 - 统一入口：`./ballontrans_pylibs_win/python.exe scripts/verify.py`
-  （语法 → i18n 调用形状 → 文档引用/链接 → 配置字段 → 原生控件 → 审计 → 展示台 → 上游 → i18n → 动画 → qm → 冒烟）
-- 发版门禁：`--full`（ruff + pytest）。手动分步命令见 `scripts/README.md`。
-- 文档引用、i18n 硬编码/缺失、配置字段声明、原生输入控件、脚本登记都由 verify 拦截，不要在此复述。
+  （步骤与参数以脚本自身为准；发版门禁加 `--full`，手动分步命令见 `scripts/README.md`）
+- 可执行门禁统一由 verify 拦截，不在此复述；本文件只保留脚本/测试抓不到的判断性约束。
 
 ## 判断性约束（自动化抓不到）
 
@@ -24,9 +23,8 @@ UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，�
 - 区域再检测的落点判据是几何启发式，改动必须过本地回归台 `scripts/region_redetect_order.py`（无 CI，不会自动跑）。
 - 带权重的模块必须声明 `download_file_list` 落盘路径与 `model_package` 包描述（`save_dir` 字段不可用），见 `docs/技术实现/模型文件管理_设计方案_存档.md`。
 - 改 `pcfg` 后显式 `save_config()`；只有 `closeEvent` 与 `ConfigPanel.hideEvent` 自动保存。
-- 模块级翻译表不要 `self.tr(variable)` 间接查表：在字面量定义处用 `QCoreApplication.translate("上下文", "...")`。`self.tr(f"...")`、`"..." + var` 已由 `scripts/check_i18n_syntax.py` 拦截。
-- 删除文件前先在 `scripts/audit_registry.json` 登记 `deprecated`；`scripts/check_audit.py` 对未登记删除只告警，不阻断。
-- 不要给内存释放加回 `cudaDeviceReset`（`tests/test_memory_release.py::RemovedCapabilityTest` 钉着）。
+- 模块级翻译表在字面量定义处用 `QCoreApplication.translate("上下文", "...")`，不要 `self.tr(variable)` 间接查表。
+- 删除文件前先在 `scripts/audit_registry.json` 登记 `deprecated`。
 - 画布取色只走 `ui/canvas.py::enter_color_sample_mode`；不要再往侧栏塞自绘取样视图（`ui/workbench_preview.py::_PreviewCanvas` 只服务审批预览）。
 - 全局样式库是纯模板存储，绝不自动应用到块（`utils/global_styles.py`）。
 - 工作台/预览/批量的产品口径见 `docs/技术实现/AI辅助功能_设计与实现.md`，不要凭直觉改默认行为。
