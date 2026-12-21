@@ -50,8 +50,8 @@
 |------|------|
 | `qml/MainWindow.qml` | 无边框主窗口：自定义标题栏（拖拽 `startSystemMove()`、8 向缩放、最小化/最大化/关闭、键盘可聚焦菜单、Edit/View/Tools/Help 菜单）、左栏、页列表/搜索面板、画布、右栏、底栏 |
 | `qml/shell/` | `TitleBar`、`LeftBar`、`BottomBar`、`PageListPanel`、`SearchPanel`、`RightPanel`、`TextPanelSkeleton`、`DrawingPanelSkeleton` 及 shell 专属组件/白色图标母版 |
-| `qml/canvas/CanvasView.qml`、`qml/canvas/BlockOverlay.qml` | 图像显示/原图对照/透明度、缩放/平移/适配；文字块边框/手柄/序号徽标、单选/Ctrl 多选/框选、拖动/8 向缩放松手单次提交；蒙版叠加预览与画笔/矩形/橡皮实时绘制；绘制提交后按当前工具/自动修复开关派发修复 worker，修复中显示忙碌横幅并屏蔽绘制 |
-| `ui_qml/main_window_controller.py::MainWindowController` | 工程 JSON 加载/原子写回（保留未知字段）、完整 `FontFormat`/效果栈/变换/气泡数据、`PageListModel`/`TextBlockModel`、页面/缩略图/译文/蒙版 Provider、跨页搜索、右栏文本/格式/效果/排版编辑、蒙版写盘与统一 undo/按页分组的历史与保存点标记、TXT 导入导出、模块注册表选项；无 QtWidgets 依赖 |
+| `qml/canvas/CanvasView.qml`、`qml/canvas/BlockOverlay.qml` | 图像显示/原图对照/透明度、缩放/平移/适配；文字块边框/手柄/序号徽标、单选/Ctrl 多选/框选、拖动/8 向缩放松手单次提交；双击文字块打开画布内联文本编辑层（隐藏烘焙纹理、实时写回译文并同步右栏、Esc/点外退出）；蒙版叠加预览与画笔/矩形/橡皮实时绘制；绘制提交后按当前工具/自动修复开关派发修复 worker，修复中显示忙碌横幅并屏蔽绘制 |
+| `ui_qml/main_window_controller.py::MainWindowController` | 工程 JSON 加载/原子写回（保留未知字段）、完整 `FontFormat`/效果栈/变换/气泡数据、`PageListModel`/`TextBlockModel`、页面/缩略图/译文/蒙版 Provider、跨页搜索、右栏文本/格式/效果/排版编辑、蒙版写盘与统一 undo/按页分组的历史与保存点标记、TXT 导入导出、模块注册表选项；文本编辑模式切页/启动时预选首块使右栏编辑框立即可用；无 QtWidgets 依赖 |
 | `ui_qml/project_styles_qml.py`、`ui_qml/project_styles_mixin.py` | 项目级 `base_styles` 数据与变体/未分组发现、批量 flatten/变体/签名应用、提升为基样式、项目↔全局样式库复制、清理未使用样式与统一 undo 快照恢复 |
 | `ui_qml/block_text_renderer.py::paint_block_text_image` | PySide6 自绘译文纹理：`FontFormat` 完整效果（填充/渐变/多描边/阴影/发光/空心/透明度/内置滤镜链/Texture/Image 降级/混合模式）、文本变换（projective/bend/sine/grid/glyph slant）、块气泡轮廓/填充/尾巴与 bubble_shape 横竖流形排版、rich_text HTML/ruby/着重号/装饰线/sub-sup/white-space、连字/旧体数字、竖排对齐/标点、自适应缩放 |
 | `qml/dialogs/`、`ui_qml/workbench_ops.py`、`ui_qml/workbench_extra.py` | Tools/Help 真实弹窗：About、整理换行、整书对齐、路径重排、无文本图配对、合并文本块、简单背景修复、翻译材料、取色调板/说话人、字体样式管理（全局样式库 + 项目基样式/变体/未分组三区）；纯算法/纯数据移植在 `ui_qml` 模块，不把 legacy Qt 模块拉进 QML 进程 |
@@ -73,6 +73,7 @@
 - **QML 单例导入要显式**：`Settings`、`NavModel`、`Settings*` 等是 `Ballons.Backend` 单例，每个用到它们的 QML 文件都要 `import Ballons.Backend 1.0`；管线为 `Ballons.Pipeline 1.0`，主窗口为 `Ballons.Shell 1.0`。
 - **QML 属性名不要以 `on` 开头**：`Theme.onAccent` 绑定到无效值导致着色变黑；改 `inverseText`。
 - **MultiEffect 需要纯白图标母版**：实测 Qt 6.11 `MultiEffect.colorizationColor` 与源图 RGB 相乘，旧 `icons/*.svg` 会被乘暗；QML 路径统一用各自 assets 目录的纯白 SVG + `MultiEffect(colorization: 1.0, colorizationColor: Theme.*)`，不再原地改写图标。
+- **ShellMenu 必须显式计算宽度**：`Menu` 的 `contentItem` 是 ListView，静态 `ShellMenuItem` 的 `implicitWidth` 又依赖 `contentItem.implicitWidth`，结果菜单 `implicitWidth` 只剩左右 padding（8px），所有菜单项宽度为 0、视觉上菜单为空；`qml/shell/components/ShellMenu.qml` 现在从 `count/itemAt(i).implicitWidth` 计算 `implicitWidth`，子菜单与最近项目列表随 `count` 变化更新。
 - **离屏软件渲染不画 MultiEffect**：`offscreen + software` 下勾选/箭头缺失；`smoke` 默认离屏只验布局/主题色/绑定，视觉验收用 `QT_QPA_PLATFORM=windows`。
 - **自动化会话动画不自行推进**：裸 `QEventLoop` 下 QML `Behavior` 动画帧不会 tick；smoke 在截图/主题断言期间临时关闭动画并恢复（见 `ui_qml/smoke.py`、`main_window_demo.py`）。
 - **hover 渐变不要从 `"transparent"` 起步**：QML 的 `transparent` 实际是透明黑；`ColorAnimation` 从透明黑插值到浅色 `bgHover` / `accentSelected` 会先经过深灰再变亮，表现为移入瞬间猛变深。静止态用 `Theme.withAlpha(目标色, 0)`（保留目标色 RGB、alpha=0），且不要叠加瞬时的 `opacity` 变化。
@@ -111,7 +112,7 @@ QT_QPA_PLATFORM=windows $QML_PY -m ui_qml.integration_smoke --out-dir tmp/review
 - `qmllint`：75 个 QML 文件，0 error / 0 warning。
 - 设置 smoke / `settings_qtest`：Models 本地 HTTP 下载/解压/删除、依赖安装/失败徽章刷新、Quick Menus 拖拽放置、Pipeline flush/pushbtn worker、LLM 本地连接/拉取、App/Typesetting 等 UI 交互全绿；中文文案由 `zh_CN.qm` 覆盖。
 - 运行管线 smoke：13 组通过（dry-run、QProcess 协议、状态机、预检清空/缺模型确认、失败/取消/隔离；`--real-smoke` 已用 bundled worker 跑通隔离 demo 项目副本）。
-- 主窗口 smoke：113 项通过（切页/缩放/几何/文本样式/绘制蒙版/统一 undo 与历史跳转/搜索范围/写回/导入导出 TXT/Open Image/Tools 全部弹窗/完整格式效果变换气泡/滤镜与混合/纹理图像效果/bubble 流形/grid 控制点拖拽/缩进排版与竖排标点/多选 rich_text/调色板采样/翻译材料/全局样式/项目样式树/软键盘点外收起/overflow+clip/区域再检测 worker/Photoshop/交互式修复 worker 与撤销合并/历史保存点/TCY 与自动 TCY 富文本保留/多选转换/inpainted 图层显示），截图 `tmp/check_render/`、`tmp/review_integration/current/`。
+- 主窗口 smoke：117 项通过（切页/缩放/几何/文本样式/绘制蒙版/统一 undo 与历史跳转/搜索范围/写回/导入导出 TXT/Open Image/Tools 全部弹窗/完整格式效果变换气泡/滤镜与混合/纹理图像效果/bubble 流形/grid 控制点拖拽/缩进排版与竖排标点/多选 rich_text/调色板采样/翻译材料/全局样式/项目样式树/软键盘点外收起/overflow+clip/区域再检测 worker/Photoshop/交互式修复 worker 与撤销合并/历史保存点/TCY 与自动 TCY 富文本保留/多选转换/inpainted 图层显示），并覆盖真实键鼠输入：顶栏与左栏菜单项行宽/可见性、右栏原文/译文编辑框实际键入、画布双击块进入内联编辑器写回译文并可 Esc 退出、启动预选首块，截图 `tmp/check_render/`、`tmp/review_integration/current/`。
 - 富文本自检：`tmp/block_render_check/out/` 与 `tmp/rich_effects_check/`。
 - 跨窗口集成 smoke：17 项检查通过（主窗口 → 设置窗口/运行管线窗口/进度覆盖层/键盘菜单/窗口阴影，无 QML 警告）。
 - 测试树内 `scripts/verify.py` 全部通过；legacy 目录与主仓库工作区保持干净。
