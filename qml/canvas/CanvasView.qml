@@ -101,6 +101,12 @@ Rectangle {
     property var gridPreviewPoints: []
     property int gridDragIndex: -1
     property int gridRefreshToken: 0
+    property int inlineEditBlockId: -1
+    property string inlineEditText: ""
+    property real inlineEditBlockX: 0.0
+    property real inlineEditBlockY: 0.0
+    property real inlineEditBlockW: 0.0
+    property real inlineEditBlockH: 0.0
     readonly property var gridDisplayPoints: root.gridDragIndex >= 0
         ? root.gridPreviewPoints : MainWindow.selectedGridControlPoints
 
@@ -205,6 +211,7 @@ Rectangle {
         previewY: root.previewY
         previewW: root.previewW
         previewH: root.previewH
+        editingBlockId: root.inlineEditBlockId
     }
 
     // Live paint preview (stroke / rectangle / brush cursor outline).
@@ -424,6 +431,8 @@ Rectangle {
                    : Qt.ArrowCursor
 
         onPressed: function(mouse) {
+            if (root.inlineEditBlockId >= 0)
+                root.endInlineEdit()
             if (mouse.button === Qt.MiddleButton) {
                 root.panning = true
                 root.pressX = mouse.x
@@ -693,6 +702,20 @@ Rectangle {
             root.rubberBandActive = false
         }
 
+        onDoubleClicked: function(mouse) {
+            if (mouse.button !== Qt.LeftButton)
+                return
+            if (root.paintMode || root.redetectMode || !MainWindow.textEditMode)
+                return
+            const px = (mouse.x - root.panX) / root.zoom
+            const py = (mouse.y - root.panY) / root.zoom
+            const hit = MainWindow.hitTestBlock(px, py)
+            if (hit >= 0) {
+                root.beginInlineEdit(hit)
+                mouse.accepted = true
+            }
+        }
+
         onWheel: function(wheel) {
             root.handleWheel(wheel)
         }
@@ -715,6 +738,62 @@ Rectangle {
             root.resizeHandle = -1
             root.pressBlockId = -1
             root.clearMaskPreview()
+        }
+    }
+
+    // Inline text editing overlay (legacy TextBlkItem double-click editing).
+    Rectangle {
+        id: inlineEditFrame
+        objectName: "inlineTextEditFrame"
+        visible: root.inlineEditBlockId >= 0
+        z: 20
+        x: root.panX + root.inlineEditBlockX * root.zoom
+        y: root.panY + root.inlineEditBlockY * root.zoom
+        width: Math.max(Theme.space10, root.inlineEditBlockW * root.zoom)
+        height: Math.max(Theme.space10, root.inlineEditBlockH * root.zoom)
+        color: Theme.bgCard
+        radius: Theme.radiusSm
+        border.width: 2
+        border.color: Theme.accent
+
+        TextEdit {
+            id: inlineEditor
+            objectName: "inlineTextEditor"
+            anchors.fill: parent
+            anchors.margins: Theme.space1
+            visible: root.inlineEditBlockId >= 0
+            text: root.inlineEditText
+            selectByMouse: true
+            persistentSelection: false
+            clip: true
+            wrapMode: TextEdit.Wrap
+            textFormat: TextEdit.PlainText
+            color: Theme.textPrimary
+            selectionColor: Theme.accent
+            selectedTextColor: Theme.inverseText
+            font.family: MainWindow.selectedFontFamily.length > 0
+                         ? MainWindow.selectedFontFamily : Theme.fontFamily
+            font.pixelSize: Math.max(8, Math.round(MainWindow.selectedFontSize * root.zoom))
+            font.bold: MainWindow.selectedBold
+            font.italic: MainWindow.selectedItalic
+            horizontalAlignment: MainWindow.selectedAlignment === 1 ? TextEdit.AlignHCenter
+                               : MainWindow.selectedAlignment === 2 ? TextEdit.AlignRight
+                               : TextEdit.AlignLeft
+
+            onTextChanged: {
+                if (root.inlineEditBlockId >= 0
+                        && text !== MainWindow.selectedTranslationText) {
+                    MainWindow.setSelectedTranslationText(text)
+                }
+            }
+            onActiveFocusChanged: {
+                if (!activeFocus && root.inlineEditBlockId >= 0)
+                    root.endInlineEdit()
+            }
+            Keys.onEscapePressed: function(event) {
+                root.endInlineEdit()
+                event.accepted = true
+            }
         }
     }
 
@@ -786,6 +865,42 @@ Rectangle {
                 }
             }
         }
+    }
+
+    // ── inline text editing ───────────────────────────────────
+    function beginInlineEdit(blockId) {
+        if (blockId < 0)
+            return
+        if (root.inlineEditBlockId === blockId) {
+            inlineEditor.forceActiveFocus()
+            return
+        }
+        if (root.inlineEditBlockId >= 0)
+            root.endInlineEdit()
+        const rect = MainWindow.blockRect(blockId)
+        if (!rect || rect.length < 4)
+            return
+        if (MainWindow.selectedBlockCount !== 1
+                || MainWindow.singleSelectedBlockId !== blockId) {
+            MainWindow.selectBlockOnly(blockId)
+        }
+        root.inlineEditBlockX = rect[0]
+        root.inlineEditBlockY = rect[1]
+        root.inlineEditBlockW = rect[2]
+        root.inlineEditBlockH = rect[3]
+        root.inlineEditText = MainWindow.selectedTranslationText
+        root.inlineEditBlockId = blockId
+        inlineEditor.forceActiveFocus()
+        inlineEditor.cursorPosition = inlineEditor.text.length
+    }
+
+    function endInlineEdit() {
+        if (root.inlineEditBlockId < 0)
+            return
+        if (inlineEditor.text !== MainWindow.selectedTranslationText)
+            MainWindow.setSelectedTranslationText(inlineEditor.text)
+        root.inlineEditBlockId = -1
+        root.inlineEditText = ""
     }
 
     // ── view helpers ──────────────────────────────────────────
@@ -1112,6 +1227,17 @@ Rectangle {
         function onSelectionChanged() {
             root.gridRefreshToken++
             root.finishGridDrag(false)
+            if (root.inlineEditBlockId >= 0
+                    && MainWindow.selectedBlockId !== root.inlineEditBlockId)
+                root.endInlineEdit()
+        }
+        function onTextEditModeChanged() {
+            if (!MainWindow.textEditMode)
+                root.endInlineEdit()
+        }
+        function onPaintModeChanged() {
+            if (MainWindow.paintMode)
+                root.endInlineEdit()
         }
     }
 }

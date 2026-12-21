@@ -2946,6 +2946,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._path_reorder_points = []
             self._path_reorder_message = ""
             self.pathReorderChanged.emit()
+        # Text-edit mode starts ready: preselect the first block so the
+        # right-panel source/translation editors are enabled immediately
+        # (matching the legacy always-editable row editor feel).
+        if self._text_edit_mode and not self._selected and page.blocks:
+            first_id = page.blocks[0].bid
+            self._selected = {first_id}
+            for blk in page.blocks:
+                blk.selected = blk.bid == first_id
         self._blocks_model.set_blocks(page.blocks)
         self._pages_model.set_current_index(index)
         self._request_page_images(index)
@@ -3209,6 +3217,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
             if self._inpaint_history_visible:
                 self._inpaint_history_visible = False
                 self.inpaintHistoryChanged.emit()
+            if not self._selected:
+                blocks = self.current_blocks()
+                if blocks:
+                    self._set_selection({blocks[0].bid})
         else:
             self._text_edit_mode = False
             self._redetect_mode = False

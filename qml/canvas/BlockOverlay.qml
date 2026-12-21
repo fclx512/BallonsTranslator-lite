@@ -27,6 +27,9 @@ Item {
     property real previewY: 0.0
     property real previewW: 0.0
     property real previewH: 0.0
+    // Block currently being edited inline on the canvas; its baked translation
+    // texture is hidden so the live TextEdit overlay is the only text shown.
+    property int editingBlockId: -1
 
     readonly property real invZoom: zoom > 0.0001 ? 1.0 / zoom : 1.0
 
@@ -89,6 +92,7 @@ Item {
                             ? Math.max(blockDelegate.effectiveH, blockDelegate.textRenderH)
                             : blockDelegate.effectiveH
                     visible: blockDelegate.translationText.length > 0
+                             && blockDelegate.blockId !== root.editingBlockId
                     source: blockDelegate.translationText.length > 0
                             ? blockDelegate.textImageUrl : ""
                     asynchronous: true

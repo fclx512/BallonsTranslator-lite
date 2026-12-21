@@ -11,6 +11,24 @@ Menu {
     overlap: 1
     delegate: ShellMenuItem { }
 
+    // Menu content is a ListView whose implicitWidth stays 0; without an
+    // explicit width derived from item implicit widths the popup collapses to
+    // its horizontal padding and renders as an empty sliver.
+    function _maxItemWidth() {
+        var maxWidth = 0
+        for (var i = 0; i < root.count; ++i) {
+            var item = root.itemAt(i)
+            if (item && item.visible)
+                maxWidth = Math.max(maxWidth, item.implicitWidth)
+        }
+        return maxWidth
+    }
+
+    implicitWidth: Math.max(
+        implicitBackgroundWidth + leftInset + rightInset,
+        Math.max(Theme.comboWidthShort, _maxItemWidth()) + leftPadding + rightPadding
+    )
+
     background: Rectangle {
         color: Theme.bgCard
         border.width: 1

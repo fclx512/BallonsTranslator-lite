@@ -630,6 +630,16 @@ def run_smoke(ctx: MainWindowContext) -> int:
     check("title text", controller.projectName in controller.titleText and controller.currentPageName in controller.titleText, controller.titleText)
     check("page model rows", controller.pages_model.rowCount() == 3, f"rows={controller.pages_model.rowCount()}")
     check("block model rows page 1", controller.blocks_model.rowCount() == 3, f"rows={controller.blocks_model.rowCount()}")
+    initial_trans_editor = find_item(window, "translationTextEditor")
+    check(
+        "first block preselected and text editors ready at startup",
+        controller.selectedBlockCount == 1
+        and initial_trans_editor is not None
+        and bool(initial_trans_editor.property("enabled"))
+        and initial_trans_editor.property("text") == controller.selectedTranslationText,
+        f"selected={controller.selectedBlockCount} "
+        f"enabled={bool(initial_trans_editor.property('enabled')) if initial_trans_editor is not None else None}",
+    )
 
     # 2. left bar button opens page list panel (real QTest click)
     page_list_button = find_item(window, "leftPageListButton")
@@ -3579,6 +3589,185 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"ok={convert_ok} undo={convert_undo_ok} panel={convert_panel is not None} "
             f"btn={convert_btn is not None} "
             f"t0={first_blk.translation!r} t1={second_blk.translation!r}",
+        )
+
+        # 19f2. Actual mouse/keyboard editing: menus must expose visible rows,
+        #       right-panel editors accept keyboard input, and double-clicking a
+        #       canvas block opens the inline text editor (legacy TextBlkItem).
+        from PySide6.QtTest import QTest as _QTest
+
+        def _open_shell_menu(item):
+            _click_item(window, item)
+            force_frame(window)
+            _wait(160)
+            found = []
+
+            def _walk(obj):
+                try:
+                    if obj.metaObject().className().startswith("ShellMenu_") and obj.property("opened"):
+                        found.append(obj)
+                except Exception:
+                    pass
+                for child in obj.children():
+                    _walk(child)
+
+            _walk(window)
+            return found
+
+        menu_rows_ok = True
+        menu_detail = []
+        for menu_button_name in ("titleEditButton", "leftOpenButton"):
+            menu_button = find_item(window, menu_button_name)
+            opened_menus = _open_shell_menu(menu_button) if menu_button is not None else []
+            if not opened_menus:
+                menu_rows_ok = False
+                menu_detail.append(f"{menu_button_name}:no-menu")
+                continue
+            menu = opened_menus[0]
+            rows = [
+                child
+                for child in menu.children()
+                if "MenuItem" in child.metaObject().className()
+                and child.property("visible")
+            ]
+            rows_ok = (
+                menu.property("width") >= 180
+                and len(rows) > 0
+                and all(row.property("width") > 0 for row in rows)
+                and all(str(row.property("text") or "").strip() for row in rows)
+            )
+            menu_rows_ok = menu_rows_ok and rows_ok
+            menu_detail.append(
+                f"{menu_button_name}:w={menu.property('width')},rows={len(rows)}"
+            )
+            _QTest.keyClick(window, Qt.Key.Key_Escape)
+            force_frame(window)
+            _wait(100)
+        check(
+            "top and folder menus expose visible item rows",
+            menu_rows_ok,
+            " ".join(menu_detail),
+        )
+
+        # Select a clean block for keyboard and inline editing checks.
+        controller.setSoftKeyboardEnabled(False)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        edit_block = controller.current_blocks()[0]
+        controller.selectBlockOnly(edit_block.bid)
+        controller.setSelectedTranslationText("你好，\n最近好吗？")
+        controller.setSelectedSourceText("こんにちは、\n元気ですか？")
+        controller.setSelectedVertical(False)
+        force_frame(window)
+        _wait(120)
+        trans_editor = find_item(window, "translationTextEditor")
+        source_editor = find_item(window, "sourceTextEditor")
+        if trans_editor is not None:
+            _click_item(window, trans_editor)
+            force_frame(window)
+            _wait(100)
+        trans_before = controller.selectedTranslationText
+        if trans_editor is not None:
+            _QTest.keyClick(window, Qt.Key.Key_Z)
+            force_frame(window)
+            _wait(100)
+        trans_typed_ok = (
+            trans_editor is not None
+            and source_editor is not None
+            and bool(trans_editor.property("enabled"))
+            and bool(source_editor.property("enabled"))
+            and trans_editor.property("text") == controller.selectedTranslationText
+            and controller.selectedTranslationText != trans_before
+            and "z" in str(controller.selectedTranslationText)
+        )
+        controller.undo()
+        _wait(80)
+        controller.selectBlockOnly(edit_block.bid)
+        force_frame(window)
+        _wait(80)
+        if source_editor is not None:
+            _click_item(window, source_editor)
+            force_frame(window)
+            _wait(100)
+        source_before = controller.selectedSourceText
+        if source_editor is not None:
+            _QTest.keyClick(window, Qt.Key.Key_Q)
+            force_frame(window)
+            _wait(100)
+        source_typed_ok = (
+            source_editor is not None
+            and source_editor.property("text") == controller.selectedSourceText
+            and controller.selectedSourceText != source_before
+            and "q" in str(controller.selectedSourceText)
+        )
+        controller.undo()
+        _wait(80)
+        check(
+            "right-panel source and translation editors accept real input",
+            trans_typed_ok and source_typed_ok,
+            f"trans={trans_typed_ok} source={source_typed_ok} "
+            f"text={controller.selectedTranslationText!r}",
+        )
+
+        # Double-click block on canvas -> inline editor, type, Esc closes.
+        canvas_view = find_item(window, "canvasView")
+        controller.selectBlockOnly(edit_block.bid)
+        force_frame(window)
+        _wait(100)
+        inline_ok = False
+        inline_detail = "no-canvas"
+        if canvas_view is not None:
+            edit_rect = controller.blockRect(edit_block.bid)
+            zoom = float(canvas_view.property("zoom"))
+            pan_x = float(canvas_view.property("panX"))
+            pan_y = float(canvas_view.property("panY"))
+            mid_x = pan_x + (edit_rect[0] + edit_rect[2] / 2.0) * zoom
+            mid_y = pan_y + (edit_rect[1] + edit_rect[3] / 2.0) * zoom
+            inline_point = canvas_view.mapToItem(
+                window.contentItem(), QPointF(mid_x, mid_y)
+            )
+            _QTest.mouseDClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                inline_point.toPoint(),
+            )
+            force_frame(window)
+            _wait(180)
+            inline_frame = find_item(window, "inlineTextEditFrame")
+            inline_editor = find_item(window, "inlineTextEditor")
+            inline_open = (
+                inline_frame is not None
+                and bool(inline_frame.property("visible"))
+                and inline_editor is not None
+                and bool(inline_editor.property("activeFocus"))
+                and inline_editor.property("text") == controller.selectedTranslationText
+            )
+            inline_typed = False
+            if inline_open:
+                _QTest.keyClick(window, Qt.Key.Key_W)
+                force_frame(window)
+                _wait(100)
+                inline_typed = (
+                    "w" in str(controller.selectedTranslationText)
+                    and inline_editor.property("text") == controller.selectedTranslationText
+                    and trans_editor is not None
+                    and trans_editor.property("text") == controller.selectedTranslationText
+                )
+                _QTest.keyClick(window, Qt.Key.Key_Escape)
+                force_frame(window)
+                _wait(100)
+            inline_closed = inline_frame is not None and not bool(
+                inline_frame.property("visible")
+            )
+            inline_ok = inline_open and inline_typed and inline_closed
+            inline_detail = f"open={inline_open} typed={inline_typed} closed={inline_closed}"
+            controller.undo()
+            _wait(60)
+        check(
+            "double-click canvas block opens inline editor and updates text",
+            inline_ok,
+            inline_detail,
         )
 
         # 19g. Canonical inpainted/<stem>.png layer loads/displays for non-png pages.
