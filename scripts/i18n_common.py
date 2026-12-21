@@ -1,8 +1,9 @@
 """Shared helpers for i18n_check.py (audit) and ts_auto_fill.py (sync).
 
 Single source of truth for:
-  - Python file discovery (ui/ + modules/ + utils/)
-  - self.tr() extraction with class-context attribution
+  - Python file discovery (ui/ + modules/ + utils/ + ui_qml/)
+  - self.tr()/translate() extraction with class-context attribution
+  - QML qsTranslate() extraction (qml/**/*.qml)
   - the orphan whitelist (contexts whose .ts entries are maintained by
     hand because the code calls self.tr(variable) indirectly)
 
@@ -18,6 +19,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TS_FILE = PROJECT_ROOT / "translate" / "zh_CN.ts"
+QML_PY_DIR = PROJECT_ROOT / "ui_qml"
+QML_DIR = PROJECT_ROOT / "qml"
 
 # Contexts whose .ts entries are never matched by a literal self.tr() call
 # and are maintained by hand in zh_CN.ts.  Currently empty: module param
@@ -34,13 +37,27 @@ TR_CALL_SQ_RE = re.compile(r"self\.tr\('((?:[^'\\]|\\.)*)'\)")
 
 
 def find_py_files():
-    """Python files in ui/, modules/ and utils/ — the tr() coverage corpus."""
+    """Python files in ui/, modules/ and utils/ — the legacy tr() corpus."""
     files = []
     for scan_dir in ("ui", "modules", "utils"):
         dir_path = PROJECT_ROOT / scan_dir
         if dir_path.is_dir():
             files.extend(dir_path.rglob("*.py"))
     return sorted(files)
+
+
+def find_qml_py_files():
+    """Python files in ui_qml/ — QML controllers with explicit translate()."""
+    if not QML_PY_DIR.is_dir():
+        return []
+    return sorted(QML_PY_DIR.rglob("*.py"))
+
+
+def find_qml_files():
+    """QML files in qml/ using qsTranslate()."""
+    if not QML_DIR.is_dir():
+        return []
+    return sorted(QML_DIR.rglob("*.qml"))
 
 
 def extract_tr_calls(content: str):
@@ -161,8 +178,127 @@ def extract_param_descriptions(content: str, fpath: Path):
         yield ("ParamWidget", desc)
 
 
+def extract_qml_py_translate_calls(content: str):
+    """Yield (context, source) from explicit translate() calls in ui_qml/.
+
+    Covers both ``QCoreApplication.translate("ctx", "src")`` and the local
+    wrapper ``translate("ctx", "src")`` imported from settings_common (used
+    by the QML settings controllers).  Dynamic lookups whose context/source
+    are variables stay out of coverage, matching the legacy extractor.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or len(node.args) < 2:
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            name = func.id
+            receiver = None
+        elif isinstance(func, ast.Attribute):
+            name = func.attr
+            try:
+                receiver = ast.unparse(func.value)
+            except Exception:
+                receiver = None
+        else:
+            continue
+        if name != "translate":
+            continue
+        if receiver is not None and receiver.split(".")[-1] != "QCoreApplication":
+            continue
+        context_arg, source_arg = node.args[0], node.args[1]
+        if not (
+            isinstance(context_arg, ast.Constant)
+            and isinstance(source_arg, ast.Constant)
+            and isinstance(context_arg.value, str)
+            and isinstance(source_arg.value, str)
+        ):
+            continue
+        yield (context_arg.value, source_arg.value)
+
+
+def _strip_qml_comments(content: str) -> str:
+    """Remove // and /* */ comments while keeping string literals intact."""
+    result: list[str] = []
+    index = 0
+    length = len(content)
+    quote: str | None = None
+    escape = False
+    while index < length:
+        char = content[index]
+        if quote is not None:
+            result.append(char)
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            result.append(char)
+            index += 1
+            continue
+        if content.startswith("//", index):
+            newline = content.find("\n", index)
+            if newline < 0:
+                break
+            result.append("\n")
+            index = newline + 1
+            continue
+        if content.startswith("/*", index):
+            end = content.find("*/", index + 2)
+            if end < 0:
+                break
+            result.append("\n" * content.count("\n", index, end + 2))
+            index = end + 2
+            continue
+        result.append(char)
+        index += 1
+    return "".join(result)
+
+
+_QML_STRING_LITERAL = r'''("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')'''
+_QML_QS_TRANSLATE_RE = re.compile(
+    r"(?<![\w$])qsTranslate\s*\(\s*"
+    + _QML_STRING_LITERAL
+    + r"\s*,\s*"
+    + _QML_STRING_LITERAL
+    + r"\s*(?:,|\))",
+    re.DOTALL,
+)
+
+
+def _decode_qml_literal(token: str) -> str:
+    try:
+        value = ast.literal_eval(token)
+        if isinstance(value, str):
+            return value
+    except Exception:
+        pass
+    body = token[1:-1]
+    body = body.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
+    body = body.replace('\\"', '"').replace("\\'", "'").replace("\\\\", "\\")
+    return body
+
+
+def extract_qml_translate_calls(content: str):
+    """Yield (context, source) from literal qsTranslate() calls in QML."""
+    cleaned = _strip_qml_comments(content)
+    for match in _QML_QS_TRANSLATE_RE.finditer(cleaned):
+        context = _decode_qml_literal(match.group(1))
+        source = _decode_qml_literal(match.group(2))
+        if context and source:
+            yield (context, source)
+
+
 def gather_tr_calls():
-    """Return set of (context, source) from all scanned Python files."""
+    """Return set of (context, source) from legacy + QML sources."""
     result = set()
     for fpath in find_py_files():
         try:
@@ -171,6 +307,18 @@ def gather_tr_calls():
             continue
         result.update(extract_tr_calls(content))
         result.update(extract_param_descriptions(content, fpath))
+    for fpath in find_qml_py_files():
+        try:
+            content = fpath.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        result.update(extract_qml_py_translate_calls(content))
+    for fpath in find_qml_files():
+        try:
+            content = fpath.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        result.update(extract_qml_translate_calls(content))
     return result
 
 

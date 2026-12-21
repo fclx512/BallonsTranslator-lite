@@ -3,8 +3,11 @@
 
 Three checks:
   1. Hardcoded Chinese strings in UI code (outside self.tr())
-  2. self.tr() calls missing from zh_CN.ts
-  3. Active zh_CN.ts entries with no matching self.tr() call (orphans)
+  2. self.tr()/translate()/qsTranslate() calls missing from zh_CN.ts
+  3. Active zh_CN.ts entries with no matching call (orphans)
+
+Legacy ``ui/`` sources plus QML sources (``ui_qml/`` controllers and
+``qml/`` QML files) are covered by ``i18n_common.gather_tr_calls``.
 
 Orphans from KNOWN_ORPHAN_CONTEXTS (see i18n_common.py — indirect
 ``self.tr(variable)`` calls, maintained by hand in the .ts) are reported

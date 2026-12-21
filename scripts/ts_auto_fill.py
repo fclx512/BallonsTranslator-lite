@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Synchronize zh_CN.ts with self.tr() calls in Python source code.
+"""Synchronize zh_CN.ts with translatable calls in Python/QML source code.
 
 Two operations:
-  1. Fill missing: add self.tr() calls not yet in .ts as type="unfinished"
-  2. Prune orphans: remove .ts entries with no matching self.tr() call
+  1. Fill missing: add self.tr()/translate()/qsTranslate() calls not yet in .ts
+     as type="unfinished"
+  2. Prune orphans: remove .ts entries with no matching call
 
 Dry-run only when **no** operation flag is given: `--fill-missing` and/or
 `--prune` write to the .ts (the .qm is recompiled right after). `--apply` is

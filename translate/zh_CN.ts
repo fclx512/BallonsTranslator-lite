@@ -187,16 +187,6 @@
             <source>Merge</source>
             <translation>合并</translation>
         </message>
-        <message type="obsolete">
-            <location filename="..\ui\canvas.py" line="1160" />
-            <source>Normalize Breaks</source>
-            <translation>整理换行</translation>
-        </message>
-        <message type="obsolete">
-            <location filename="..\ui\canvas.py" line="1161" />
-            <source>Normalize Breaks and Shrink</source>
-            <translation>整理换行并收缩框</translation>
-        </message>
         <message>
             <location filename="..\ui\context_menu_config.py" />
             <source>Undo</source>
@@ -358,11 +348,6 @@
             <source>Hash mismatch</source>
             <translation>哈希不匹配</translation>
         </message>
-        <message>
-            <location filename="..\ui\model_check_dialog.py" line="553" />
-            <source>{}/{} ready</source>
-            <translation>{}/{} 就绪</translation>
-        </message>
     </context>
     <context>
         <name>ColorPickerDialog</name>
@@ -516,30 +501,15 @@
             <source>Text formatting</source>
             <translation>文本格式</translation>
         </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" line="1300" />
-            <source>Window Fit</source>
-            <translation>窗口适配</translation>
-        </message>
         <message>
             <location filename="..\ui\configpanel.py" line="1300" />
             <source>Shortcuts</source>
             <translation>快捷键</translation>
         </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" line="1295" />
-            <source>Load models on demand</source>
-            <translation>按需加载模型</translation>
-        </message>
         <message>
             <location filename="..\ui\configpanel.py" line="1296" />
             <source>Load models on demand to save memory.</source>
             <translation>按需加载模型以节省内存</translation>
-        </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" line="1301" />
-            <source>Empty cache after RUN</source>
-            <translation>RUN后清空缓存</translation>
         </message>
         <message>
             <location filename="..\ui\configpanel.py" line="1302" />
@@ -606,11 +576,6 @@
             <source>comma-separated values</source>
             <translation>逗号分隔的数值</translation>
         </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" line="1451" />
-            <source>Default font format (when not set per-textblock):</source>
-            <translation>默认字体格式（当未按文本块设置时）：</translation>
-        </message>
         <message>
             <location filename="..\ui\configpanel.py" line="1470" />
             <source>Font Size</source>
@@ -671,11 +636,6 @@
             <source>Compact 「」『』 in vertical text (half-width style)</source>
             <translation>竖排文本中压缩「」『』为半角样式</translation>
         </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" line="0" />
-            <source>Corner Bracket Style</source>
-            <translation>直角引号样式</translation>
-        </message>
         <message>
             <location filename="..\ui\configpanel.py" line="0" />
             <source>&lt;p&gt;When enabled, 「」『』 &lt;b&gt;corner brackets&lt;/b&gt; in &lt;b&gt;vertical&lt;/b&gt; text use half-width compact layout, matching narrow half-width punctuation width instead of full-width CJK character width. Use the sub-option below to also apply the effect to &lt;b&gt;horizontal&lt;/b&gt; text.&lt;/p&gt;</source>
@@ -695,11 +655,6 @@
             <location filename="..\ui\configpanel.py" line="1613" />
             <source>Max Font Size (px)</source>
             <translation>最大字号 (px)</translation>
-        </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" line="1631" />
-            <source>Behavior</source>
-            <translation>行为</translation>
         </message>
         <message>
             <location filename="..\ui\configpanel.py" line="1643" />
@@ -730,11 +685,6 @@
             <location filename="..\ui\configpanel.py" />
             <source>Show decorations while resizing</source>
             <translation>调整大小时显示描边和阴影</translation>
-        </message>
-        <message type="obsolete">
-            <location filename="..\ui\configpanel.py" />
-            <source>Drag Decorations</source>
-            <translation>拖拽装饰</translation>
         </message>
         <message>
             <location filename="..\ui\configpanel.py" />
@@ -824,10 +774,6 @@
             <source>&lt;p&gt;Output image quality (&lt;code&gt;0-100&lt;/code&gt;). Higher values give better quality but larger file sizes. Applies to &lt;b&gt;JPG&lt;/b&gt; and &lt;b&gt;WEBP&lt;/b&gt; only. Also used when &lt;b&gt;Auto detect source format&lt;/b&gt; matches a lossy source.&lt;/p&gt;</source>
             <translation>&lt;p&gt;输出图像质量（&lt;code&gt;0-100&lt;/code&gt;）。数值越高质量越好但文件越大。仅适用于&lt;b&gt; JPG&lt;/b&gt; 和&lt;b&gt; WEBP&lt;/b&gt; 格式。当&lt;b&gt;自动匹配源图格式&lt;/b&gt;匹配到有损源图时同样有效。&lt;/p&gt;</translation>
         </message>
-        <message type="obsolete">
-            <source>&lt;p&gt;Configure the fallback font format for text blocks without their own formatting. Each attribute can be &lt;b&gt;delegated&lt;/b&gt; separately.&lt;/p&gt;</source>
-            <translation>&lt;p&gt;配置未单独设置格式的文本块的默认字体格式。每个属性可分别&lt;b&gt;委托&lt;/b&gt;。&lt;/p&gt;</translation>
-        </message>
         <message>
             <source>&lt;p&gt;Convert all translated text to uppercase. Useful for certain &lt;b&gt;typographic styles&lt;/b&gt; or all-caps conventions.&lt;/p&gt;</source>
             <translation>&lt;p&gt;将所有译文转换为大写。适用于特定&lt;b&gt;排版样式&lt;/b&gt;或全大写惯例。&lt;/p&gt;</translation>
@@ -856,17 +802,9 @@
             <source>Font Exclusion</source>
             <translation>字体排除</translation>
         </message>
-        <message type="obsolete">
-            <source>Preset</source>
-            <translation>预设</translation>
-        </message>
         <message>
             <source>Network</source>
             <translation>网络</translation>
-        </message>
-        <message type="obsolete">
-            <source>Show sequence number on text blocks</source>
-            <translation>在文本框上显示序号</translation>
         </message>
         <message>
             <source>Sequence Badge</source>
@@ -943,14 +881,6 @@
         <message>
             <source>Import Config...</source>
             <translation>导入配置...</translation>
-        </message>
-        <message type="obsolete">
-            <source>Export</source>
-            <translation>导出</translation>
-        </message>
-        <message type="obsolete">
-            <source>Import</source>
-            <translation>导入</translation>
         </message>
         <message>
             <source>&lt;p&gt;Load settings from a previously exported &lt;b&gt;.json&lt;/b&gt; file. A compatibility summary will be shown before applying.&lt;/p&gt;</source>
@@ -1035,10 +965,6 @@
         <message>
             <source>Keep existing: Preserve each block's existing font family (if set). Always use global setting: Override all blocks with the global default font family.</source>
             <translation>保留已有格式：保留每个文本块已有的字体（如有已设的字体）。始终使用全局设置：用全局默认字体覆盖所有文本块。</translation>
-        </message>
-        <message type="obsolete">
-            <source>Clip text overflow after translation</source>
-            <translation>翻译后裁剪溢出文字</translation>
         </message>
         <message>
             <source>Overflow Clip</source>
@@ -1432,6 +1358,76 @@
             <source>UI Theme</source>
             <translation>界面主题</translation>
         </message>
+        <message>
+            <source>All Files (*)</source>
+            <translation>所有文件 (*)</translation>
+        </message>
+        <message>
+            <source>Applied request to the main window; waiting for the result.</source>
+            <translation>已向主窗口发送请求，正在等待结果。</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Executables (*.exe)</source>
+            <translation>可执行文件 (*.exe)</translation>
+        </message>
+        <message>
+            <source>Network settings saved.</source>
+            <translation>网络设置已保存。</translation>
+        </message>
+        <message>
+            <source>No</source>
+            <translation>否</translation>
+        </message>
+        <message>
+            <source>No pipeline modules are loaded in the standalone settings window.</source>
+            <translation>独立设置窗口中未加载管线模块。</translation>
+        </message>
+        <message>
+            <source>No project is open in the standalone settings window.</source>
+            <translation>独立设置窗口中未打开项目。</translation>
+        </message>
+        <message>
+            <source>OK</source>
+            <translation>确定</translation>
+        </message>
+        <message>
+            <source>Select file</source>
+            <translation>选择文件</translation>
+        </message>
+        <message>
+            <source>The working set could not be returned (%1 MB → %2 MB).</source>
+            <translation>工作集未能交回系统（%1 MB → %2 MB）。</translation>
+        </message>
+        <message>
+            <source>Unload all models and hand the working set back to Windows?
+
+What to expect next:
+ - the next pipeline run reloads the models, so the first run is a few seconds slower;
+ - the first interactions may stutter briefly while Windows pages data back in;
+ - keep the app idle while releasing; do not start a run at the same time.</source>
+            <translation>卸载全部模型，并把工作集交回 Windows 吗？
+
+接下来会怎样：
+ - 下次跑管线会重新加载模型，首次慢几秒；
+ - 释放后的头几次交互可能短暂卡顿（Windows 把数据换回来）；
+ - 释放期间请保持空闲，别同时开跑。</translation>
+        </message>
+        <message>
+            <source>Unload request sent to the main window.</source>
+            <translation>已向主窗口发送卸载请求。</translation>
+        </message>
+        <message>
+            <source>Update available: </source>
+            <translation>有可用更新：</translation>
+        </message>
+        <message>
+            <source>Yes</source>
+            <translation>是</translation>
+        </message>
     </context>
     <context>
         <name>DependencyDialog</name>
@@ -1497,21 +1493,6 @@
             <location filename="..\ui\dependency_dialog.py" line="303" />
             <source>Not needed</source>
             <translation>不需要</translation>
-        </message>
-        <message>
-            <location filename="..\ui\dependency_dialog.py" line="317" />
-            <source>Only needed when: {marker}</source>
-            <translation>仅在以下条件需要：{marker}</translation>
-        </message>
-        <message>
-            <location filename="..\ui\dependency_dialog.py" line="328" />
-            <source>{installed}/{total} installed, {missing} missing, {skipped} skipped (not needed here)</source>
-            <translation>{installed}/{total} 已安装，{missing} 缺失，{skipped} 不适用</translation>
-        </message>
-        <message>
-            <location filename="..\ui\dependency_dialog.py" line="339" />
-            <source>{installed}/{total} installed, {missing} missing or mismatched</source>
-            <translation>{installed}/{total} 已安装，{missing} 缺失或不匹配</translation>
         </message>
     </context>
     <context>
@@ -1580,6 +1561,42 @@ Settings → App → Photoshop Path</source>
 设置 → 应用 → Photoshop 路径
 配置 Photoshop 启动路径。</translation>
         </message>
+        <message>
+            <source>Circle</source>
+            <translation>圆形</translation>
+        </message>
+        <message>
+            <source>Clear Mask</source>
+            <translation>清除掩膜</translation>
+        </message>
+        <message>
+            <source>Color</source>
+            <translation>颜色</translation>
+        </message>
+        <message>
+            <source>Eraser</source>
+            <translation>橡皮擦</translation>
+        </message>
+        <message>
+            <source>Mask Color</source>
+            <translation>掩膜颜色</translation>
+        </message>
+        <message>
+            <source>Rectangle</source>
+            <translation>矩形</translation>
+        </message>
+        <message>
+            <source>Shape</source>
+            <translation>形状</translation>
+        </message>
+        <message>
+            <source>Thickness</source>
+            <translation>粗细</translation>
+        </message>
+        <message>
+            <source>No mask to inpaint</source>
+            <translation>没有可修复的蒙版</translation>
+        </message>
     </context>
     <context>
         <name>FontExcludeDialog</name>
@@ -1626,10 +1643,6 @@ Settings → App → Photoshop Path</source>
             <translation>系统中未检测到额外的老旧字体。</translation>
         </message>
         <message>
-            <source>Added {count} legacy font(s) to the hidden list:\n\n{fonts}</source>
-            <translation>已将 {count} 个老旧字体添加到隐藏列表：\n\n{fonts}</translation>
-        </message>
-        <message>
             <source>Legacy</source>
             <translation>老旧</translation>
         </message>
@@ -1660,6 +1673,14 @@ Hide them all? You can move them back later.</source>
         <message>
             <source>Hide duplicate font name variants (mainly for CJK fonts)</source>
             <translation>隐藏同一字体的重复命名变体（适用于中文字体）</translation>
+        </message>
+        <message>
+            <source>Added {count} legacy font(s) to the hidden list:
+
+{fonts}</source>
+            <translation>已将 {count} 个老旧字体添加到隐藏列表：
+
+{fonts}</translation>
         </message>
     </context>
     <context>
@@ -1895,14 +1916,6 @@ Hide them all? You can move them back later.</source>
             <translation>新块默认格式</translation>
         </message>
         <message>
-            <source>Text Block #{0}</source>
-            <translation>文本块 #{0}</translation>
-        </message>
-        <message>
-            <source>Selected Text · {0}</source>
-            <translation>已选文本 · {0}</translation>
-        </message>
-        <message>
             <source>Bubble</source>
             <translation>气泡</translation>
         </message>
@@ -1913,6 +1926,26 @@ Hide them all? You can move them back later.</source>
         <message>
             <source>Wrap text along the bubble outline when on; turn off for rectangular wrapping</source>
             <translation>开启后文字按气泡轮廓折行、分列；关闭则恢复矩形排版</translation>
+        </message>
+        <message>
+            <source>Text Color</source>
+            <translation>文字颜色</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>底部</translation>
+        </message>
+        <message>
+            <source>Center</source>
+            <translation>居中</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>顶部</translation>
+        </message>
+        <message>
+            <source>Vertical Align</source>
+            <translation>垂直对齐</translation>
         </message>
     </context>
     <context>
@@ -1949,14 +1982,12 @@ Run detection + OCR to populate text blocks.</source>
             <translation>所有项目样式都还有文本块在使用。</translation>
         </message>
         <message>
-            <source>Delete {n} unused project style(s)?
-No block parameters change; the styles just leave the list.</source>
-            <translation>删除 {n} 个未使用的项目样式？
-不会改动任何文本块参数，样式只是从列表中移除。</translation>
-        </message>
-        <message>
             <source>Removed %1 unused project style(s).</source>
             <translation>已清理 %1 个未使用的项目样式。</translation>
+        </message>
+        <message>
+            <source>Ungrouped</source>
+            <translation>未分组</translation>
         </message>
     </context>
     <context>
@@ -2249,18 +2280,6 @@ No block parameters change; the styles just leave the list.</source>
             <location filename="..\ui\drawingpanel.py" line="108" />
             <source>Inpainter</source>
             <translation>修复工具</translation>
-        </message>
-        <message type="obsolete">
-            <source>Crop Ratio</source>
-            <translation>裁剪比例</translation>
-        </message>
-        <message type="obsolete">
-            <source>Crop mode</source>
-            <translation>裁剪模式</translation>
-        </message>
-        <message type="obsolete">
-            <source>Inpaint</source>
-            <translation>修复</translation>
         </message>
     </context>
     <context>
@@ -2671,29 +2690,6 @@ No block parameters change; the styles just leave the list.</source>
             <translation>视觉接口尚未就绪，请先在模型管理里配置好。</translation>
         </message>
         <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Previously extracted {} terms.</source>
-            <translation>上次已提取 {} 条术语。</translation>
-        </message>
-        <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Failed to save glossary:
-{}</source>
-            <translation>保存术语表失败：
-{}</translation>
-        </message>
-        <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Glossary saved to:
-{}
-
-Set this file as the active glossary now?</source>
-            <translation>术语表已保存至：
-{}
-
-立即将此文件设为活动术语表？</translation>
-        </message>
-        <message>
             <source>Also injected</source>
             <translation>另有注入</translation>
         </message>
@@ -2796,10 +2792,6 @@ What to expect next:
             <translation>导入命名样式</translation>
         </message>
         <message>
-            <source>This project has no font style table (upstream/legacy format). {n} named styles covering {m} text blocks can be imported as project base styles by preset name and added to the quick style list. Import now?</source>
-            <translation>该项目没有字体样式表（上游/旧版格式）。检测到 {n} 个命名样式、覆盖 {m} 个文本框，可按预设名导入为项目大样式并加入快速样式条。现在导入吗？</translation>
-        </message>
-        <message>
             <source>Don't show this notice again</source>
             <translation>不再提示</translation>
         </message>
@@ -2827,18 +2819,13 @@ What to expect next:
             <source>Failed to load from %s</source>
             <translation type="unfinished" />
         </message>
-    </context>
-    <context>
-        <name>_ExtractWorker</name>
         <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Error: profile '{}' not found.</source>
-            <translation>错误：找不到配置「{}」。</translation>
+            <source>Applied to %1 block(s).</source>
+            <translation>已应用到 %1 个文本块。</translation>
         </message>
         <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Error: {}</source>
-            <translation>错误：{}</translation>
+            <source>No blocks changed.</source>
+            <translation>未更改任何文本块。</translation>
         </message>
     </context>
     <context>
@@ -2884,11 +2871,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>刷新</translation>
         </message>
         <message>
-            <location filename="..\ui\model_check_dialog.py" line="728" />
-            <source>{}/{} model files on disk</source>
-            <translation>磁盘上共有 {}/{} 个模型文件</translation>
-        </message>
-        <message>
             <source>Text Detection</source>
             <translation>文本检测</translation>
         </message>
@@ -2922,10 +2904,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\module_manager.py" />
             <source>waiting for model</source>
             <translation>等待模型响应</translation>
-        </message>
-        <message>
-            <source>Waiting for the current inpainting to finish. It will switch to '{inpainter}' afterwards.</source>
-            <translation>等待当前修复完成，随后将切换到“{inpainter}”。</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -3023,6 +3001,14 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\network_settings_dialog.py" line="235" />
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Custom...</source>
+            <translation>自定义...</translation>
+        </message>
+        <message>
+            <source>Enter custom mirror URL...</source>
+            <translation>输入自定义镜像 URL...</translation>
         </message>
     </context>
     <context>
@@ -3179,6 +3165,26 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\pie_menu_editor.py" />
             <source>Failed to save default layout: %1</source>
             <translation>保存默认布局失败：%1</translation>
+        </message>
+        <message>
+            <source>Clear trigger key</source>
+            <translation>清除触发键</translation>
+        </message>
+        <message>
+            <source>Click a sector or panel to choose where new commands are placed.</source>
+            <translation>点击扇区或面板，选择新命令的放置位置。</translation>
+        </message>
+        <message>
+            <source>Delete</source>
+            <translation>删除</translation>
+        </message>
+        <message>
+            <source>None</source>
+            <translation>无</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>移除</translation>
         </message>
     </context>
     <context>
@@ -3387,10 +3393,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>Language for OCR.</source>
             <translation>OCR 目标语言</translation>
-        </message>
-        <message>
-            <source>The main prompt for the OCR task. Use {language} placeholder.</source>
-            <translation>OCR 任务的主提示词。使用 {language} 作为占位符</translation>
         </message>
         <message>
             <source>Return existing translation</source>
@@ -3707,11 +3709,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>使用此样式的文本框</translation>
         </message>
         <message>
-            <location filename="..\ui\fontstyle_manager.py" line="580" />
-            <source>Line: {ls}  Letter: {lsp}</source>
-            <translation>行距：{ls}  字距：{lsp}</translation>
-        </message>
-        <message>
             <location filename="..\ui\fontstyle_manager.py" line="586" />
             <source>Shadow</source>
             <translation>阴影</translation>
@@ -3722,16 +3719,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>渐变</translation>
         </message>
         <message>
-            <location filename="..\ui\fontstyle_manager.py" line="590" />
-            <source>Opacity: {o}</source>
-            <translation>不透明度：{o}</translation>
-        </message>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="681" />
-            <source>Block #{n}:  "{t}"</source>
-            <translation>文本框 #{n}："{t}"</translation>
-        </message>
-        <message>
             <location filename="..\ui\fontstyle_manager.py" line="757" />
             <source>Batch edit font style</source>
             <translation>批量编辑字体样式</translation>
@@ -3740,21 +3727,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\fontstyle_manager.py" line="0" />
             <source>Base style name</source>
             <translation>基础样式名称</translation>
-        </message>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="0" />
-            <source>Base style — {n} blocks across {p} pages</source>
-            <translation>基础样式 — {n} 个文本框，跨 {p} 页</translation>
-        </message>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="0" />
-            <source>Variant of “{name}” — {n} blocks across {p} pages</source>
-            <translation>“{name}”的变体 — {n} 个文本框，跨 {p} 页</translation>
-        </message>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="0" />
-            <source>Ungrouped — applied to {n} blocks across {p} pages</source>
-            <translation>未分组 — 应用于 {n} 个文本框，跨 {p} 页</translation>
         </message>
         <message>
             <location filename="..\ui\fontstyle_manager.py" line="0" />
@@ -3797,13 +3769,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>已存在相同字体与方向的基础样式。</translation>
         </message>
         <message>
-            <location filename="..\ui\fontstyle_manager.py" line="0" />
-            <source>Delete base style “{name}”?
-No block parameters change; its blocks move to Ungrouped.</source>
-            <translation>删除基础样式“{name}”？
-文本框参数不会改变；其文本框将移入未分组。</translation>
-        </message>
-        <message>
             <source>Reset to Base</source>
             <translation>重置为基准</translation>
         </message>
@@ -3820,36 +3785,12 @@ No block parameters change; its blocks move to Ungrouped.</source>
             <translation>将大样式的值写回此变体的文本框；覆盖项清空后变体即解散。</translation>
         </message>
         <message>
-            <source>Stroke {n}px</source>
-            <translation>描边 {n}px</translation>
-        </message>
-        <message>
-            <source>Blocks: {n}</source>
-            <translation>文本框：{n}</translation>
-        </message>
-        <message>
             <source>Add to Library</source>
             <translation>收藏到库</translation>
         </message>
         <message>
             <source>Copy to Project</source>
             <translation>复制到项目</translation>
-        </message>
-        <message>
-            <source>A library style named “{name}” already exists.
-Overwrite it with this base style?</source>
-            <translation>库中已存在同名样式“{name}”。
-要用此大样式覆盖它吗？</translation>
-        </message>
-        <message>
-            <source>A base style with the same font and orientation already exists in this project: “{name}”.
-Overwrite its parameters with the library style?</source>
-            <translation>项目中已存在相同字体与方向的大样式：“{name}”。
-要用库样式覆盖其参数吗？</translation>
-        </message>
-        <message>
-            <source>Delete library style “{name}”?</source>
-            <translation>删除库样式“{name}”？</translation>
         </message>
         <message>
             <source>Create a project base style from this library entry</source>
@@ -3931,16 +3872,53 @@ Overwrite its parameters with the library style?</source>
             <source>Vertical</source>
             <translation>竖排</translation>
         </message>
+        <message>
+            <source>A base style with the same font and orientation already exists in this project. Overwrite its parameters with the library style?</source>
+            <translation>项目中已存在相同字体和方向的基样式。要用样式库样式覆盖它的参数吗？</translation>
+        </message>
+        <message>
+            <source>A library style with this name already exists. Overwrite it with this base style?</source>
+            <translation>样式库中已存在同名样式。要用这个基样式覆盖它吗？</translation>
+        </message>
+        <message>
+            <source>Base style edits flatten changed parameters onto every block of this style; per-block overrides survive.</source>
+            <translation>基样式编辑会把修改过的参数铺到该样式的所有文本块；各块的单独覆盖保持不变。</translation>
+        </message>
+        <message>
+            <source>Blocks</source>
+            <translation>文本块</translation>
+        </message>
+        <message>
+            <source>Delete %1 unused project style(s)? No block parameters change; the styles just leave the list.</source>
+            <translation>删除 %1 个未使用的项目样式？不会改变任何文本块参数，这些样式只会从列表中移除。</translation>
+        </message>
+        <message>
+            <source>Delete base style</source>
+            <translation>删除基样式</translation>
+        </message>
+        <message>
+            <source>Delete base style “%1”? No block parameters change; its blocks move to Ungrouped.</source>
+            <translation>删除基样式“%1”？不会改变任何文本块参数，其文本块会移到未分组。</translation>
+        </message>
+        <message>
+            <source>Overwrite</source>
+            <translation>覆盖</translation>
+        </message>
+        <message>
+            <source>Signature %1</source>
+            <translation>样式签名 %1</translation>
+        </message>
+        <message>
+            <source>Ungrouped signature — Apply replaces all matched blocks; Promote creates a base style.</source>
+            <translation>未分组样式签名 — 应用会替换所有匹配的文本块；提升会创建基样式。</translation>
+        </message>
+        <message>
+            <source>Variant edits only this variant's blocks; Reset to Base writes base values back.</source>
+            <translation>变体编辑只作用于该变体的文本块；重置为基样式会写回基样式参数。</translation>
+        </message>
     </context>
     <context>
         <name>StyleTreeWidget</name>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="0" />
-            <source>Font: {f}
-Orientation: {o}</source>
-            <translation>字体：{f}
-方向：{o}</translation>
-        </message>
         <message>
             <location filename="..\ui\fontstyle_manager.py" line="0" />
             <source>Vertical</source>
@@ -3992,6 +3970,298 @@ Orientation: {o}</source>
             <location filename="..\ui\scenetext_manager.py" line="391" />
             <source>Translation</source>
             <translation>译文</translation>
+        </message>
+        <message>
+            <source>Select a text block</source>
+            <translation>选择一个文本块</translation>
+        </message>
+        <message>
+            <source> · Shadow: </source>
+            <translation> · 阴影：</translation>
+        </message>
+        <message>
+            <source>#RRGGBB</source>
+            <translation>#RRGGBB</translation>
+        </message>
+        <message>
+            <source>Apply Shadow</source>
+            <translation>应用阴影</translation>
+        </message>
+        <message>
+            <source>Apply Stroke</source>
+            <translation>应用描边</translation>
+        </message>
+        <message>
+            <source>Base</source>
+            <translation>基底</translation>
+        </message>
+        <message>
+            <source>Base text</source>
+            <translation>基底文字</translation>
+        </message>
+        <message>
+            <source>Block rotation (read-only): </source>
+            <translation>块旋转（只读）：</translation>
+        </message>
+        <message>
+            <source>Blur</source>
+            <translation>模糊</translation>
+        </message>
+        <message>
+            <source>Collapse Spaces</source>
+            <translation>合并连续空格</translation>
+        </message>
+        <message>
+            <source>Color</source>
+            <translation>颜色</translation>
+        </message>
+        <message>
+            <source>Conversion failed</source>
+            <translation>转换失败</translation>
+        </message>
+        <message>
+            <source>Convert Symbols Now</source>
+            <translation>立即转换符号</translation>
+        </message>
+        <message>
+            <source>Converted</source>
+            <translation>已转换</translation>
+        </message>
+        <message>
+            <source>Converted plain text; rich-text formatting was cleared</source>
+            <translation>已转换纯文本；富文本格式已清除</translation>
+        </message>
+        <message>
+            <source>Effect removed</source>
+            <translation>已移除效果</translation>
+        </message>
+        <message>
+            <source>Emphasis applied</source>
+            <translation>已应用着重号</translation>
+        </message>
+        <message>
+            <source>Emphasis cleared</source>
+            <translation>已清除着重号</translation>
+        </message>
+        <message>
+            <source>Emphasis removed</source>
+            <translation>已移除着重号</translation>
+        </message>
+        <message>
+            <source>Enter a positive stroke width</source>
+            <translation>请输入正数描边宽度</translation>
+        </message>
+        <message>
+            <source>Enter a valid CSS color (e.g. #000000)</source>
+            <translation>请输入有效的 CSS 颜色（例如 #000000）</translation>
+        </message>
+        <message>
+            <source>Full-width → Half</source>
+            <translation>全角 → 半角</translation>
+        </message>
+        <message>
+            <source>Half-width → Full</source>
+            <translation>半角 → 全角</translation>
+        </message>
+        <message>
+            <source>Inserted</source>
+            <translation>已插入</translation>
+        </message>
+        <message>
+            <source>Merges ！！ → ‼ and ！？ → ⁉ while typing in the focused editor.</source>
+            <translation>在获得焦点的编辑器中输入时，将 ！！→‼、！？→⁉。</translation>
+        </message>
+        <message>
+            <source>No Ruby found on this block</source>
+            <translation>此块未找到注音</translation>
+        </message>
+        <message>
+            <source>No changes</source>
+            <translation>无变更</translation>
+        </message>
+        <message>
+            <source>No emphasis found on this block</source>
+            <translation>此块未找到着重号</translation>
+        </message>
+        <message>
+            <source>No matching effect found on this block</source>
+            <translation>此块未找到匹配的效果</translation>
+        </message>
+        <message>
+            <source>No translation selection; the whole block is used by default.</source>
+            <translation>未选择译文内容；默认使用整块。</translation>
+        </message>
+        <message>
+            <source>No translation selection; using the whole block.</source>
+            <translation>未选择译文内容；使用整块。</translation>
+        </message>
+        <message>
+            <source>Plain-text conversion (applies to the selected block translation; rich-text formatting is cleared)</source>
+            <translation>纯文本转换（作用于选中块译文；富文本格式会被清除）</translation>
+        </message>
+        <message>
+            <source>Redo</source>
+            <translation>重做</translation>
+        </message>
+        <message>
+            <source>Redo available: </source>
+            <translation>可重做：</translation>
+        </message>
+        <message>
+            <source>Remove All Effects</source>
+            <translation>移除全部效果</translation>
+        </message>
+        <message>
+            <source>Remove Line Breaks</source>
+            <translation>移除换行</translation>
+        </message>
+        <message>
+            <source>Remove Shadow</source>
+            <translation>移除阴影</translation>
+        </message>
+        <message>
+            <source>Remove Spaces</source>
+            <translation>移除空格</translation>
+        </message>
+        <message>
+            <source>Remove Stroke</source>
+            <translation>移除描边</translation>
+        </message>
+        <message>
+            <source>Ruby applied</source>
+            <translation>已应用注音</translation>
+        </message>
+        <message>
+            <source>Ruby removed</source>
+            <translation>已移除注音</translation>
+        </message>
+        <message>
+            <source>Scope</source>
+            <translation>范围</translation>
+        </message>
+        <message>
+            <source>Select a text block first</source>
+            <translation>请先选择文本块</translation>
+        </message>
+        <message>
+            <source>Selection</source>
+            <translation>选区</translation>
+        </message>
+        <message>
+            <source>Shadow</source>
+            <translation>阴影</translation>
+        </message>
+        <message>
+            <source>Shadow applied</source>
+            <translation>已应用阴影</translation>
+        </message>
+        <message>
+            <source>Shadow blur cannot be negative</source>
+            <translation>阴影模糊不能为负数</translation>
+        </message>
+        <message>
+            <source>Stroke</source>
+            <translation>描边</translation>
+        </message>
+        <message>
+            <source>Stroke applied</source>
+            <translation>已应用描边</translation>
+        </message>
+        <message>
+            <source>Stroke: </source>
+            <translation>描边：</translation>
+        </message>
+        <message>
+            <source>This block currently has Ruby.</source>
+            <translation>此块当前包含注音。</translation>
+        </message>
+        <message>
+            <source>This block currently has emphasis marks.</source>
+            <translation>此块当前包含着重号。</translation>
+        </message>
+        <message>
+            <source>This block has no Ruby.</source>
+            <translation>此块没有注音。</translation>
+        </message>
+        <message>
+            <source>This block has no emphasis marks.</source>
+            <translation>此块没有着重号。</translation>
+        </message>
+        <message>
+            <source>Translation selection will be used by default; edit Base to target another substring.</source>
+            <translation>默认使用译文选区；编辑基底可指定其他子串。</translation>
+        </message>
+        <message>
+            <source>Translation selection: </source>
+            <translation>译文选区：</translation>
+        </message>
+        <message>
+            <source>Trim Whitespace</source>
+            <translation>去除首尾空白</translation>
+        </message>
+        <message>
+            <source>UPPERCASE</source>
+            <translation>转为大写</translation>
+        </message>
+        <message>
+            <source>Undo</source>
+            <translation>撤销</translation>
+        </message>
+        <message>
+            <source>Undo available: </source>
+            <translation>可撤销：</translation>
+        </message>
+        <message>
+            <source>Unsupported</source>
+            <translation>不支持</translation>
+        </message>
+        <message>
+            <source>Use Selection</source>
+            <translation>使用选区</translation>
+        </message>
+        <message>
+            <source>Use Whole Block</source>
+            <translation>使用整块</translation>
+        </message>
+        <message>
+            <source>Whole block</source>
+            <translation>整块</translation>
+        </message>
+        <message>
+            <source>Width</source>
+            <translation>宽度</translation>
+        </message>
+        <message>
+            <source>X</source>
+            <translation>X</translation>
+        </message>
+        <message>
+            <source>Y</source>
+            <translation>Y</translation>
+        </message>
+        <message>
+            <source>lowercase</source>
+            <translation>转为小写</translation>
+        </message>
+        <message>
+            <source>no</source>
+            <translation>否</translation>
+        </message>
+        <message>
+            <source>none</source>
+            <translation>无</translation>
+        </message>
+        <message>
+            <source>present</source>
+            <translation>存在</translation>
+        </message>
+        <message>
+            <source>yes</source>
+            <translation>是</translation>
+        </message>
+        <message>
+            <source>Image</source>
+            <translation>图像</translation>
         </message>
     </context>
     <context>
@@ -4257,45 +4527,9 @@ Please download the latest version from GitHub.</source>
 请从 GitHub 下载最新版本。</translation>
         </message>
         <message>
-            <location filename="..\ui\update_checker.py" line="115" />
-            <source>Failed to contact GitHub.
-{err}</source>
-            <translation>无法连接 GitHub。
-{err}</translation>
-        </message>
-        <message>
             <location filename="..\ui\update_checker.py" line="130" />
             <source>Failed to check remote status.</source>
             <translation>无法获取远程仓库状态</translation>
-        </message>
-        <message>
-            <location filename="..\ui\update_checker.py" line="224" />
-            <source>Failed to fetch.
-{err}</source>
-            <translation>获取失败。
-{err}</translation>
-        </message>
-        <message>
-            <location filename="..\ui\update_checker.py" line="239" />
-            <source>Failed to apply update.
-{err}</source>
-            <translation>应用更新失败。
-{err}</translation>
-        </message>
-    </context>
-    <context>
-        <name>_InstallDialog</name>
-        <message>
-            <location filename="..\ui\module_manager.py" line="995" />
-            <source>Module "{name}" needs extra dependencies:</source>
-            <translation>模块 "{name}" 需要额外依赖：</translation>
-        </message>
-        <message>
-            <location filename="..\ui\module_manager.py" line="1205" />
-            <source>Failed to install Python package "{pkg}".
-Check the log above for details.</source>
-            <translation>安装 Python 包 "{pkg}" 失败。
-查看上方日志了解详情。</translation>
         </message>
     </context>
     <context>
@@ -4482,6 +4716,14 @@ Check the log above for details.</source>
         <message>
             <source>Whole-book Alignment</source>
             <translation>整本对齐</translation>
+        </message>
+        <message>
+            <source>Add shortcut</source>
+            <translation>添加快捷键</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>移除</translation>
         </message>
     </context>
     <context>
@@ -4698,14 +4940,6 @@ Check the log above for details.</source>
     <context>
         <name>ModuleSelectionWidget</name>
         <message>
-            <source>Source - {language}</source>
-            <translation>源语言 - {language}</translation>
-        </message>
-        <message>
-            <source>Target - {language}</source>
-            <translation>目标语言 - {language}</translation>
-        </message>
-        <message>
             <source>Model</source>
             <translation>模型</translation>
         </message>
@@ -4745,14 +4979,6 @@ Check the log above for details.</source>
             <source>(all commands added)</source>
             <translation>（所有命令已添加）</translation>
         </message>
-        <message type="obsolete">
-            <source>Normalize Breaks</source>
-            <translation>整理换行</translation>
-        </message>
-        <message type="obsolete">
-            <source>Normalize Breaks and Shrink</source>
-            <translation>整理换行并收缩</translation>
-        </message>
         <message>
             <source>Move down</source>
             <translation>下移</translation>
@@ -4773,6 +4999,78 @@ Check the log above for details.</source>
             <location filename="..\ui\module_parse_widgets.py" />
             <source>Usage</source>
             <translation>使用说明</translation>
+        </message>
+        <message>
+            <source>Action requested from the main window: %1</source>
+            <translation>已请求主窗口执行操作：%1</translation>
+        </message>
+        <message>
+            <source>Option refresh requested from the main window: %1</source>
+            <translation>已请求主窗口刷新选项：%1</translation>
+        </message>
+        <message>
+            <source>Refresh failed</source>
+            <translation>刷新失败</translation>
+        </message>
+        <message>
+            <source>This action requires the running pipeline module; open it from the main window.</source>
+            <translation>此操作需要正在运行的管线模块；请从主窗口打开。</translation>
+        </message>
+        <message>
+            <source>Action completed.</source>
+            <translation>操作已完成。</translation>
+        </message>
+        <message>
+            <source>Action failed.</source>
+            <translation>操作失败。</translation>
+        </message>
+        <message>
+            <source>Another module action is already running.</source>
+            <translation>另一个模块操作正在运行。</translation>
+        </message>
+        <message>
+            <source>Another module action is still running. Please wait.</source>
+            <translation>另一个模块操作仍在运行，请稍候。</translation>
+        </message>
+        <message>
+            <source>Module action timed out waiting for the main window.</source>
+            <translation>模块操作等待主窗口响应超时。</translation>
+        </message>
+        <message>
+            <source>Module action timed out.</source>
+            <translation>模块操作超时。</translation>
+        </message>
+        <message>
+            <source>Options refreshed.</source>
+            <translation>选项已刷新。</translation>
+        </message>
+        <message>
+            <source>Refreshing options…</source>
+            <translation>正在刷新选项…</translation>
+        </message>
+        <message>
+            <source>Running module action…</source>
+            <translation>正在执行模块操作…</translation>
+        </message>
+        <message>
+            <source>The module is not registered, so the action cannot run.</source>
+            <translation>模块未注册，无法执行该操作。</translation>
+        </message>
+        <message>
+            <source>The module worker Python interpreter was not found.</source>
+            <translation>未找到模块 worker 的 Python 解释器。</translation>
+        </message>
+        <message>
+            <source>The module worker exited unexpectedly.</source>
+            <translation>模块 worker 意外退出。</translation>
+        </message>
+        <message>
+            <source>The module worker failed to start.</source>
+            <translation>模块 worker 启动失败。</translation>
+        </message>
+        <message>
+            <source>The module worker script was not found.</source>
+            <translation>未找到模块 worker 脚本。</translation>
         </message>
     </context>
     <context>
@@ -5016,6 +5314,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Drag to adjust; Shift for fine control. Click to type.</source>
             <translation>横向拖动调值，Shift 精调；单击输入。</translation>
         </message>
+        <message>
+            <source>Drag the control points on the canvas to edit the grid.</source>
+            <translation>在画布上拖动控制点来编辑网格。</translation>
+        </message>
     </context>
     <context>
         <name>TransformParameterPanel</name>
@@ -5113,11 +5415,6 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <translation>检查更新</translation>
         </message>
         <message>
-            <location filename="..\ui\update_checker.py" line="403" />
-            <source>Last checked: {time}</source>
-            <translation>上次检查：{time}</translation>
-        </message>
-        <message>
             <location filename="..\ui\update_checker.py" line="412" />
             <source>Check Now</source>
             <translation>立即检查</translation>
@@ -5190,6 +5487,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Checking by latest commit applies unverified developer changes and may be unstable on your device.</source>
             <translation>按最新提交检查会应用未经验证的开发中更改，在您的设备上可能不稳定。</translation>
+        </message>
+        <message>
+            <source>Restart the application manually to apply changes.</source>
+            <translation>请手动重启应用以应用更改。</translation>
         </message>
     </context>
     <context>
@@ -5700,10 +6001,6 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Vertical Roman Alignment</source>
             <translation>竖排罗马字对齐</translation>
-        </message>
-        <message>
-            <source>{n} transform(s)</source>
-            <translation>{n} 个变换</translation>
         </message>
         <message>
             <source>Text Effects</source>
@@ -6617,6 +6914,14 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Stroke</source>
             <translation>描边</translation>
         </message>
+        <message>
+            <source>Add Filter</source>
+            <translation>添加滤镜</translation>
+        </message>
+        <message>
+            <source>Blend Mode</source>
+            <translation>混合模式</translation>
+        </message>
     </context>
     <context>
         <name>TextFillEffectCard</name>
@@ -7010,6 +7315,52 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Edit model list</source>
             <translation>编辑模型清单</translation>
         </message>
+        <message>
+            <source>Add models, separate multiple entries with commas or spaces</source>
+            <translation>添加模型，多个用逗号或空格分隔</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Check All</source>
+            <translation>全选</translation>
+        </message>
+        <message>
+            <source>Could not connect to {host}.
+Please check the URL and your network.</source>
+            <translation>无法连接到 {host}。
+请检查地址和网络。</translation>
+        </message>
+        <message>
+            <source>Error: {err}</source>
+            <translation>错误：{err}</translation>
+        </message>
+        <message>
+            <source>Failed to fetch model list: {err}</source>
+            <translation>获取模型列表失败：{err}</translation>
+        </message>
+        <message>
+            <source>HTTP {code}: {text}</source>
+            <translation>HTTP {code}：{text}</translation>
+        </message>
+        <message>
+            <source>Missing required fields</source>
+            <translation>缺少必填项</translation>
+        </message>
+        <message>
+            <source>OK</source>
+            <translation>确定</translation>
+        </message>
+        <message>
+            <source>Search...</source>
+            <translation>搜索...</translation>
+        </message>
+        <message>
+            <source>Uncheck All</source>
+            <translation>取消全选</translation>
+        </message>
     </context>
     <context>
         <name>LLMProfileListWidget</name>
@@ -7048,6 +7399,18 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Rename Profile</source>
             <translation>重命名配置文件</translation>
+        </message>
+        <message>
+            <source>A profile named "{name}" already exists.</source>
+            <translation>名为“{name}”的配置文件已存在。</translation>
+        </message>
+        <message>
+            <source>Delete profile "{name}"?</source>
+            <translation>删除配置文件“{name}”？</translation>
+        </message>
+        <message>
+            <source>Restored {n} built-in profile(s).</source>
+            <translation>已恢复 {n} 个内置配置文件。</translation>
         </message>
     </context>
     <context>
@@ -7243,6 +7606,10 @@ No pipeline stages will be executed.</source>
             <source>Translate reviewed source</source>
             <translation>翻译已校对原文</translation>
         </message>
+        <message>
+            <source>Close</source>
+            <translation>关闭</translation>
+        </message>
     </context>
     <context>
         <name>PageRangeProgressWidget</name>
@@ -7298,6 +7665,46 @@ No pipeline stages will be executed.</source>
         <message>
             <source>Symbols</source>
             <translation>符号</translation>
+        </message>
+        <message>
+            <source>Append</source>
+            <translation>追加</translation>
+        </message>
+        <message>
+            <source>At Cursor</source>
+            <translation>光标处</translation>
+        </message>
+        <message>
+            <source>Hiragana</source>
+            <translation>平假名</translation>
+        </message>
+        <message>
+            <source>Insert</source>
+            <translation>插入</translation>
+        </message>
+        <message>
+            <source>Insert into</source>
+            <translation>插入到</translation>
+        </message>
+        <message>
+            <source>Katakana</source>
+            <translation>片假名</translation>
+        </message>
+        <message>
+            <source>Replace Block</source>
+            <translation>替换整块</translation>
+        </message>
+        <message>
+            <source>Select a text block to insert characters</source>
+            <translation>请先选择文本块再插入字符</translation>
+        </message>
+        <message>
+            <source>Source</source>
+            <translation>原文</translation>
+        </message>
+        <message>
+            <source>Translation</source>
+            <translation>译文</translation>
         </message>
     </context>
     <context>
@@ -7918,6 +8325,38 @@ No pipeline stages will be executed.</source>
         <message>
             <source>Needs GPU</source>
             <translation>需要 GPU</translation>
+        </message>
+        <message>
+            <source>Download cancelled for %1.</source>
+            <translation>已取消 %1 的下载。</translation>
+        </message>
+        <message>
+            <source>Download refused: a GPU is required for %1.</source>
+            <translation>已拒绝下载：%1 需要 GPU。</translation>
+        </message>
+        <message>
+            <source>Missing packages: </source>
+            <translation>缺少依赖包：</translation>
+        </message>
+        <message>
+            <source>Model download failed for %1. Check the terminal log.</source>
+            <translation>模型 %1 下载失败。请查看终端日志。</translation>
+        </message>
+        <message>
+            <source>Refresh</source>
+            <translation>刷新</translation>
+        </message>
+        <message>
+            <source>Removed %1 file(s).</source>
+            <translation>已移除 %1 个文件。</translation>
+        </message>
+        <message>
+            <source>7z archive extraction requires the py7zr package. Install py7zr and try again.</source>
+            <translation>7z 归档解压需要 py7zr 包。请安装 py7zr 后重试。</translation>
+        </message>
+        <message>
+            <source>No declared model files are eligible for deletion.</source>
+            <translation>没有可删除的已声明模型文件。</translation>
         </message>
     </context>
     <context>
@@ -8600,6 +9039,18 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
             <source>Translation pipeline</source>
             <translation>翻译管线</translation>
         </message>
+        <message>
+            <source>Saved page result: %1</source>
+            <translation>页面结果已保存：%1</translation>
+        </message>
+        <message>
+            <source>Saving page result...</source>
+            <translation>正在保存页面结果…</translation>
+        </message>
+        <message>
+            <source>Skipped: %1</source>
+            <translation>已跳过：%1</translation>
+        </message>
     </context>
     <context>
         <name>BlockBubblePanel</name>
@@ -8751,6 +9202,24 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Target crop area relative to the edit area for all Qwen inpainting, including batch runs. Each margin is capped at half the edit width or height, then limited to the padding range and clipped at image edges.</source>
             <translation>所有 Qwen 修复（含批量任务）的目标裁剪面积相对编辑区域的倍率。每条边最多扩到编辑宽/高的一半，再受边距上下限约束并在图像边缘处裁剪。</translation>
+        </message>
+    </context>
+    <context>
+        <name>SearchPanel</name>
+        <message>
+            <source>%1 result(s)</source>
+            <translation>%1 个结果</translation>
+        </message>
+        <message>
+            <source>No matches</source>
+            <translation>无匹配结果</translation>
+        </message>
+    </context>
+    <context>
+        <name>misc</name>
+        <message>
+            <source>Model files not found: {files}. Selecting this module offers to download them.</source>
+            <translation>未找到模型文件：{files}。选中该模块即可下载。</translation>
         </message>
     </context>
 </TS>
