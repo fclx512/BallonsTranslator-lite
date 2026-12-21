@@ -131,6 +131,7 @@ Rectangle {
         id: openMenu
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Open Folder ...")
+            shortcut: "Ctrl+O"
             onTriggered: folderDialog.open()
         }
         ShellMenuItem {
@@ -144,13 +145,29 @@ Rectangle {
         ShellMenu {
             id: recentMenu
             title: qsTranslate("LeftBar", "Open Recent")
+            enabled: MainWindow.recentProjectCount > 0
             Repeater {
-                model: recentMenu.opened ? MainWindow.recentProjects() : []
+                model: {
+                    MainWindow.recentProjectCount
+                    return recentMenu.opened ? MainWindow.recentProjects() : []
+                }
                 ShellMenuItem {
                     required property string modelData
                     text: modelData
                     onTriggered: MainWindow.loadProject(modelData)
                 }
+            }
+            MenuSeparator {
+                visible: MainWindow.recentProjectCount > 0
+                contentItem: Rectangle {
+                    implicitHeight: 1
+                    color: Theme.border
+                }
+            }
+            ShellMenuItem {
+                text: qsTranslate("LeftBar", "Clear History")
+                visible: MainWindow.recentProjectCount > 0
+                onTriggered: MainWindow.clearRecentProjects()
             }
         }
         MenuSeparator {
@@ -161,10 +178,12 @@ Rectangle {
         }
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Save Project")
+            shortcut: "Ctrl+S"
             onTriggered: MainWindow.triggerAction("save_project")
         }
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Save Project As ...")
+            shortcut: "Ctrl+Shift+S"
             onTriggered: saveProjectDialog.open()
         }
         ShellMenuItem {
@@ -179,6 +198,19 @@ Rectangle {
             text: qsTranslate("LeftBar", "Import translation from TXT")
             onTriggered: MainWindow.triggerAction("import_trans_txt")
         }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+O"
+        onActivated: folderDialog.open()
+    }
+    Shortcut {
+        sequence: "Ctrl+S"
+        onActivated: MainWindow.triggerAction("save_project")
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+S"
+        onActivated: saveProjectDialog.open()
     }
 
     FolderDialog {

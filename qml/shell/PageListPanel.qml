@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
+import "components"
 
 // Left page list panel (matches ui/mainwindow.py::PageListView +
 // leftStackWidget: width 248, 1px border, radius-md, recessed background).
@@ -9,6 +10,7 @@ Rectangle {
     id: root
 
     objectName: "leftPanel"
+    property int contextPageIndex: -1
     color: Theme.bgRecessed
     radius: Theme.radiusMd
     border.width: 1
@@ -104,7 +106,28 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: MainWindow.selectPage(pageDelegate.index)
+                onClicked: function(mouse) {
+                    if (mouse.button === Qt.RightButton) {
+                        root.contextPageIndex = pageDelegate.index
+                        pageContextMenu.x = mouse.x
+                        pageContextMenu.y = mouse.y
+                        pageContextMenu.open()
+                        return
+                    }
+                    MainWindow.selectPage(pageDelegate.index)
+                }
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+            }
+        }
+    }
+
+    ShellMenu {
+        id: pageContextMenu
+        ShellMenuItem {
+            text: qsTranslate("PageListView", "Reveal in File Explorer")
+            onTriggered: {
+                if (root.contextPageIndex >= 0)
+                    MainWindow.revealPageFile(root.contextPageIndex)
             }
         }
     }

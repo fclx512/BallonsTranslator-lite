@@ -7,10 +7,13 @@ import Ballons.Theme 1.0
 MenuItem {
     id: control
 
+    property string shortcut: ""
+
     implicitWidth: Math.max(Theme.comboWidthShort, contentItem.implicitWidth + leftPadding + rightPadding)
     implicitHeight: Theme.space8 - Theme.space1
     leftPadding: Theme.space2
     rightPadding: Theme.space6 + Theme.space1
+                  + (control.shortcut.length > 0 ? Theme.space10 * 2 : 0)
     topPadding: 0
     bottomPadding: 0
 
@@ -23,6 +26,18 @@ MenuItem {
         color: control.enabled ? Theme.textPrimary : Theme.textDisabled
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+    }
+
+    Text {
+        anchors.right: control.right
+        anchors.rightMargin: control.subMenu || control.checkable
+                             ? Theme.space6 + Theme.space1 : Theme.space2
+        anchors.verticalCenter: control.verticalCenter
+        text: control.shortcut
+        visible: control.shortcut.length > 0
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSizeSmall
+        color: control.enabled ? Theme.textSecondary : Theme.textDisabled
     }
 
     indicator: Item {

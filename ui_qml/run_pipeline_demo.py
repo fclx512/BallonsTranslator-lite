@@ -1363,6 +1363,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_smoke(args)
     if args.screenshot is not None:
         return run_screenshots(args)
+    from utils.config import load_config
+
+    load_config()
     ctx = create_demo_context(argv)
     window = ctx.window
     if window is not None:

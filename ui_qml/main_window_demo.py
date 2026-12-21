@@ -470,7 +470,10 @@ def create_main_window_context(
 def find_item(window: QQuickWindow, object_name: str):
     from PySide6.QtCore import QObject as _QObject
 
-    return window.findChild(_QObject, object_name)
+    found = window.findChild(_QObject, object_name)
+    if found is not None:
+        return found
+    return find_visual_item(window, object_name)
 
 
 def find_visual_item(window: QQuickWindow, object_name: str):
@@ -478,6 +481,8 @@ def find_visual_item(window: QQuickWindow, object_name: str):
 
     ListView/Repeater delegates are visual children rather than QObject
     children of the window, so ``findChild(QObject, ...)`` cannot see them.
+    BFS keeps document order (first list row first) for repeated delegate
+    objectNames such as per-row text editors.
     """
     try:
         root = window.contentItem()
@@ -485,13 +490,43 @@ def find_visual_item(window: QQuickWindow, object_name: str):
         root = None
     if root is None:
         return None
-    stack = [root]
-    while stack:
-        item = stack.pop()
+    queue = [root]
+    index = 0
+    while index < len(queue):
+        item = queue[index]
+        index += 1
         if item.objectName() == object_name:
             return item
         try:
-            stack.extend(item.childItems())
+            queue.extend(item.childItems())
+        except Exception:
+            pass
+    return None
+
+
+def find_block_editor(window: QQuickWindow, object_name: str, block_id: int):
+    """Find the per-row editor delegate for a specific block id."""
+    try:
+        root = window.contentItem()
+    except Exception:
+        root = None
+    if root is None:
+        return None
+    queue = [root]
+    index = 0
+    while index < len(queue):
+        item = queue[index]
+        index += 1
+        try:
+            if (
+                item.objectName() == object_name
+                and int(item.property("blockId") or -1) == int(block_id)
+            ):
+                return item
+        except Exception:
+            pass
+        try:
+            queue.extend(item.childItems())
         except Exception:
             pass
     return None
@@ -1051,12 +1086,13 @@ def run_smoke(ctx: MainWindowContext) -> int:
     )
     controller.selectBlockOnly(1)
     _wait(100)
+    switched_editor = find_block_editor(window, "translationTextEditor", 1)
     check(
         "selection switch refreshes panel",
-        trans_editor is not None
-        and trans_editor.property("text") == controller.selectedTranslationText
+        switched_editor is not None
+        and switched_editor.property("text") == controller.selectedTranslationText
         and controller.selectedTranslationText == "这是测试文本",
-        f"text={trans_editor.property('text') if trans_editor is not None else None}",
+        f"text={switched_editor.property('text') if switched_editor is not None else None}",
     )
     controller.selectBlockOnly(0)
     _wait(80)
@@ -3510,7 +3546,14 @@ def run_smoke(ctx: MainWindowContext) -> int:
         reopened_for_click_away = rail_popup is not None and bool(rail_popup.property("opened"))
         block_list = find_item(window, "blockListView")
         if block_list is not None:
-            _click_qml(window, block_list, QPointF(block_list.property("width") / 2.0, 20))
+            _click_qml(
+                window,
+                block_list,
+                QPointF(
+                    block_list.property("width") / 2.0,
+                    max(1.0, block_list.property("height") - 10.0),
+                ),
+            )
             _wait(160)
         click_away_closed = rail_popup is not None and not bool(rail_popup.property("opened"))
         # Focus leaving the editor to another focusable control closes popup.
@@ -4584,20 +4627,30 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"roman={roman_on['checksum'] != roman_off['checksum']} punct={punct_stats['x0']}..{punct_stats['x1']}/{punct_stats['y0']}..{punct_stats['y1']}",
         )
 
-        # 20g. Panel controls for new typography/filter options are present.
+        # 20g. Panel controls for typography/filter options are present.
         controller.selectBlockOnly(0)
         controller.setTextEditMode(True)
         _wait(80)
-        typography_panel_ok = all(
-            find_item(window, name) is not None
-            for name in (
-                "verticalAlignmentCombo",
-                "oldstyleNumsCombo",
-                "ligatureCommonCombo",
-                "ligatureContextualCombo",
-                "ligatureDiscretionaryCombo",
+        typography_panel_ok = False
+        rail_annotation = find_item(window, "railAnnotationButton")
+        if rail_annotation is not None:
+            _click_item(window, rail_annotation)
+            force_frame(window)
+            _wait(120)
+            typography_panel_ok = all(
+                find_item(window, name) is not None
+                for name in (
+                    "oldstyleNumsCombo",
+                    "ligatureCommonCombo",
+                    "ligatureContextualCombo",
+                    "ligatureDiscretionaryCombo",
+                )
             )
-        )
+            close_button = find_item(window, "railPopupClose")
+            if close_button is not None:
+                _click_item(window, close_button)
+                force_frame(window)
+                _wait(80)
         rail_transform = find_item(window, "railTransformButton")
         filter_panel_ok = False
         filter_detail_panel = "no-rail"
@@ -4663,7 +4716,12 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
     argv_list = list(sys.argv[1:] if argv is None else argv)
     args = _parse_args(argv_list)
-    persist = False  # POC never saves config.json
+    interactive = not args.smoke and not args.screenshot_dir
+    persist = interactive and not args.no_persist
+    if persist:
+        from utils.config import load_config
+
+        load_config()
     ctx = create_main_window_context(argv_list, persist=persist)
     if args.screenshot_dir:
         try:

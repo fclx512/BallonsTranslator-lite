@@ -2099,7 +2099,11 @@ Run detection + OCR to populate text blocks.</source>
             <source>Replace Format</source>
             <translation>替换格式</translation>
         </message>
-    </context>
+            <message>
+            <source>Replaced %1 block(s)</source>
+            <translation>已替换 %1 个文本块</translation>
+        </message>
+</context>
     <context>
         <name>ImgtransProgressMessageBox</name>
         <message>

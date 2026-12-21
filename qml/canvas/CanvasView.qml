@@ -86,6 +86,7 @@ Rectangle {
     readonly property real resizeMinSize: Theme.space4
     property bool viewInitialized: false
     property bool needInitialView: false
+    property bool fitPending: false
     property string lastProjectPath: ""
     property bool maskPreviewActive: false
     property bool maskPreviewRect: false
@@ -394,30 +395,53 @@ Rectangle {
         }
     }
 
-    // Status pill: current page / total pages + zoom percentage.
+    // Transient zoom toast (legacy Canvas.onScaleFactorChanged -> toast
+    // "69%" bottom-center, 1200ms, key="scale-factor").
     Rectangle {
-        id: statusPill
-        objectName: "canvasStatusPill"
-        visible: root.pageCount > 0
-        anchors.right: parent.right
+        id: zoomToast
+        objectName: "canvasZoomToast"
+        property bool active: false
+        visible: opacity > 0.0
+        anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.margins: Theme.space2
-        height: Theme.controlHeightSm - Theme.spaceHalf
-        width: statusText.implicitWidth + 2 * Theme.space2
-        radius: Theme.radiusMd
-        color: Theme.bgCard
-        border.width: 1
-        border.color: Theme.border
-        opacity: 0.94
+        anchors.bottomMargin: 16
+        height: zoomToastText.implicitHeight + 14
+        width: zoomToastText.implicitWidth + 36
+        radius: 8
+        color: "#be141414"
+        opacity: active ? 1.0 : 0.0
+        z: 70
+
+        Behavior on opacity {
+            enabled: Theme.animationEnabled
+            NumberAnimation {
+                duration: zoomToast.active ? 150 : 300
+                easing.type: Easing.InOutQuad
+            }
+        }
 
         Text {
-            id: statusText
+            id: zoomToastText
             anchors.centerIn: parent
-            text: (root.pageIndex + 1) + " / " + root.pageCount + "   " + Math.round(root.zoom * 100) + "%"
+            text: Math.round(root.zoom * 100) + "%"
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.textSecondary
+            font.pixelSize: 15
+            color: "#ffffff"
         }
+    }
+
+    Timer {
+        id: zoomToastTimer
+        interval: 1200
+        repeat: false
+        onTriggered: zoomToast.active = false
+    }
+
+    onZoomChanged: {
+        if (!(root.pageWidth > 0 && root.pageHeight > 0))
+            return
+        zoomToast.active = true
+        zoomToastTimer.restart()
     }
 
     // ── mouse / wheel interaction ─────────────────────────────
@@ -431,6 +455,7 @@ Rectangle {
                    : Qt.ArrowCursor
 
         onPressed: function(mouse) {
+            root.cancelPendingFit()
             if (root.inlineEditBlockId >= 0)
                 root.endInlineEdit()
             if (mouse.button === Qt.MiddleButton) {
@@ -1107,12 +1132,37 @@ Rectangle {
         root.centerImage()
     }
 
+    function cancelPendingFit() {
+        if (!root.fitPending)
+            return
+        root.fitPending = false
+        fitSettleTimer.stop()
+    }
+
+    function scheduleFitToWindow() {
+        // Mode switches / panel toggles change root.width across the same
+        // event batch (and while side-panel width animations settle). Fit now
+        // and keep re-fitting on size changes until the layout settles; user
+        // zoom/pan cancels the pending re-fit so it never overrides input.
+        root.fitPending = true
+        fitSettleTimer.restart()
+        root.fitToWindow()
+    }
+
+    Timer {
+        id: fitSettleTimer
+        interval: 400
+        repeat: false
+        onTriggered: root.fitPending = false
+    }
+
     function resetToActualSize() {
         root.zoom = 1.0
         root.centerImage()
     }
 
     function zoomStep(direction) {
+        root.cancelPendingFit()
         if (root.pageWidth <= 0 || root.width <= 0)
             return
         const factor = direction > 0 ? 1.1 : 0.9 // CANVAS_SCALE_SPEED = 0.1
@@ -1129,6 +1179,7 @@ Rectangle {
     }
 
     function handleWheel(wheel) {
+        root.cancelPendingFit()
         if (root.pageWidth <= 0 || wheel.angleDelta.y === 0) {
             if (root.pageWidth > 0 && wheel.angleDelta.x !== 0) {
                 root.panX += wheel.angleDelta.x * 0.5
@@ -1197,8 +1248,16 @@ Rectangle {
         root.tryApplyInitialView()
     }
 
-    onWidthChanged: root.tryApplyInitialView()
-    onHeightChanged: root.tryApplyInitialView()
+    onWidthChanged: {
+        root.tryApplyInitialView()
+        if (root.fitPending)
+            root.fitToWindow()
+    }
+    onHeightChanged: {
+        root.tryApplyInitialView()
+        if (root.fitPending)
+            root.fitToWindow()
+    }
     onPageWidthChanged: root.tryApplyInitialView()
     onPageHeightChanged: root.tryApplyInitialView()
     onPaintModeChanged: {
@@ -1219,7 +1278,7 @@ Rectangle {
     Connections {
         target: MainWindow
         function onPageSerialChanged() { root.handlePageChanged() }
-        function onFitRequested() { root.fitToWindow() }
+        function onFitRequested() { root.scheduleFitToWindow() }
         function onZoomInRequested() { root.zoomStep(1) }
         function onZoomOutRequested() { root.zoomStep(-1) }
         function onTextPanelChanged() { root.gridRefreshToken++ }

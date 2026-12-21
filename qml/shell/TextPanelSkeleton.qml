@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Window
 import Ballons.Theme 1.0
@@ -28,6 +29,11 @@ Item {
     // Local display / unsupported controls remain view-only.
     property bool showSource: true
     property bool showTranslation: true
+    property bool showStylePresets: true
+
+    // Currently focused row editor (ListView delegates are created per block).
+    property Item sourceEditor: null
+    property Item translationEditor: null
 
     // Rail popups + legacy input assist.
     property string activeRailPanel: ""
@@ -42,7 +48,6 @@ Item {
     property int sourceCursor: 0
     property int sourceSelectionStart: 0
     property int sourceSelectionEnd: 0
-    readonly property var typographyStates: ["default", "enabled", "disabled"]
 
     onVisibleChanged: {
         if (!visible)
@@ -50,16 +55,18 @@ Item {
     }
 
     function captureEditorSelection() {
-        if (translationEditor.activeFocus || translationEditor.selectedText.length > 0) {
-            root.translationCursor = translationEditor.cursorPosition
-            root.translationSelectionStart = translationEditor.selectionStart
-            root.translationSelectionEnd = translationEditor.selectionEnd
-            root.translationSelectedText = translationEditor.selectedText
+        var te = root.translationEditor
+        if (te && (te.activeFocus || te.selectedText.length > 0)) {
+            root.translationCursor = te.cursorPosition
+            root.translationSelectionStart = te.selectionStart
+            root.translationSelectionEnd = te.selectionEnd
+            root.translationSelectedText = te.selectedText
         }
-        if (sourceEditor.activeFocus || sourceEditor.selectedText.length > 0) {
-            root.sourceCursor = sourceEditor.cursorPosition
-            root.sourceSelectionStart = sourceEditor.selectionStart
-            root.sourceSelectionEnd = sourceEditor.selectionEnd
+        var se = root.sourceEditor
+        if (se && (se.activeFocus || se.selectedText.length > 0)) {
+            root.sourceCursor = se.cursorPosition
+            root.sourceSelectionStart = se.selectionStart
+            root.sourceSelectionEnd = se.selectionEnd
         }
     }
 
@@ -129,7 +136,9 @@ Item {
             return
         if (!(railPopup.opened && root.activeRailPanel === "symbol"))
             return
-        if (sourceEditor.activeFocus || translationEditor.activeFocus)
+        var se = root.sourceEditor
+        var te = root.translationEditor
+        if ((se && se.activeFocus) || (te && te.activeFocus))
             return
         if (focusInsideRailPopup(Window.activeFocusItem))
             return
@@ -178,14 +187,14 @@ Item {
         if (MainWindow.selectedBlockCount <= 0)
             return
         var isSource = target === "source"
-        var editor = isSource ? sourceEditor : translationEditor
+        var editor = isSource ? root.sourceEditor : root.translationEditor
         var current = isSource ? MainWindow.selectedSourceText
                                : MainWindow.selectedTranslationText
         if (!current)
             return
         var start = isSource ? root.sourceSelectionStart : root.translationSelectionStart
         var end = isSource ? root.sourceSelectionEnd : root.translationSelectionEnd
-        if (editor.activeFocus) {
+        if (editor && editor.activeFocus) {
             start = editor.selectionStart
             end = editor.selectionEnd
         }
@@ -195,7 +204,7 @@ Item {
             end = swap
         }
         if (start < 0 || end < 0 || start > current.length || end > current.length) {
-            var cursor = editor.cursorPosition
+            var cursor = editor ? editor.cursorPosition : current.length
             cursor = Math.max(0, Math.min(current.length, cursor))
             start = cursor
             end = cursor
@@ -215,8 +224,10 @@ Item {
             MainWindow.setSelectedSourceText(nextText)
         else
             MainWindow.setSelectedTranslationText(nextText)
-        editor.cursorPosition = nextCursor
-        editor.deselect()
+        if (editor) {
+            editor.cursorPosition = nextCursor
+            editor.deselect()
+        }
         root.lastFocusedTarget = isSource ? "source" : "translation"
         root.railMessage = ""
     }
@@ -247,7 +258,7 @@ Item {
         }
         var insertText = String(text === null || text === undefined ? "" : text)
         var isSource = target === "source"
-        var editor = isSource ? sourceEditor : translationEditor
+        var editor = isSource ? root.sourceEditor : root.translationEditor
         var current = isSource ? MainWindow.selectedSourceText
                                : MainWindow.selectedTranslationText
         var nextText = current
@@ -261,7 +272,7 @@ Item {
         } else {
             var start = isSource ? root.sourceSelectionStart : root.translationSelectionStart
             var end = isSource ? root.sourceSelectionEnd : root.translationSelectionEnd
-            if (editor.activeFocus) {
+            if (editor && editor.activeFocus) {
                 start = editor.selectionStart
                 end = editor.selectionEnd
                 if (end < start) {
@@ -271,7 +282,7 @@ Item {
                 }
             }
             if (start < 0 || end < start || end > current.length) {
-                var cursor = editor.cursorPosition
+                var cursor = editor ? editor.cursorPosition : current.length
                 cursor = Math.max(0, Math.min(current.length, cursor))
                 start = cursor
                 end = cursor
@@ -284,8 +295,10 @@ Item {
         } else {
             MainWindow.setSelectedTranslationText(nextText)
         }
-        editor.cursorPosition = nextCursor
-        editor.deselect()
+        if (editor) {
+            editor.cursorPosition = nextCursor
+            editor.deselect()
+        }
         root.lastFocusedTarget = isSource ? "source" : "translation"
         root.railMessage = qsTranslate("TextPanel", "Inserted")
     }
@@ -448,6 +461,184 @@ Item {
                     anchors.margins: Theme.space1
                     spacing: Theme.space2
 
+                    // Zone A: style preset title capsule + new/clear/reset row.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Theme.controlHeightSm
+                            radius: Theme.radiusSm
+                            color: Theme.bgInput
+                            border.width: 1
+                            border.color: Theme.border
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: Theme.space2
+                                anchors.rightMargin: Theme.space2
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: MainWindow.formatPanelTitle
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeBody
+                                color: Theme.textPrimary
+                                elide: Text.ElideRight
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.showStylePresets = !root.showStylePresets
+                            }
+                        }
+                        Shared.AppButton {
+                            objectName: "resetGlobalFormatButton"
+                            Layout.preferredHeight: Theme.controlHeightSm
+                            text: qsTranslate("FontFormatPanel", "Reset")
+                            tip: qsTranslate("FontFormatPanel", "Reset the new-block default format")
+                            variant: "ghost"
+                            leftPadding: Theme.space2
+                            rightPadding: Theme.space2
+                            onClicked: MainWindow.resetGlobalFormat()
+                        }
+                    }
+
+                    ColumnLayout {
+                        visible: root.showStylePresets
+                        Layout.fillWidth: true
+                        spacing: Theme.space1
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.space1
+
+                            Shared.AppButton {
+                                objectName: "newStyleButton"
+                                Layout.preferredWidth: Theme.controlHeightSm
+                                Layout.preferredHeight: Theme.controlHeightSm
+                                leftPadding: 0
+                                rightPadding: 0
+                                text: "+"
+                                tip: qsTranslate("TextStylePresetPanel", "New Text Style")
+                                variant: "secondary"
+                                onClicked: MainWindow.addStylePreset()
+                            }
+                            Shared.AppButton {
+                                objectName: "clearStyleButton"
+                                Layout.preferredWidth: Theme.controlHeightSm
+                                Layout.preferredHeight: Theme.controlHeightSm
+                                leftPadding: 0
+                                rightPadding: 0
+                                text: "×"
+                                tip: qsTranslate("TextStylePresetPanel", "Remove All")
+                                variant: "secondary"
+                                onClicked: clearStylesConfirm.open()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        Flow {
+                            id: stylePresetFlow
+                            objectName: "stylePresetFlow"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: childrenRect.height
+                            spacing: Theme.space1
+
+                            Repeater {
+                                model: MainWindow.stylePresets
+
+                                Rectangle {
+                                    id: presetBadge
+                                    required property var modelData
+                                    width: presetRow.implicitWidth + Theme.space2
+                                    height: Theme.controlHeightSm
+                                    radius: Theme.radiusSm
+                                    color: presetBadge.modelData.active
+                                           ? Theme.accentSelected : Theme.bgInput
+                                    border.width: 1
+                                    border.color: presetBadge.modelData.active
+                                                  ? Theme.accent : Theme.border
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        z: -1
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: MainWindow.activateStylePreset(
+                                            presetBadge.modelData.index
+                                        )
+                                    }
+
+                                    RowLayout {
+                                        id: presetRow
+                                        anchors.fill: parent
+                                        anchors.leftMargin: Theme.space1
+                                        anchors.rightMargin: Theme.space1
+                                        spacing: Theme.space1
+
+                                        Rectangle {
+                                            Layout.preferredWidth: Theme.space3
+                                            Layout.preferredHeight: Theme.space3
+                                            radius: width / 2
+                                            color: presetBadge.modelData.color
+                                            border.width: 1
+                                            border.color: Theme.border
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: MainWindow.activateStylePreset(
+                                                    presetBadge.modelData.index
+                                                )
+                                            }
+                                        }
+                                        TextInput {
+                                            objectName: "stylePresetName"
+                                            Layout.preferredWidth: Math.max(
+                                                Theme.space10,
+                                                String(presetBadge.modelData.name).length
+                                                    * Theme.fontSizeSmall + Theme.space2
+                                            )
+                                            Layout.preferredHeight: Theme.controlHeightSm - Theme.space1
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            text: presetBadge.modelData.name
+                                            selectByMouse: true
+                                            clip: true
+                                            color: Theme.textPrimary
+                                            selectionColor: Theme.accent
+                                            selectedTextColor: Theme.inverseText
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            onEditingFinished: {
+                                                if (text !== presetBadge.modelData.name)
+                                                    MainWindow.renameStylePreset(
+                                                        presetBadge.modelData.index, text
+                                                    )
+                                            }
+                                            Keys.onReturnPressed: function(event) {
+                                                focus = false
+                                                event.accepted = true
+                                            }
+                                        }
+                                        Text {
+                                            text: "×"
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.textSecondary
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: MainWindow.deleteStylePreset(
+                                                    presetBadge.modelData.index
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Row 1: color | family | style
                     RowLayout {
                         Layout.fillWidth: true
@@ -463,10 +654,15 @@ Item {
                             border.color: Theme.border
 
                             MouseArea {
+                                id: colorSwatchMouse
                                 anchors.fill: parent
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: colorDialog.open()
                             }
+                            ToolTip.visible: colorSwatchMouse.containsMouse
+                            ToolTip.text: qsTranslate("FontFormatPanel", "Change font color")
+                            ToolTip.delay: 400
                         }
 
                         Rectangle {
@@ -486,10 +682,15 @@ Item {
                                 color: Theme.textPrimary
                             }
                             MouseArea {
+                                id: paletteMouse
                                 anchors.fill: parent
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: MainWindow.triggerAction("workbench_fg_palette")
                             }
+                            ToolTip.visible: paletteMouse.containsMouse
+                            ToolTip.text: qsTranslate("FontFormatPanel", "Colors and speakers…")
+                            ToolTip.delay: 400
                         }
 
                         Shared.AppComboBox {
@@ -498,6 +699,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: Theme.space10 * 2
                             Layout.preferredHeight: Theme.controlHeightSm
+                            tip: qsTranslate("FontFormatPanel", "Font Family")
                             model: {
                                 var current = MainWindow.selectedFontFamily
                                 var options = MainWindow.fontFamilyOptions()
@@ -516,6 +718,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: Theme.space10 * 2
                             Layout.preferredHeight: Theme.controlHeightSm
+                            tip: qsTranslate("FontFormatPanel", "Font Style")
                             model: ["Regular", "Bold", "Italic"]
                             currentIndex: MainWindow.selectedItalic ? 2
                                          : (MainWindow.selectedBold ? 1 : 0)
@@ -604,6 +807,7 @@ Item {
                             Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
                             iconSource: Qt.resolvedUrl("assets/fontfmt_strikeout.svg")
                             iconSize: Theme.iconSize
+                            tip: qsTranslate("FormatGroupBtn", "Strike-through")
                             checked: MainWindow.selectedStrikeout
                             onClicked: MainWindow.setSelectedStrikeout(!MainWindow.selectedStrikeout)
                         }
@@ -637,6 +841,7 @@ Item {
                             Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
                             iconSource: Qt.resolvedUrl("assets/fontfmt_roman_alignment.svg")
                             iconSize: Theme.iconSize
+                            tip: qsTranslate("FontFormatPanel", "Standard Vertical Roman Alignment")
                             checked: MainWindow.selectedRomanAlignment
                             onClicked: MainWindow.setSelectedRomanAlignment(!MainWindow.selectedRomanAlignment)
                         }
@@ -654,6 +859,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: Theme.space10 * 2
                             Layout.preferredHeight: Theme.controlHeightSm
+                            tip: qsTranslate("FontFormatPanel", "Change font size")
                             model: root.numberOptions(
                                 ["12", "16", "20", "24", "28", "32", "36", "42", "48", "56", "64"],
                                 MainWindow.selectedFontSize
@@ -663,12 +869,63 @@ Item {
                                 MainWindow.setSelectedFontSize(parseFloat(fontSizeCombo.model[index]))
                             }
                         }
+                        Item {
+                            id: lineSpacingDragHandle
+                            objectName: "lineSpacingLabel"
+                            Layout.preferredWidth: Theme.space5
+                            Layout.preferredHeight: Theme.controlHeightSm
+                            ToolTip.visible: lineSpacingDragMouse.containsMouse
+                                         && !lineSpacingDragMouse.pressed
+                            ToolTip.text: qsTranslate("FontFormatPanel", "Change line spacing")
+                            ToolTip.delay: 400
+
+                            Image {
+                                id: lineSpacingIcon
+                                anchors.centerIn: parent
+                                source: Qt.resolvedUrl("assets/fontfmt_linespacing.svg")
+                                sourceSize.width: Theme.iconSize
+                                sourceSize.height: Theme.iconSize
+                                visible: false
+                            }
+                            MultiEffect {
+                                anchors.fill: lineSpacingIcon
+                                source: lineSpacingIcon
+                                colorization: 1.0
+                                colorizationColor: Theme.iconNormal
+                            }
+                            MouseArea {
+                                id: lineSpacingDragMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: Qt.SizeVerCursor
+                                property real startMouseY: 0
+                                property real startValue: 0
+                                onPressed: function(mouse) {
+                                    startMouseY = mouse.y
+                                    startValue = MainWindow.selectedLineSpacing
+                                    MainWindow.beginFormatSpacingDrag()
+                                }
+                                onPositionChanged: function(mouse) {
+                                    if (!pressed)
+                                        return
+                                    var value = Math.max(
+                                        0.1,
+                                        startValue + (startMouseY - mouse.y) * 0.01
+                                    )
+                                    MainWindow.previewSelectedSpacing(0, value)
+                                }
+                                onReleased: MainWindow.commitSelectedSpacing()
+                                onCanceled: MainWindow.commitSelectedSpacing()
+                            }
+                        }
                         Shared.AppComboBox {
                             id: lineSpacingCombo
                             objectName: "lineSpacingCombo"
                             Layout.fillWidth: true
                             Layout.minimumWidth: Theme.space10 * 2
                             Layout.preferredHeight: Theme.controlHeightSm
+                            tip: qsTranslate("FontFormatPanel", "Change line spacing")
                             model: root.numberOptions(
                                 ["0.8", "1.0", "1.2", "1.5", "1.8", "2.0"],
                                 MainWindow.selectedLineSpacing
@@ -678,12 +935,63 @@ Item {
                                 MainWindow.setSelectedLineSpacing(parseFloat(lineSpacingCombo.model[index]))
                             }
                         }
+                        Item {
+                            id: letterSpacingDragHandle
+                            objectName: "letterSpacingLabel"
+                            Layout.preferredWidth: Theme.space5
+                            Layout.preferredHeight: Theme.controlHeightSm
+                            ToolTip.visible: letterSpacingDragMouse.containsMouse
+                                         && !letterSpacingDragMouse.pressed
+                            ToolTip.text: qsTranslate("FontFormatPanel", "Change letter spacing")
+                            ToolTip.delay: 400
+
+                            Image {
+                                id: letterSpacingIcon
+                                anchors.centerIn: parent
+                                source: Qt.resolvedUrl("assets/fontfmt_letterspacing.svg")
+                                sourceSize.width: Theme.iconSize
+                                sourceSize.height: Theme.iconSize
+                                visible: false
+                            }
+                            MultiEffect {
+                                anchors.fill: letterSpacingIcon
+                                source: letterSpacingIcon
+                                colorization: 1.0
+                                colorizationColor: Theme.iconNormal
+                            }
+                            MouseArea {
+                                id: letterSpacingDragMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: Qt.SizeHorCursor
+                                property real startMouseX: 0
+                                property real startValue: 0
+                                onPressed: function(mouse) {
+                                    startMouseX = mouse.x
+                                    startValue = MainWindow.selectedLetterSpacing
+                                    MainWindow.beginFormatSpacingDrag()
+                                }
+                                onPositionChanged: function(mouse) {
+                                    if (!pressed)
+                                        return
+                                    var value = Math.max(
+                                        0.1,
+                                        startValue + (mouse.x - startMouseX) * 0.01
+                                    )
+                                    MainWindow.previewSelectedSpacing(1, value)
+                                }
+                                onReleased: MainWindow.commitSelectedSpacing()
+                                onCanceled: MainWindow.commitSelectedSpacing()
+                            }
+                        }
                         Shared.AppComboBox {
                             id: letterSpacingCombo
                             objectName: "letterSpacingCombo"
                             Layout.fillWidth: true
                             Layout.minimumWidth: Theme.space10 * 2
                             Layout.preferredHeight: Theme.controlHeightSm
+                            tip: qsTranslate("FontFormatPanel", "Change letter spacing")
                             model: root.numberOptions(
                                 ["0.8", "1.0", "1.15", "1.3", "1.5"],
                                 MainWindow.selectedLetterSpacing
@@ -711,6 +1019,7 @@ Item {
                             objectName: "lineSpacingTypeCombo"
                             Layout.preferredWidth: Theme.space10 * 3
                             Layout.preferredHeight: Theme.controlHeightSm
+                            tip: qsTranslate("FontFormatPanel", "Line spacing type")
                             model: [
                                 qsTranslate("FontFormatPanel", "Proportional"),
                                 qsTranslate("FontFormatPanel", "Distance")
@@ -728,141 +1037,12 @@ Item {
                             Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
                             iconSource: Qt.resolvedUrl("assets/fontfmt_bubble_shape.svg")
                             iconSize: Theme.iconSize
-                            tip: qsTranslate("FontFormatPanel", "Bubble")
+                            tip: qsTranslate("FontFormatPanel", "Wrap text along the bubble outline when on; turn off for rectangular wrapping")
                             checked: root.activeRailPanel === "bubble"
                             onClicked: root.openRailPanel("bubble", bubbleShapeButton)
                         }
                     }
 
-                    // Row 4b: vertical alignment + oldstyle numerals
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space2
-
-                        Text {
-                            text: qsTranslate("FontFormatPanel", "Vertical Align")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textSecondary
-                        }
-                        Shared.AppComboBox {
-                            id: verticalAlignmentCombo
-                            objectName: "verticalAlignmentCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            model: [
-                                qsTranslate("FontFormatPanel", "Top"),
-                                qsTranslate("FontFormatPanel", "Center"),
-                                qsTranslate("FontFormatPanel", "Bottom")
-                            ]
-                            currentIndex: MainWindow.selectedVerticalAlignment
-                            onActivated: function(index) {
-                                MainWindow.setSelectedVerticalAlignment(index)
-                            }
-                        }
-                        Text {
-                            text: qsTranslate("TextAdvancedFormatPanel", "Oldstyle")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textSecondary
-                        }
-                        Shared.AppComboBox {
-                            id: oldstyleNumsCombo
-                            objectName: "oldstyleNumsCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            model: [
-                                qsTranslate("TextAdvancedFormatPanel", "Default"),
-                                qsTranslate("TextAdvancedFormatPanel", "On"),
-                                qsTranslate("TextAdvancedFormatPanel", "Off")
-                            ]
-                            currentIndex: Math.max(0, root.typographyStates.indexOf(MainWindow.selectedOldstyleNums))
-                            onActivated: function(index) {
-                                MainWindow.setSelectedOldstyleNums(root.typographyStates[index])
-                            }
-                        }
-                    }
-
-                    // Row 4c: OpenType ligature axes
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space1
-
-                        Text {
-                            text: qsTranslate("TextAdvancedFormatPanel", "Ligature")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textSecondary
-                        }
-                        Text {
-                            text: qsTranslate("TextAdvancedFormatPanel", "Common")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textMuted
-                        }
-                        Shared.AppComboBox {
-                            id: ligatureCommonCombo
-                            objectName: "ligatureCommonCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            model: [
-                                qsTranslate("TextAdvancedFormatPanel", "Default"),
-                                qsTranslate("TextAdvancedFormatPanel", "On"),
-                                qsTranslate("TextAdvancedFormatPanel", "Off")
-                            ]
-                            currentIndex: Math.max(0, root.typographyStates.indexOf(MainWindow.selectedLigatureCommon))
-                            onActivated: function(index) {
-                                MainWindow.setSelectedLigatureCommon(root.typographyStates[index])
-                            }
-                        }
-                        Text {
-                            text: qsTranslate("TextAdvancedFormatPanel", "Contextual")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textMuted
-                        }
-                        Shared.AppComboBox {
-                            id: ligatureContextualCombo
-                            objectName: "ligatureContextualCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            model: [
-                                qsTranslate("TextAdvancedFormatPanel", "Default"),
-                                qsTranslate("TextAdvancedFormatPanel", "On"),
-                                qsTranslate("TextAdvancedFormatPanel", "Off")
-                            ]
-                            currentIndex: Math.max(0, root.typographyStates.indexOf(MainWindow.selectedLigatureContextual))
-                            onActivated: function(index) {
-                                MainWindow.setSelectedLigatureContextual(root.typographyStates[index])
-                            }
-                        }
-                        Text {
-                            text: qsTranslate("TextAdvancedFormatPanel", "Discretionary")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textMuted
-                        }
-                        Shared.AppComboBox {
-                            id: ligatureDiscretionaryCombo
-                            objectName: "ligatureDiscretionaryCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            model: [
-                                qsTranslate("TextAdvancedFormatPanel", "Default"),
-                                qsTranslate("TextAdvancedFormatPanel", "On"),
-                                qsTranslate("TextAdvancedFormatPanel", "Off")
-                            ]
-                            currentIndex: Math.max(0, root.typographyStates.indexOf(MainWindow.selectedLigatureDiscretionary))
-                            onActivated: function(index) {
-                                MainWindow.setSelectedLigatureDiscretionary(root.typographyStates[index])
-                            }
-                        }
-                    }
                 }
             }
 
@@ -877,6 +1057,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.controlHeightSm
                     text: qsTranslate("FontFormatPanel", "Text Effects")
+                          + " · " + MainWindow.effectsCountLabel
                     variant: "secondary"
                     selected: root.activeRailPanel === "effects"
                     onClicked: root.openRailPanel("effects", effectsSummaryButton)
@@ -887,6 +1068,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.controlHeightSm
                     text: qsTranslate("FontFormatPanel", "Text Transform")
+                          + " · " + MainWindow.transformsCountLabel
                     variant: "secondary"
                     selected: root.activeRailPanel === "transform"
                     onClicked: root.openRailPanel("transform", transformSummaryButton)
@@ -963,139 +1145,6 @@ Item {
                         }
                     }
 
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: editorColumn.implicitHeight + 2 * Theme.space1
-                        color: Theme.bgInput
-                        radius: Theme.radiusSm
-                        border.width: 1
-                        border.color: Theme.border
-
-                        ColumnLayout {
-                            id: editorColumn
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: Theme.space1
-                            spacing: Theme.spaceHalf
-
-                            Text {
-                                text: qsTranslate("TextPanel", "Source")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.textSecondary
-                            }
-                            TextArea {
-                                id: sourceEditor
-                                objectName: "sourceTextEditor"
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: Theme.controlHeightSm + Theme.space2
-                                enabled: MainWindow.selectedBlockCount > 0
-                                text: MainWindow.selectedSourceText
-                                placeholderText: qsTranslate("TextPanel", "Select a text block")
-                                placeholderTextColor: Theme.textMuted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.textPrimary
-                                selectionColor: Theme.accent
-                                selectedTextColor: Theme.inverseText
-                                wrapMode: TextEdit.Wrap
-                                selectByMouse: true
-                                clip: true
-                                background: Rectangle {
-                                    radius: Theme.radiusSm
-                                    color: Theme.bgCard
-                                    border.width: 1
-                                    border.color: sourceEditor.activeFocus ? Theme.accent : Theme.border
-                                }
-                                onActiveFocusChanged: {
-                                    if (activeFocus) {
-                                        root.lastFocusedTarget = "source"
-                                        root.captureEditorSelection()
-                                        root.syncSoftKeyboardFor("source")
-                                    }
-                                }
-                                TapHandler {
-                                    onTapped: {
-                                        root.lastFocusedTarget = "source"
-                                        root.captureEditorSelection()
-                                        root.syncSoftKeyboardFor("source")
-                                    }
-                                }
-                                onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
-                                onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
-                                onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
-                                onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
-                                onTextChanged: {
-                                    if (MainWindow.selectedBlockCount > 0
-                                            && text !== MainWindow.selectedSourceText) {
-                                        var nextText = text
-                                        if (root.symbolConvertEnabled && sourceEditor.activeFocus)
-                                            nextText = panelOps.convertSymbols(nextText)
-                                        MainWindow.setSelectedSourceText(nextText)
-                                    }
-                                }
-                            }
-                            Text {
-                                text: qsTranslate("TextPanel", "Translation")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.textSecondary
-                            }
-                            TextArea {
-                                id: translationEditor
-                                objectName: "translationTextEditor"
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: Theme.controlHeightSm + Theme.space4
-                                enabled: MainWindow.selectedBlockCount > 0
-                                text: MainWindow.selectedTranslationText
-                                placeholderText: qsTranslate("TextPanel", "Select a text block")
-                                placeholderTextColor: Theme.textMuted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
-                                color: Theme.textPrimary
-                                selectionColor: Theme.accent
-                                selectedTextColor: Theme.inverseText
-                                wrapMode: TextEdit.Wrap
-                                selectByMouse: true
-                                clip: true
-                                background: Rectangle {
-                                    radius: Theme.radiusSm
-                                    color: Theme.bgCard
-                                    border.width: 1
-                                    border.color: translationEditor.activeFocus ? Theme.accent : Theme.border
-                                }
-                                onActiveFocusChanged: {
-                                    if (activeFocus) {
-                                        root.lastFocusedTarget = "translation"
-                                        root.captureEditorSelection()
-                                        root.syncSoftKeyboardFor("translation")
-                                    }
-                                }
-                                TapHandler {
-                                    onTapped: {
-                                        root.lastFocusedTarget = "translation"
-                                        root.captureEditorSelection()
-                                        root.syncSoftKeyboardFor("translation")
-                                    }
-                                }
-                                onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
-                                onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
-                                onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
-                                onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
-                                onTextChanged: {
-                                    if (MainWindow.selectedBlockCount > 0
-                                            && text !== MainWindow.selectedTranslationText) {
-                                        var nextText = text
-                                        if (root.symbolConvertEnabled && translationEditor.activeFocus)
-                                            nextText = panelOps.convertSymbols(nextText)
-                                        MainWindow.setSelectedTranslationText(nextText)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     ListView {
                         id: blockListView
                         objectName: "blockListView"
@@ -1108,6 +1157,7 @@ Item {
 
                         delegate: Rectangle {
                             id: blockCard
+                            objectName: "blockCard"
                             required property int index
                             required property int blockId
                             required property int order
@@ -1116,10 +1166,10 @@ Item {
                             required property bool selected
 
                             width: blockListView.width
-                            height: cardColumn.implicitHeight + Theme.space2
-                            radius: Theme.radiusMd
-                            color: blockCard.selected ? Theme.accentSelected
-                                                      : (cardMouse.containsMouse ? Theme.bgHover : Theme.bgCard)
+                            height: cardRow.implicitHeight + 2 * Theme.space1
+                            radius: Theme.radiusSm
+                            color: cardMouse.containsMouse && !blockCard.selected
+                                   ? Theme.bgHover : Theme.bgCard
                             border.width: 1
                             border.color: blockCard.selected ? Theme.accent : Theme.border
 
@@ -1128,70 +1178,199 @@ Item {
                                 ColorAnimation { duration: Theme.motionFast }
                             }
 
-                            Rectangle {
-                                visible: blockCard.selected
-                                x: 1
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                anchors.topMargin: Theme.radiusSm
-                                anchors.bottomMargin: Theme.radiusSm
-                                width: 2
-                                radius: 1
-                                color: Theme.accent
-                            }
-
-                            ColumnLayout {
-                                id: cardColumn
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.leftMargin: Theme.space2
-                                anchors.rightMargin: Theme.space2
-                                anchors.topMargin: Theme.space1
-                                spacing: Theme.space1
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.space1
-
-                                    Text {
-                                        text: String(blockCard.order)
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        font.weight: Font.DemiBold
-                                        color: Theme.textSecondary
-                                    }
-                                    Text {
-                                        Layout.fillWidth: true
-                                        visible: root.showSource
-                                        text: blockCard.sourceText
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.textSecondary
-                                        elide: Text.ElideRight
-                                        maximumLineCount: 1
-                                    }
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: root.showTranslation
-                                    text: blockCard.translationText
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeBody
-                                    color: Theme.textPrimary
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 3
-                                    elide: Text.ElideRight
-                                }
-                            }
-
+                            // Background click selects the block; row TextAreas
+                            // sit above it and receive their own editing clicks.
                             MouseArea {
                                 id: cardMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: MainWindow.clickBlock(blockCard.blockId, false)
+                            }
+
+                            Rectangle {
+                                visible: blockCard.selected
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: Theme.space1
+                                anchors.bottomMargin: Theme.space1
+                                anchors.leftMargin: Theme.spaceHalf
+                                width: Theme.space1
+                                radius: Theme.spaceHalf
+                                color: Theme.accent
+                            }
+
+                            RowLayout {
+                                id: cardRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.leftMargin: Theme.space2
+                                anchors.rightMargin: Theme.space1
+                                anchors.topMargin: Theme.space1
+                                spacing: Theme.space1
+
+                                // Legacy drag handle zone + index badge.
+                                Item {
+                                    Layout.preferredWidth: Theme.space4 + Theme.spaceHalf
+                                    Layout.fillHeight: true
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: Math.max(
+                                            Theme.space4 + Theme.spaceHalf,
+                                            orderBadge.implicitWidth + Theme.space1
+                                        )
+                                        height: Theme.space4 + Theme.spaceHalf
+                                        radius: Theme.radiusSm
+                                        color: Theme.bgButton
+                                        border.width: 1
+                                        border.color: Theme.border
+                                        Text {
+                                            id: orderBadge
+                                            anchors.centerIn: parent
+                                            text: String(blockCard.order)
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall - Theme.spaceHalf
+                                            font.weight: Font.DemiBold
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space1
+
+                                    TextArea {
+                                        id: sourceArea
+                                        objectName: "sourceTextEditor"
+                                        property int blockId: blockCard.blockId
+                                        visible: root.showSource
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.max(
+                                            45,
+                                            contentHeight + topPadding + bottomPadding
+                                        )
+                                        text: blockCard.sourceText
+                                        wrapMode: TextEdit.Wrap
+                                        selectByMouse: true
+                                        persistentSelection: false
+                                        clip: true
+                                        leftPadding: Theme.space2
+                                        rightPadding: Theme.space2
+                                        topPadding: Theme.space1
+                                        bottomPadding: Theme.space1
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeBody
+                                        color: Theme.textPrimary
+                                        selectionColor: Theme.accent
+                                        selectedTextColor: Theme.inverseText
+                                        background: Rectangle {
+                                            radius: Theme.radiusSm
+                                            color: Theme.bgInput
+                                            border.width: 1
+                                            border.color: sourceArea.activeFocus
+                                                          ? Theme.accent : Theme.border
+                                        }
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) {
+                                                root.sourceEditor = sourceArea
+                                                root.lastFocusedTarget = "source"
+                                                MainWindow.clickBlock(blockCard.blockId, false)
+                                                root.captureEditorSelection()
+                                                root.syncSoftKeyboardFor("source")
+                                            }
+                                        }
+                                        TapHandler {
+                                            onTapped: {
+                                                root.sourceEditor = sourceArea
+                                                root.lastFocusedTarget = "source"
+                                                root.captureEditorSelection()
+                                                root.syncSoftKeyboardFor("source")
+                                            }
+                                        }
+                                        onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
+                                        onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
+                                        onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
+                                        onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
+                                        onTextChanged: {
+                                            if (text !== blockCard.sourceText) {
+                                                var nextText = text
+                                                if (root.symbolConvertEnabled && sourceArea.activeFocus)
+                                                    nextText = panelOps.convertSymbols(nextText)
+                                                MainWindow.setBlockSourceText(
+                                                    blockCard.blockId, nextText
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    TextArea {
+                                        id: translationArea
+                                        objectName: "translationTextEditor"
+                                        property int blockId: blockCard.blockId
+                                        visible: root.showTranslation
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.max(
+                                            45,
+                                            contentHeight + topPadding + bottomPadding
+                                        )
+                                        text: blockCard.translationText
+                                        wrapMode: TextEdit.Wrap
+                                        selectByMouse: true
+                                        persistentSelection: false
+                                        clip: true
+                                        leftPadding: Theme.space2
+                                        rightPadding: Theme.space2
+                                        topPadding: Theme.space1
+                                        bottomPadding: Theme.space1
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeBody
+                                        color: Theme.textPrimary
+                                        selectionColor: Theme.accent
+                                        selectedTextColor: Theme.inverseText
+                                        background: Rectangle {
+                                            radius: Theme.radiusSm
+                                            color: Theme.bgInput
+                                            border.width: 1
+                                            border.color: translationArea.activeFocus
+                                                          ? Theme.accent : Theme.border
+                                        }
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) {
+                                                root.translationEditor = translationArea
+                                                root.lastFocusedTarget = "translation"
+                                                MainWindow.clickBlock(blockCard.blockId, false)
+                                                root.captureEditorSelection()
+                                                root.syncSoftKeyboardFor("translation")
+                                            }
+                                        }
+                                        TapHandler {
+                                            onTapped: {
+                                                root.translationEditor = translationArea
+                                                root.lastFocusedTarget = "translation"
+                                                root.captureEditorSelection()
+                                                root.syncSoftKeyboardFor("translation")
+                                            }
+                                        }
+                                        onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
+                                        onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
+                                        onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
+                                        onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
+                                        onTextChanged: {
+                                            if (text !== blockCard.translationText) {
+                                                var nextText = text
+                                                if (root.symbolConvertEnabled && translationArea.activeFocus)
+                                                    nextText = panelOps.convertSymbols(nextText)
+                                                MainWindow.setBlockTranslationText(
+                                                    blockCard.blockId, nextText
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1210,21 +1389,15 @@ Item {
                     }
                 }
             }
+
         }
     }
-
     TextPanelOps {
         id: panelOps
     }
 
     Connections {
         target: MainWindow
-        function onTextPanelChanged() {
-            if (sourceEditor.text !== MainWindow.selectedSourceText)
-                sourceEditor.text = MainWindow.selectedSourceText
-            if (translationEditor.text !== MainWindow.selectedTranslationText)
-                translationEditor.text = MainWindow.selectedTranslationText
-        }
         function onSelectionChanged() {
             root.resetStoredSelection()
         }
@@ -1233,9 +1406,11 @@ Item {
                 root.closeSymbolKeyboard()
                 return
             }
-            if (sourceEditor.activeFocus)
+            var se = root.sourceEditor
+            var te = root.translationEditor
+            if (se && se.activeFocus)
                 root.syncSoftKeyboardFor("source")
-            else if (translationEditor.activeFocus)
+            else if (te && te.activeFocus)
                 root.syncSoftKeyboardFor("translation")
         }
     }
@@ -1403,6 +1578,13 @@ Item {
                 wrapMode: Text.Wrap
             }
         }
+    }
+
+    Shared.ConfirmDialog {
+        id: clearStylesConfirm
+        objectName: "clearStylesConfirm"
+        message: qsTranslate("TextStylePresetPanel", "Remove all styles?")
+        onConfirmed: MainWindow.clearStylePresets()
     }
 
     ColorDialog {

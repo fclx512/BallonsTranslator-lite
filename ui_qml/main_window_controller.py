@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -61,7 +62,13 @@ from PySide6.QtGui import (
 from PySide6.QtQuick import QQuickImageProvider
 
 from utils import shared
-from utils.config import json_dump_program_config, pcfg, save_config
+from utils.config import (
+    json_dump_program_config,
+    pcfg,
+    save_config,
+    save_text_styles,
+    text_styles,
+)
 from utils.fontformat import (
     FontFormat,
     TEXT_TRANSFORM_GLYPH_SLANT_MAX,
@@ -1400,7 +1407,7 @@ class TextBlockModel(QAbstractListModel):
         if role == self.OrderRole:
             return row + 1
         if role in (Qt.ItemDataRole.DisplayRole, self.SourceRole):
-            return blk.translation if (role == Qt.ItemDataRole.DisplayRole and blk.translation) else "\n".join(blk.source_lines)
+            return blk.translation if (role == Qt.ItemDataRole.DisplayRole and blk.translation) else _source_text_from_lines(blk.source_lines)
         if role == self.TranslationRole:
             return blk.translation
         if role == self.SelectedRole:
@@ -1608,6 +1615,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     redetectStateChanged = Signal()
     inpaintHistoryChanged = Signal()
     inpaintStateChanged = Signal()
+    stylePresetsChanged = Signal()
 
     def __init__(
         self,
@@ -1707,6 +1715,16 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._rect_auto = bool(getattr(drawpanel, "rectool_auto", False))
         self._last_import_message = ""
         self._search_query = ""
+        self._search_replace = ""
+        self._search_case = bool(getattr(pcfg, "gsearch_case", False))
+        self._search_whole_word = bool(getattr(pcfg, "gsearch_whole_word", False))
+        self._search_regex = bool(getattr(pcfg, "gsearch_regex", False))
+        self._search_range = max(0, min(2, _as_int(getattr(pcfg, "gsearch_range", 0), 0)))
+        self._search_invalid_regex = False
+        self._search_find_format: dict = {}
+        self._search_replace_format: dict = {}
+        self._search_replace_mode = 0
+        self._search_replace_base_style = -1
         self._search_results: list[dict] = []
         self._search_revision = 0
         self._search_scope = "global"
@@ -1752,6 +1770,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._translator_name = str(getattr(pcfg.module, "translator", "None"))
         self._last_action = ""
         self._status_message = ""
+        self._active_style_index = -1
+        self._format_drag_snapshots = None
+        self._format_drag_global_before = None
         self._display_lang = str(getattr(pcfg, "display_lang", "English"))
         self._recent = [str(p) for p in list(getattr(pcfg, "recent_proj_list", []) or [])]
 
@@ -1950,9 +1971,15 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._pending_images.clear()
         self._error = ""
         self._pages_model.set_pages([p.name for p in pages], thumb_token=self._project_serial)
-        if self._directory not in self._recent:
+        if self._directory and self._directory not in self._recent:
             self._recent.insert(0, self._directory)
             self._recent = self._recent[:14]
+            try:
+                pcfg.recent_proj_list = list(self._recent)
+                if self._persist:
+                    save_config()
+            except Exception:
+                pass
             self.recentChanged.emit()
 
         self.projectOpenChanged.emit()
@@ -3171,6 +3198,61 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._original_compare = value
         self.originalCompareChanged.emit()
 
+    @Slot()
+    def toggleOriginalOpacity(self) -> None:
+        """Legacy shortcutToggleOriginalOpacity: snap between preset and 100%."""
+        try:
+            preset = int(getattr(pcfg, "original_transparency_preset", 50))
+        except Exception:
+            preset = 50
+        preset = max(0, min(100, preset))
+        target = preset if self._original_compare > preset else 100
+        self.setOriginalCompare(target)
+
+    @Slot(int)
+    def deleteSelectedBlocks(self, mode: int = 1) -> None:
+        """Delete the selected text blocks as one undoable page edit."""
+        if not self._selected:
+            return
+        page = next((p for p in self._pages if p.name == self._current_page_name()), None)
+        if page is None:
+            return
+        before_blocks = copy.deepcopy(page.blocks)
+        before_raw = copy.deepcopy(page.raw_blocks)
+        selected = set(self._selected)
+        after_blocks: list[BlockRecord] = []
+        after_raw: list[dict] = []
+        for index, blk in enumerate(page.blocks):
+            if blk.bid in selected:
+                continue
+            after_blocks.append(copy.deepcopy(blk))
+            raw = (
+                page.raw_blocks[index]
+                if index < len(page.raw_blocks) and isinstance(page.raw_blocks[index], dict)
+                else {}
+            )
+            after_raw.append(copy.deepcopy(raw))
+        if len(after_blocks) == len(before_blocks):
+            return
+        command = _BlocksCommand(
+            "delete",
+            [
+                (
+                    page.name,
+                    before_blocks,
+                    before_raw,
+                    after_blocks,
+                    after_raw,
+                )
+            ],
+        )
+        self._push_undo_command(command)
+        self._apply_blocks_command(command, use_before=False)
+        self._set_status(
+            QCoreApplication.translate("UndoCommand", "Delete")
+            + f": {len(before_blocks) - len(after_blocks)}"
+        )
+
     @Property(int, notify=textLayerOpacityChanged)
     def textLayerOpacity(self) -> int:
         return self._text_layer_opacity
@@ -3846,6 +3928,45 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def recentProjects(self) -> list[str]:
         return list(self._recent)
 
+    @Property(int, notify=recentChanged)
+    def recentProjectCount(self) -> int:
+        return len(self._recent)
+
+    @Slot()
+    def clearRecentProjects(self) -> None:
+        if not self._recent and not list(getattr(pcfg, "recent_proj_list", []) or []):
+            return
+        self._recent.clear()
+        try:
+            pcfg.recent_proj_list = []
+            if self._persist:
+                save_config()
+        except Exception:
+            pass
+        self.recentChanged.emit()
+
+    @Slot(int)
+    def revealPageFile(self, index: int) -> None:
+        row = int(index)
+        if not (0 <= row < len(self._pages)):
+            return
+        page = self._pages[row]
+        path = str(page.original_path or "")
+        if not path and self._directory:
+            path = os.path.join(self._directory, page.name)
+        if not path or not os.path.exists(path):
+            return
+        try:
+            if sys.platform == "win32":
+                quoted = '"' + str(Path(path)) + '"'
+                subprocess.Popen("explorer.exe /select," + quoted, shell=True)
+            elif sys.platform == "darwin":
+                subprocess.run(["open", "-R", str(path)])
+            else:
+                subprocess.run(["xdg-open", str(Path(path).parent)])
+        except Exception as exc:
+            self._error = str(exc)
+
     # ── selected block text / format panel ────────────────────
 
     def _selected_blocks(self) -> list[BlockRecord]:
@@ -3856,6 +3977,323 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _primary_block(self) -> BlockRecord | None:
         blocks = self._selected_blocks()
         return blocks[0] if blocks else None
+
+    def _global_format_target(self) -> FontFormat | None:
+        fmt = getattr(pcfg, "global_fontformat", None)
+        return fmt if isinstance(fmt, FontFormat) else None
+
+    def _active_format_target(self) -> FontFormat | None:
+        blk = self._primary_block()
+        if blk is not None:
+            return blk.font_format
+        return self._global_format_target()
+
+    def _active_format_targets(self) -> list[FontFormat]:
+        blocks = self._selected_blocks()
+        if blocks:
+            return [blk.font_format for blk in blocks]
+        fmt = self._global_format_target()
+        return [fmt] if fmt is not None else []
+
+    def _persist_text_styles(self) -> None:
+        if not self._persist:
+            return
+        try:
+            save_text_styles()
+        except Exception:
+            pass
+
+    def _sync_active_style_from_global(self, fmt: FontFormat | None) -> None:
+        if fmt is None:
+            return
+        if not (0 <= self._active_style_index < len(text_styles)):
+            return
+        preset = text_styles[self._active_style_index]
+        try:
+            updated = preset.merge(fmt, compare=True)
+            if updated:
+                self._persist_text_styles()
+                self.stylePresetsChanged.emit()
+        except Exception:
+            pass
+
+    def _apply_format(self, mutator) -> bool:
+        """Apply a format mutation to selected blocks, or the global default.
+
+        Legacy FontFormatPanel enters global mode when nothing is selected and
+        edits pcfg.global_fontformat (the new-block default).
+        """
+        blocks = self._selected_blocks()
+        if blocks:
+            return self._apply_selected(mutator)
+        fmt = self._global_format_target()
+        if fmt is None:
+            return False
+        proxy = BlockRecord(-1, [0.0, 0.0, 0.0, 0.0], font_format=fmt)
+        try:
+            changed = bool(mutator(proxy))
+        except Exception:
+            return False
+        if changed:
+            self._sync_active_style_from_global(fmt)
+            if self._persist:
+                try:
+                    save_config()
+                except Exception:
+                    pass
+            self.textPanelChanged.emit()
+        return changed
+
+    @Property(str, notify=textPanelChanged)
+    def formatPanelTitle(self) -> str:
+        blocks = self._selected_blocks()
+        if blocks:
+            order = next(
+                (
+                    index + 1
+                    for index, blk in enumerate(self.current_blocks())
+                    if blk.bid == blocks[0].bid
+                ),
+                blocks[0].bid + 1,
+            )
+            return f"TextBlock #{order}"
+        base = QCoreApplication.translate("FontFormatPanel", "New Block Default Format")
+        if 0 <= self._active_style_index < len(text_styles):
+            preset = text_styles[self._active_style_index]
+            name = str(getattr(preset, "_style_name", "") or "").strip()
+            if name:
+                return f"{base} - {name}"
+        return base
+
+    @Property(str, notify=textPanelChanged)
+    def effectsCountLabel(self) -> str:
+        counts = [
+            len(fmt.text_effects.effects) if fmt is not None else 0
+            for fmt in self._active_format_targets()
+        ] or [0]
+        low, high = min(counts), max(counts)
+        return str(low) if low == high else f"{low}–{high}"
+
+    @Property(str, notify=textPanelChanged)
+    def transformsCountLabel(self) -> str:
+        counts = []
+        for fmt in self._active_format_targets():
+            if fmt is None:
+                counts.append(0)
+                continue
+            try:
+                stack_count = len(fmt.text_transform)
+            except Exception:
+                stack_count = 0
+            slant = 1 if abs(float(getattr(fmt, "glyph_slant_angle", 0.0) or 0.0)) > 1e-6 else 0
+            counts.append(stack_count + slant)
+        counts = counts or [0]
+        low, high = min(counts), max(counts)
+        return str(low) if low == high else f"{low}–{high}"
+
+    @Property("QVariantList", notify=stylePresetsChanged)
+    def stylePresets(self) -> list[dict]:
+        default_word = QCoreApplication.translate("TextStylePresetPanel", "Style")
+        result: list[dict] = []
+        for index, fmt in enumerate(text_styles):
+            name = str(getattr(fmt, "_style_name", "") or "").strip()
+            if not name:
+                number = str(index + 1)
+                name = (
+                    f"{default_word} {number}"
+                    if len(number) < 2
+                    else f"{default_word}{number}"
+                )
+            result.append(
+                {
+                    "index": index,
+                    "name": name,
+                    "color": _rgb_hex(fmt.frgb),
+                    "active": index == self._active_style_index,
+                }
+            )
+        return result
+
+    @Property(int, notify=stylePresetsChanged)
+    def activeStyleIndex(self) -> int:
+        return int(self._active_style_index)
+
+    @Slot(result=int)
+    def addStylePreset(self) -> int:
+        target = self._active_format_target()
+        preset = target.deepcopy() if target is not None else FontFormat()
+        default_word = QCoreApplication.translate("TextStylePresetPanel", "Style")
+        number = str(len(text_styles) + 1)
+        preset._style_name = (
+            f"{default_word} {number}" if len(number) < 2 else f"{default_word}{number}"
+        )
+        text_styles.append(preset)
+        self._persist_text_styles()
+        self.stylePresetsChanged.emit()
+        return len(text_styles) - 1
+
+    @Slot(int, str)
+    def renameStylePreset(self, index: int, name: str) -> None:
+        idx = int(index)
+        if not (0 <= idx < len(text_styles)):
+            return
+        text_styles[idx]._style_name = str(name or "").strip()
+        self._persist_text_styles()
+        self.stylePresetsChanged.emit()
+        self.textPanelChanged.emit()
+
+    @Slot(int)
+    def deleteStylePreset(self, index: int) -> None:
+        idx = int(index)
+        if not (0 <= idx < len(text_styles)):
+            return
+        text_styles.pop(idx)
+        if self._active_style_index == idx:
+            self._active_style_index = -1
+        elif self._active_style_index > idx:
+            self._active_style_index -= 1
+        self._persist_text_styles()
+        self.stylePresetsChanged.emit()
+
+    @Slot()
+    def clearStylePresets(self) -> None:
+        text_styles.clear()
+        self._active_style_index = -1
+        self._persist_text_styles()
+        self.stylePresetsChanged.emit()
+
+    @Slot(int)
+    def activateStylePreset(self, index: int) -> None:
+        idx = int(index)
+        if not (0 <= idx < len(text_styles)):
+            return
+        if self._active_style_index == idx:
+            self._active_style_index = -1
+            self.stylePresetsChanged.emit()
+            self.textPanelChanged.emit()
+            return
+        self._active_style_index = idx
+        self._apply_style_preset(idx)
+        self.stylePresetsChanged.emit()
+        self.textPanelChanged.emit()
+
+    def _apply_style_preset(self, index: int) -> bool:
+        if not (0 <= index < len(text_styles)):
+            return False
+        preset = text_styles[index]
+        blocks = self._selected_blocks()
+        if blocks:
+            return self._apply_selected(
+                lambda blk: bool(blk.font_format.merge(preset, compare=True))
+            )
+        fmt = self._global_format_target()
+        if fmt is None:
+            return False
+        try:
+            changed = bool(fmt.merge(preset, compare=True))
+        except Exception:
+            return False
+        if changed:
+            self._sync_active_style_from_global(fmt)
+            if self._persist:
+                try:
+                    save_config()
+                except Exception:
+                    pass
+            self.textPanelChanged.emit()
+        return changed
+
+    @Slot(int)
+    def applyStylePreset(self, index: int) -> None:
+        self._apply_style_preset(int(index))
+
+    @Slot()
+    def resetGlobalFormat(self) -> None:
+        fmt = self._global_format_target()
+        if fmt is None:
+            return
+        fmt.merge(FontFormat(), compare=False)
+        self._sync_active_style_from_global(fmt)
+        if self._persist:
+            try:
+                save_config()
+            except Exception:
+                pass
+        self.textPanelChanged.emit()
+
+    @Slot()
+    def beginFormatSpacingDrag(self) -> None:
+        self._format_drag_snapshots = None
+        self._format_drag_global_before = None
+        blocks = self._selected_blocks()
+        if blocks:
+            self._format_drag_snapshots = [
+                (self._current_page_name(), blk.bid, _snapshot_block(blk), blk)
+                for blk in blocks
+            ]
+            return
+        fmt = self._global_format_target()
+        if fmt is not None:
+            self._format_drag_global_before = copy.deepcopy(fmt)
+
+    @Slot(int, float)
+    def previewSelectedSpacing(self, kind: int, value: float) -> None:
+        attr = "line_spacing" if int(kind) == 0 else "letter_spacing"
+        target_value = max(0.1, float(value))
+        if self._format_drag_snapshots is None and self._format_drag_global_before is None:
+            self.beginFormatSpacingDrag()
+        if self._format_drag_snapshots:
+            changed_blocks: list[BlockRecord] = []
+            for _page, _bid, _before, blk in self._format_drag_snapshots:
+                try:
+                    if abs(float(getattr(blk.font_format, attr)) - target_value) < 1e-6:
+                        continue
+                    setattr(blk.font_format, attr, target_value)
+                    changed_blocks.append(blk)
+                except Exception:
+                    continue
+            if changed_blocks:
+                self._after_blocks_edited(changed_blocks)
+            return
+        if self._format_drag_global_before is not None:
+            fmt = self._global_format_target()
+            if fmt is None:
+                return
+            try:
+                if abs(float(getattr(fmt, attr)) - target_value) < 1e-6:
+                    return
+                setattr(fmt, attr, target_value)
+            except Exception:
+                return
+            self._sync_active_style_from_global(fmt)
+            self.textPanelChanged.emit()
+
+    @Slot()
+    def commitSelectedSpacing(self) -> None:
+        snapshots = self._format_drag_snapshots
+        global_before = self._format_drag_global_before
+        self._format_drag_snapshots = None
+        self._format_drag_global_before = None
+        if snapshots:
+            entries = []
+            for page_name, bid, before, blk in snapshots:
+                after = _snapshot_block(blk)
+                if before != after:
+                    entries.append((page_name, bid, before, after))
+            if entries:
+                self._push_undo_command(_TextCommand("text", entries))
+            return
+        if global_before is not None:
+            fmt = self._global_format_target()
+            if fmt is None:
+                return
+            self._sync_active_style_from_global(fmt)
+            if self._persist:
+                try:
+                    save_config()
+                except Exception:
+                    pass
+            self.textPanelChanged.emit()
 
     def _invalidate_text_texture(self) -> None:
         with self._cache_lock:
@@ -3964,14 +4402,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Property(str, notify=textPanelChanged)
     def selectedSourceText(self) -> str:
         blk = self._primary_block()
-        return "\n".join(blk.source_lines) if blk is not None else ""
+        return _source_text_from_lines(blk.source_lines) if blk is not None else ""
 
     @Slot(str)
     def setSelectedSourceText(self, text: str) -> None:
         value = str(text)
 
         def mutate(blk: BlockRecord) -> bool:
-            lines = value.split("\n")
+            lines = [value] if value != "" else []
             if lines == blk.source_lines:
                 return False
             blk.source_lines = lines
@@ -3983,6 +4421,47 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def selectedTranslationText(self) -> str:
         blk = self._primary_block()
         return blk.translation if blk is not None else ""
+
+    @Slot(int, str, result=bool)
+    def setBlockSourceText(self, bid: int, text: str) -> bool:
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return False
+        value = str(text)
+        lines = [value] if value != "" else []
+        if lines == blk.source_lines:
+            return False
+        before = _snapshot_block(blk)
+        blk.source_lines = lines
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                [(self._current_page_name(), blk.bid, before, _snapshot_block(blk))],
+            )
+        )
+        self._after_blocks_edited([blk])
+        return True
+
+    @Slot(int, str, result=bool)
+    def setBlockTranslationText(self, bid: int, text: str) -> bool:
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return False
+        value = str(text)
+        if blk.translation == value:
+            return False
+        before = _snapshot_block(blk)
+        blk.translation = value
+        if blk.rich_text:
+            blk.rich_text = ""
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                [(self._current_page_name(), blk.bid, before, _snapshot_block(blk))],
+            )
+        )
+        self._after_blocks_edited([blk])
+        return True
 
     @Slot(str)
     def setSelectedTranslationText(self, text: str) -> None:
@@ -4062,8 +4541,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Property(str, notify=textPanelChanged)
     def selectedFontFamily(self) -> str:
-        blk = self._primary_block()
-        return blk.font_family if blk is not None else "Microsoft YaHei UI"
+        fmt = self._active_format_target()
+        return fmt.font_family if fmt is not None else "Microsoft YaHei UI"
 
     @Slot(result="QVariantList")
     def fontFamilyOptions(self) -> list[str]:
@@ -4086,14 +4565,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
         value = str(family or "").strip()
         if not value:
             return
-        self._apply_selected(
+        self._apply_format(
             lambda blk: False if blk.font_family == value else (setattr(blk, "font_family", value) or True)
         )
 
     @Property(float, notify=textPanelChanged)
     def selectedFontSize(self) -> float:
-        blk = self._primary_block()
-        return float(blk.font_size) if blk is not None else 24.0
+        fmt = self._active_format_target()
+        return float(fmt.font_size) if fmt is not None else 24.0
 
     @Slot(float)
     def setSelectedFontSize(self, size: float) -> None:
@@ -4105,12 +4584,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.font_size = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(bool, notify=textPanelChanged)
     def selectedBold(self) -> bool:
-        blk = self._primary_block()
-        return bool(blk is not None and blk.font_weight >= 600)
+        fmt = self._active_format_target()
+        return bool(fmt is not None and int(fmt.font_weight or 0) >= 600)
 
     @Slot(bool)
     def setSelectedBold(self, enabled: bool) -> None:
@@ -4127,12 +4606,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.font_weight = 400
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(bool, notify=textPanelChanged)
     def selectedItalic(self) -> bool:
-        blk = self._primary_block()
-        return bool(blk.italic) if blk is not None else False
+        fmt = self._active_format_target()
+        return bool(fmt.italic) if fmt is not None else False
 
     @Slot(bool)
     def setSelectedItalic(self, enabled: bool) -> None:
@@ -4144,12 +4623,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.italic = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(bool, notify=textPanelChanged)
     def selectedUnderline(self) -> bool:
-        blk = self._primary_block()
-        return bool(blk.underline) if blk is not None else False
+        fmt = self._active_format_target()
+        return bool(fmt.underline) if fmt is not None else False
 
     @Slot(bool)
     def setSelectedUnderline(self, enabled: bool) -> None:
@@ -4161,12 +4640,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.underline = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(bool, notify=textPanelChanged)
     def selectedStrikeout(self) -> bool:
-        blk = self._primary_block()
-        return bool(blk.strikeout) if blk is not None else False
+        fmt = self._active_format_target()
+        return bool(fmt.strikeout) if fmt is not None else False
 
     @Slot(bool)
     def setSelectedStrikeout(self, enabled: bool) -> None:
@@ -4178,12 +4657,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.strikeout = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(bool, notify=textPanelChanged)
     def selectedVertical(self) -> bool:
-        blk = self._primary_block()
-        return bool(blk.vertical) if blk is not None else False
+        fmt = self._active_format_target()
+        return bool(fmt.vertical) if fmt is not None else False
 
     @Slot(bool)
     def setSelectedVertical(self, enabled: bool) -> None:
@@ -4195,12 +4674,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.vertical = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(bool, notify=textPanelChanged)
     def selectedRomanAlignment(self) -> bool:
-        blk = self._primary_block()
-        return bool(blk.standard_vertical_roman_alignment) if blk is not None else True
+        fmt = self._active_format_target()
+        return bool(fmt.standard_vertical_roman_alignment) if fmt is not None else True
 
     @Slot(bool)
     def setSelectedRomanAlignment(self, enabled: bool) -> None:
@@ -4212,12 +4691,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.standard_vertical_roman_alignment = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(int, notify=textPanelChanged)
     def selectedVerticalAlignment(self) -> int:
-        blk = self._primary_block()
-        return int(blk.vertical_alignment) if blk is not None else 1
+        fmt = self._active_format_target()
+        return int(fmt.vertical_alignment) if fmt is not None else 1
 
     @Slot(int)
     def setSelectedVerticalAlignment(self, alignment: int) -> None:
@@ -4232,7 +4711,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.vertical_alignment = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     def _set_selected_typography(self, name: str, value: str) -> bool:
         text = str(value or "").strip().lower()
@@ -4245,12 +4724,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             setattr(blk, name, text)
             return True
 
-        return self._apply_selected(mutate)
+        return self._apply_format(mutate)
 
     @Property(str, notify=textPanelChanged)
     def selectedLigatureCommon(self) -> str:
-        blk = self._primary_block()
-        return blk.ligature_common if blk is not None else "default"
+        fmt = self._active_format_target()
+        return fmt.ligature_common if fmt is not None else "default"
 
     @Slot(str, result=bool)
     def setSelectedLigatureCommon(self, value: str) -> bool:
@@ -4258,8 +4737,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Property(str, notify=textPanelChanged)
     def selectedLigatureDiscretionary(self) -> str:
-        blk = self._primary_block()
-        return blk.ligature_discretionary if blk is not None else "enabled"
+        fmt = self._active_format_target()
+        return fmt.ligature_discretionary if fmt is not None else "enabled"
 
     @Slot(str, result=bool)
     def setSelectedLigatureDiscretionary(self, value: str) -> bool:
@@ -4267,8 +4746,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Property(str, notify=textPanelChanged)
     def selectedLigatureContextual(self) -> str:
-        blk = self._primary_block()
-        return blk.ligature_contextual if blk is not None else "default"
+        fmt = self._active_format_target()
+        return fmt.ligature_contextual if fmt is not None else "default"
 
     @Slot(str, result=bool)
     def setSelectedLigatureContextual(self, value: str) -> bool:
@@ -4276,8 +4755,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Property(str, notify=textPanelChanged)
     def selectedOldstyleNums(self) -> str:
-        blk = self._primary_block()
-        return blk.oldstyle_nums if blk is not None else "default"
+        fmt = self._active_format_target()
+        return fmt.oldstyle_nums if fmt is not None else "default"
 
     @Slot(str, result=bool)
     def setSelectedOldstyleNums(self, value: str) -> bool:
@@ -4285,8 +4764,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Property(int, notify=textPanelChanged)
     def selectedAlignment(self) -> int:
-        blk = self._primary_block()
-        return max(0, min(2, int(blk.alignment))) if blk is not None else 0
+        fmt = self._active_format_target()
+        return max(0, min(2, int(fmt.alignment))) if fmt is not None else 0
 
     @Slot(int)
     def setSelectedAlignment(self, alignment: int) -> None:
@@ -4298,12 +4777,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.alignment = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(float, notify=textPanelChanged)
     def selectedLineSpacing(self) -> float:
-        blk = self._primary_block()
-        return float(blk.line_spacing) if blk is not None else 1.2
+        fmt = self._active_format_target()
+        return float(fmt.line_spacing) if fmt is not None else 1.2
 
     @Slot(float)
     def setSelectedLineSpacing(self, spacing: float) -> None:
@@ -4315,12 +4794,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.line_spacing = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(float, notify=textPanelChanged)
     def selectedLetterSpacing(self) -> float:
-        blk = self._primary_block()
-        return float(blk.letter_spacing) if blk is not None else 1.0
+        fmt = self._active_format_target()
+        return float(fmt.letter_spacing) if fmt is not None else 1.0
 
     @Slot(float)
     def setSelectedLetterSpacing(self, spacing: float) -> None:
@@ -4332,12 +4811,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.letter_spacing = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(int, notify=textPanelChanged)
     def selectedLineSpacingType(self) -> int:
-        blk = self._primary_block()
-        return int(blk.line_spacing_type) if blk is not None else 0
+        fmt = self._active_format_target()
+        return int(fmt.line_spacing_type) if fmt is not None else 0
 
     @Slot(int)
     def setSelectedLineSpacingType(self, spacing_type: int) -> None:
@@ -4349,12 +4828,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.line_spacing_type = value
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property(str, notify=textPanelChanged)
     def selectedTextColor(self) -> str:
-        blk = self._primary_block()
-        return _rgb_hex(blk.frgb) if blk is not None else "#000000"
+        fmt = self._active_format_target()
+        return _rgb_hex(fmt.frgb) if fmt is not None else "#000000"
 
     @Slot("QVariant")
     def setSelectedTextColor(self, color) -> None:
@@ -4365,10 +4844,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
         def mutate(blk: BlockRecord) -> bool:
             if tuple(blk.frgb) == rgb:
                 return False
-            blk.frgb = rgb
+            blk.frgb = list(rgb)
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     # ── per-block rich text for multi-selection panels ───────
 
@@ -4449,8 +4928,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Property(float, notify=textPanelChanged)
     def selectedOverallOpacity(self) -> float:
-        blk = self._primary_block()
-        return float(blk.opacity) if blk is not None else 1.0
+        fmt = self._active_format_target()
+        return float(fmt.opacity) if fmt is not None else 1.0
 
     @Slot(float)
     def setSelectedOverallOpacity(self, value: float) -> None:
@@ -4465,7 +4944,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk.opacity = opacity
             return True
 
-        self._apply_selected(mutate)
+        self._apply_format(mutate)
 
     @Property("QVariantList", notify=textPanelChanged)
     def selectedEffects(self) -> list[dict]:
@@ -5728,6 +6207,48 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._inpaint_busy = busy
         self.inpaintStateChanged.emit()
 
+    @Property(int, notify=drawingStateChanged)
+    def rectDilate(self) -> int:
+        try:
+            return max(0, min(100, int(getattr(pcfg.drawpanel, "recttool_dilate_ksize", 0))))
+        except Exception:
+            return 0
+
+    @Slot(int)
+    def setRectDilate(self, value: int) -> None:
+        v = max(0, min(100, int(value)))
+        try:
+            if int(getattr(pcfg.drawpanel, "recttool_dilate_ksize", 0)) == v:
+                return
+            pcfg.drawpanel.recttool_dilate_ksize = v
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
+    @Property(int, notify=drawingStateChanged)
+    def rectMethod(self) -> int:
+        try:
+            return max(0, min(2, int(getattr(pcfg.drawpanel, "rectool_method", 0))))
+        except Exception:
+            return 0
+
+    @Slot(int)
+    def setRectMethod(self, value: int) -> None:
+        v = max(0, min(2, int(value)))
+        try:
+            if int(getattr(pcfg.drawpanel, "rectool_method", 0)) == v:
+                return
+            pcfg.drawpanel.rectool_method = v
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
     @Property(bool, notify=drawingStateChanged)
     def rectAutoInpaint(self) -> bool:
         return self._rect_auto
@@ -5750,6 +6271,267 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def setAutoInpaintEnabled(self, enabled: bool) -> None:
         """Test/demo seam; interactive auto-inpaint is enabled by default."""
         self._auto_inpaint_enabled = bool(enabled)
+
+    # ── AI inpaint tool config / Qwen padding ─────────────────
+
+    def _ai_profile_name(self) -> str:
+        try:
+            llm = pcfg.module.inpainter_params.get("LLMInpaint") or {}
+            profile = llm.get("profile") if isinstance(llm, dict) else None
+            value = profile.get("value", "") if isinstance(profile, dict) else profile
+            name = str(value or "")
+            if name:
+                return name
+        except Exception:
+            pass
+        try:
+            from .settings_llm_data import get_image_profile_names
+
+            names = get_image_profile_names()
+            return names[0] if names else ""
+        except Exception:
+            return ""
+
+    @Slot(result="QVariantList")
+    def aiProfileNames(self) -> list[str]:
+        try:
+            from .settings_llm_data import get_image_profile_names
+
+            names = list(get_image_profile_names())
+        except Exception:
+            names = []
+        current = self._ai_profile_name()
+        if current and current not in names:
+            names.insert(0, current)
+        return names
+
+    @Property(str, notify=drawingStateChanged)
+    def aiProfile(self) -> str:
+        return self._ai_profile_name()
+
+    @Slot(str)
+    def setAiProfile(self, name: str) -> None:
+        value = str(name or "")
+        if not value or value == self._ai_profile_name():
+            return
+        try:
+            llm = pcfg.module.inpainter_params.setdefault("LLMInpaint", {})
+            if not isinstance(llm, dict):
+                llm = {}
+                pcfg.module.inpainter_params["LLMInpaint"] = llm
+            profile = llm.get("profile")
+            if not isinstance(profile, dict):
+                profile = {"value": value}
+                llm["profile"] = profile
+            else:
+                profile["value"] = value
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+
+    def _ai_profile_dict(self) -> dict:
+        name = self._ai_profile_name()
+        if not name:
+            return {}
+        try:
+            from .settings_llm_data import find_profile
+
+            return find_profile(name) or {}
+        except Exception:
+            return {}
+
+    @Slot(result="QVariantList")
+    def aiImageModelOptions(self) -> list[str]:
+        profile = self._ai_profile_dict()
+        options = [str(item) for item in (profile.get("image_model_options") or []) if str(item)]
+        current = str(profile.get("image_model") or "")
+        if current and current not in options:
+            options.append(current)
+        return options
+
+    @Property(str, notify=drawingStateChanged)
+    def aiImageModel(self) -> str:
+        return str(self._ai_profile_dict().get("image_model") or "")
+
+    @Slot(str)
+    def setAiImageModel(self, model: str) -> None:
+        text = str(model or "").strip()
+        name = self._ai_profile_name()
+        if not name:
+            return
+        try:
+            from .settings_llm_data import (
+                load_profiles,
+                remember_model_option,
+                save_all_profiles,
+            )
+
+            profiles = load_profiles()
+            target = next((p for p in profiles if p.get("name") == name), None)
+            if target is None:
+                return
+            before = (
+                str(target.get("image_model") or ""),
+                list(target.get("image_model_options") or []),
+            )
+            if text:
+                remember_model_option(target, "image_model", text)
+            target["image_model"] = text
+            after = (
+                str(target.get("image_model") or ""),
+                list(target.get("image_model_options") or []),
+            )
+            if before == after:
+                return
+            save_all_profiles(profiles, persist=self._persist)
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+
+    @Property(int, notify=drawingStateChanged)
+    def aiMaskMode(self) -> int:
+        try:
+            return 1 if int(getattr(pcfg.drawpanel, "ai_mask_mode", 0)) == 1 else 0
+        except Exception:
+            return 0
+
+    @Slot(int)
+    def setAiMaskMode(self, mode: int) -> None:
+        value = 1 if int(mode) == 1 else 0
+        try:
+            if int(getattr(pcfg.drawpanel, "ai_mask_mode", 0)) == value:
+                return
+            pcfg.drawpanel.ai_mask_mode = value
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
+    @Property(str, notify=drawingStateChanged)
+    def aiCropRatio(self) -> str:
+        try:
+            label = str(getattr(pcfg.drawpanel, "inpaint_crop_ratio", "") or "")
+            return label or "16:9"
+        except Exception:
+            return "16:9"
+
+    @Slot(str)
+    def setAiCropRatio(self, label: str) -> None:
+        value = str(label or "16:9")
+        if value == self.aiCropRatio:
+            return
+        try:
+            pcfg.drawpanel.inpaint_crop_ratio = value
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
+    @Property(bool, notify=drawingStateChanged)
+    def aiCropMode(self) -> bool:
+        try:
+            return bool(getattr(pcfg.drawpanel, "inpaint_crop_mode", False))
+        except Exception:
+            return False
+
+    @Slot(bool)
+    def setAiCropMode(self, enabled: bool) -> None:
+        value = bool(enabled)
+        if value == self.aiCropMode:
+            return
+        try:
+            pcfg.drawpanel.inpaint_crop_mode = value
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
+    def _qwen_padding_state(self) -> tuple[float, int, int]:
+        try:
+            padding = pcfg.drawpanel.qwen_padding
+            ratio = float(getattr(padding, "ratio", 2.5))
+            minimum = int(getattr(padding, "minimum", 64))
+            maximum = int(getattr(padding, "maximum", 256))
+            return (
+                max(1.0, min(10.0, ratio)),
+                max(0, min(2048, minimum)),
+                max(0, min(2048, maximum)),
+            )
+        except Exception:
+            return 2.5, 64, 256
+
+    @Property(bool, notify=drawingStateChanged)
+    def qwenPaddingVisible(self) -> bool:
+        return (
+            str(self._inpaint_name) == "qwen-image-2-1-turbo"
+            and str(self._drawing_tool) in ("inpaint", "rect")
+        )
+
+    @Property(float, notify=drawingStateChanged)
+    def qwenAreaRatio(self) -> float:
+        return self._qwen_padding_state()[0]
+
+    @Slot(float)
+    def setQwenAreaRatio(self, ratio: float) -> None:
+        value = max(1.0, min(10.0, float(ratio)))
+        if abs(value - self.qwenAreaRatio) < 0.005:
+            return
+        try:
+            pcfg.drawpanel.qwen_padding.ratio = round(value, 1)
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
+    @Property(int, notify=drawingStateChanged)
+    def qwenPaddingMin(self) -> int:
+        return self._qwen_padding_state()[1]
+
+    @Property(int, notify=drawingStateChanged)
+    def qwenPaddingMax(self) -> int:
+        return self._qwen_padding_state()[2]
+
+    @Slot(int)
+    def setQwenPaddingMin(self, value: int) -> None:
+        v = max(0, min(2048, int(value)))
+        _, cur_min, cur_max = self._qwen_padding_state()
+        v = min(v, cur_max)
+        if v == cur_min:
+            return
+        try:
+            pcfg.drawpanel.qwen_padding.minimum = v
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
+
+    @Slot(int)
+    def setQwenPaddingMax(self, value: int) -> None:
+        v = max(0, min(2048, int(value)))
+        _, cur_min, cur_max = self._qwen_padding_state()
+        v = max(v, cur_min)
+        if v == cur_max:
+            return
+        try:
+            pcfg.drawpanel.qwen_padding.maximum = v
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+            return
+        self.drawingStateChanged.emit()
 
     def _disconnect_inpaint_bridge(self, bridge) -> None:
         if bridge is None or not self._inpaint_bridge_connected:
@@ -6330,6 +7112,229 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def searchScope(self) -> str:
         return self._search_scope
 
+    @Property(str, notify=searchChanged)
+    def searchReplace(self) -> str:
+        return self._search_replace
+
+    @Slot(str)
+    def setSearchReplace(self, text: str) -> None:
+        value = str(text or "")
+        if value == self._search_replace:
+            return
+        self._search_replace = value
+        self.searchChanged.emit()
+
+    @Property(bool, notify=searchChanged)
+    def searchCase(self) -> bool:
+        return self._search_case
+
+    @Slot(bool)
+    def setSearchCase(self, enabled: bool) -> None:
+        value = bool(enabled)
+        if value == self._search_case:
+            return
+        self._search_case = value
+        try:
+            pcfg.gsearch_case = value
+            if self._persist:
+                save_config()
+        except Exception:
+            pass
+        self.refreshSearch()
+
+    @Property(bool, notify=searchChanged)
+    def searchWholeWord(self) -> bool:
+        return self._search_whole_word
+
+    @Slot(bool)
+    def setSearchWholeWord(self, enabled: bool) -> None:
+        value = bool(enabled)
+        if value == self._search_whole_word:
+            return
+        self._search_whole_word = value
+        try:
+            pcfg.gsearch_whole_word = value
+            if self._persist:
+                save_config()
+        except Exception:
+            pass
+        self.refreshSearch()
+
+    @Property(bool, notify=searchChanged)
+    def searchRegex(self) -> bool:
+        return self._search_regex
+
+    @Slot(bool)
+    def setSearchRegex(self, enabled: bool) -> None:
+        value = bool(enabled)
+        if value == self._search_regex:
+            return
+        self._search_regex = value
+        try:
+            pcfg.gsearch_regex = value
+            if self._persist:
+                save_config()
+        except Exception:
+            pass
+        self.refreshSearch()
+
+    @Property(int, notify=searchChanged)
+    def searchRange(self) -> int:
+        return self._search_range
+
+    @Slot(int)
+    def setSearchRange(self, index: int) -> None:
+        value = max(0, min(2, int(index)))
+        if value == self._search_range:
+            return
+        self._search_range = value
+        try:
+            pcfg.gsearch_range = value
+            if self._persist:
+                save_config()
+        except Exception:
+            pass
+        self.refreshSearch()
+
+    @Property(bool, notify=searchChanged)
+    def searchInvalidRegex(self) -> bool:
+        return self._search_invalid_regex
+
+    @Property("QVariantMap", notify=searchChanged)
+    def searchFindFormat(self) -> dict:
+        return dict(self._search_find_format)
+
+    @Property("QVariantMap", notify=searchChanged)
+    def searchReplaceFormat(self) -> dict:
+        return dict(self._search_replace_format)
+
+    @Property(int, notify=searchChanged)
+    def searchReplaceMode(self) -> int:
+        return self._search_replace_mode
+
+    @Property(int, notify=searchChanged)
+    def searchReplaceBaseStyle(self) -> int:
+        return self._search_replace_base_style
+
+    @staticmethod
+    def _style_field_equals(key: str, a, b) -> bool:
+        if key in ("textColor", "strokeColor"):
+            try:
+                ra = global_styles_qml.parse_hex_color(a)
+                rb = global_styles_qml.parse_hex_color(b)
+                if ra is not None and rb is not None:
+                    return list(ra) == list(rb)
+            except Exception:
+                pass
+        if key in ("fontSize", "strokeWidth", "opacity", "lineSpacing", "letterSpacing"):
+            try:
+                return abs(float(a) - float(b)) < 1e-6
+            except (TypeError, ValueError):
+                return False
+        if key in ("vertical", "italic", "underline", "strikeout"):
+            return bool(a) == bool(b)
+        if key in ("alignment", "fontWeight"):
+            try:
+                return int(float(a)) == int(float(b))
+            except (TypeError, ValueError):
+                return False
+        return str(a) == str(b)
+
+    def _store_style_field(self, target: dict, key: str, value) -> bool:
+        defaults = global_styles_qml.field_values("", FontFormat())
+        if key not in defaults:
+            return False
+        if self._style_field_equals(key, value, defaults[key]):
+            target.pop(key, None)
+        else:
+            target[key] = value
+        return True
+
+    @Slot(str, "QVariant")
+    def setSearchFindFormatField(self, key: str, value) -> None:
+        key = str(key)
+        if not self._store_style_field(self._search_find_format, key, value):
+            return
+        self.refreshSearch()
+
+    @Slot()
+    def clearSearchFindFormat(self) -> None:
+        if not self._search_find_format:
+            return
+        self._search_find_format.clear()
+        self.refreshSearch()
+
+    @Slot(str, "QVariant")
+    def setSearchReplaceFormatField(self, key: str, value) -> None:
+        key = str(key)
+        if not self._store_style_field(self._search_replace_format, key, value):
+            return
+        self.searchChanged.emit()
+
+    @Slot()
+    def clearSearchReplaceFormat(self) -> None:
+        if not self._search_replace_format:
+            return
+        self._search_replace_format.clear()
+        self.searchChanged.emit()
+
+    @Slot(int)
+    def setSearchReplaceMode(self, mode: int) -> None:
+        value = 1 if int(mode) == 1 else 0
+        if value == self._search_replace_mode:
+            return
+        self._search_replace_mode = value
+        self.searchChanged.emit()
+
+    @Slot(int)
+    def setSearchReplaceBaseStyle(self, index: int) -> None:
+        value = int(index)
+        if value == self._search_replace_base_style:
+            return
+        self._search_replace_base_style = value
+        self.searchChanged.emit()
+
+    @Slot(result="QVariantList")
+    def searchBaseStyles(self) -> list[dict]:
+        tree = getattr(self, "projectStyleTree", None)
+        if callable(tree):
+            tree = tree()
+        nodes = tree.get("nodes", []) if isinstance(tree, dict) else []
+        return [
+            {
+                "index": int(node.get("baseIndex", idx)),
+                "name": str(node.get("name", "")),
+                "fields": dict(node.get("fields", {})),
+            }
+            for idx, node in enumerate(nodes)
+        ]
+
+    def _format_conditions_match(self, blk: BlockRecord) -> bool:
+        if not self._search_find_format:
+            return True
+        values = global_styles_qml.field_values("", blk.font_format)
+        for key, expected in self._search_find_format.items():
+            if key not in values:
+                continue
+            if not self._style_field_equals(key, values[key], expected):
+                return False
+        return True
+
+    def _replace_format_ffmt(self):
+        if self._search_replace_mode == 1:
+            styles = self.searchBaseStyles()
+            if 0 <= self._search_replace_base_style < len(styles):
+                entry = styles[self._search_replace_base_style]
+                ffmt = FontFormat()
+                global_styles_qml.apply_patch(ffmt, entry.get("fields", {}))
+                return ffmt
+            return None
+        if not self._search_replace_format:
+            return None
+        ffmt = FontFormat()
+        global_styles_qml.apply_patch(ffmt, self._search_replace_format)
+        return ffmt
+
     @Property(int, notify=searchFocusChanged)
     def searchFocusRevision(self) -> int:
         return self._search_focus_revision
@@ -6361,39 +7366,114 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def searchResults(self) -> list[dict]:
         return list(self._search_results)
 
+    @Slot(result="QVariantList")
+    def searchGroups(self) -> list[dict]:
+        groups: list[dict] = []
+        by_page: dict[int, dict] = {}
+        for item in self._search_results:
+            page_index = int(item.get("pageIndex", -1))
+            group = by_page.get(page_index)
+            if group is None:
+                group = {
+                    "pageIndex": page_index,
+                    "pageName": str(item.get("pageName", "")),
+                    "pageCount": int(item.get("pageCount", 0)),
+                    "items": [],
+                }
+                by_page[page_index] = group
+                groups.append(group)
+            group["items"].append(item)
+        return groups
+
+    def _search_pattern(self, query: str):
+        text = str(query or "")
+        if not text.strip():
+            self._search_invalid_regex = False
+            return None
+        body = text if self._search_regex else re.escape(text)
+        if self._search_whole_word:
+            body = r"\b" + body + r"\b"
+        flags = re.DOTALL
+        if not self._search_case:
+            flags |= re.IGNORECASE
+        try:
+            pattern = re.compile(body, flags)
+        except re.error:
+            self._search_invalid_regex = True
+            return None
+        self._search_invalid_regex = False
+        return pattern
+
     def _compute_search(self, query: str) -> list[dict]:
-        needle = str(query or "").strip().casefold()
-        if not needle:
+        text = str(query or "")
+        pattern = self._search_pattern(text)
+        format_only = pattern is None and not text.strip() and bool(self._search_find_format)
+        if pattern is None and not format_only:
             return []
         results: list[dict] = []
         page_scope = self._search_scope == "page"
+        match_src = self._search_range != 0
+        match_trans = self._search_range != 1
         for page_index, page in enumerate(self._pages):
             if page_scope and page_index != self._page_index:
                 continue
+            page_results: list[dict] = []
             for order, blk in enumerate(page.blocks, start=1):
+                if not self._format_conditions_match(blk):
+                    continue
                 source = _source_text_from_lines(blk.source_lines)
                 translation = blk.translation or ""
-                source_hit = needle in source.casefold()
-                translation_hit = needle in translation.casefold()
-                if not (source_hit or translation_hit):
-                    continue
-                if source_hit and translation_hit:
-                    field_name = "both"
-                elif source_hit:
+                if format_only:
                     field_name = "source"
-                else:
-                    field_name = "translation"
-                results.append(
-                    {
-                        "pageIndex": page_index,
-                        "pageName": page.name,
-                        "blockId": blk.bid,
-                        "order": order,
-                        "source": source.replace("\n", " ")[:160],
-                        "translation": translation.replace("\n", " ")[:160],
-                        "matchField": field_name,
-                    }
-                )
+                    display = source or translation
+                    page_results.append(
+                        {
+                            "pageIndex": page_index,
+                            "pageName": page.name,
+                            "blockId": blk.bid,
+                            "order": order,
+                            "source": source.replace("\n", " ")[:160],
+                            "translation": translation.replace("\n", " ")[:160],
+                            "matchField": field_name,
+                            "field": field_name,
+                            "text": display.replace("\n", " "),
+                            "start": 0,
+                            "end": 0,
+                            "spans": [],
+                            "formatOnly": True,
+                        }
+                    )
+                    continue
+                fields: list[tuple[str, str]] = []
+                if match_src:
+                    fields.append(("source", source))
+                if match_trans:
+                    fields.append(("translation", translation))
+                for field_name, field_text in fields:
+                    spans = [list(match.span()) for match in pattern.finditer(field_text)]
+                    if not spans:
+                        continue
+                    for start, end in spans:
+                        page_results.append(
+                            {
+                                "pageIndex": page_index,
+                                "pageName": page.name,
+                                "blockId": blk.bid,
+                                "order": order,
+                                "source": source.replace("\n", " ")[:160],
+                                "translation": translation.replace("\n", " ")[:160],
+                                "matchField": field_name,
+                                "field": field_name,
+                                "text": field_text.replace("\n", " "),
+                                "start": int(start),
+                                "end": int(end),
+                                "spans": [spans],
+                            }
+                        )
+            page_count = len(page_results)
+            for item in page_results:
+                item["pageCount"] = page_count
+            results.extend(page_results)
         return results
 
     @Slot(str)
@@ -6437,6 +7517,70 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return False
         result = self._search_results[index]
         return self.openSearchResult(result["pageIndex"], result["blockId"])
+
+    @Slot(result=int)
+    def replaceAllSearch(self) -> int:
+        """Replace all current search matches across pages as one undo step.
+
+        Matches are recomputed against live text so stale result spans cannot
+        corrupt edited text. Returns the number of edited blocks.
+        """
+        pattern = self._search_pattern(self._search_query)
+        has_query = bool(str(self._search_query or "").strip())
+        format_only = pattern is None and not has_query and bool(self._search_find_format)
+        if pattern is None and not format_only:
+            return 0
+        target = self._search_replace
+        replace_ffmt = self._replace_format_ffmt()
+        match_src = self._search_range != 0
+        match_trans = self._search_range != 1
+        page_scope = self._search_scope == "page"
+        entries: list[tuple[str, int, dict, dict]] = []
+        changed_blocks: list[BlockRecord] = []
+        for page_index, page in enumerate(self._pages):
+            if page_scope and page_index != self._page_index:
+                continue
+            for blk in page.blocks:
+                if not self._format_conditions_match(blk):
+                    continue
+                before = _snapshot_block(blk)
+                changed = False
+                if pattern is not None:
+                    if match_src:
+                        source = _source_text_from_lines(blk.source_lines)
+                        replaced = pattern.sub(target, source)
+                        if replaced != source:
+                            blk.source_lines = [replaced] if replaced else []
+                            changed = True
+                    if match_trans:
+                        translation = blk.translation or ""
+                        replaced = pattern.sub(target, translation)
+                        if replaced != translation:
+                            blk.translation = replaced
+                            blk.rich_text = ""
+                            changed = True
+                if replace_ffmt is not None:
+                    blk.font_format = replace_ffmt.deepcopy()
+                    changed = True
+                if changed:
+                    after = _snapshot_block(blk)
+                    if before != after:
+                        entries.append((page.name, blk.bid, before, after))
+                        changed_blocks.append(blk)
+        if not entries:
+            self.refreshSearch()
+            return 0
+        command = _TextCommand("replace_all", entries)
+        self._push_undo_command(command)
+        self._apply_text_entries(command, use_before=False)
+        self._refresh_search_after_edit()
+        count = len(changed_blocks)
+        self._set_status(
+            QCoreApplication.translate("GlobalSearchWidget", "Replaced %1 block(s)").replace(
+                "%1", str(count)
+            )
+        )
+        return count
 
     # ── canvas selection / geometry commits ───────────────────
 

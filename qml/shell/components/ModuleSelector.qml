@@ -67,6 +67,26 @@ Item {
             elide: Text.ElideRight
             maximumLineCount: 1
         }
+        Item {
+            width: Theme.iconSize
+            height: Theme.iconSize
+            anchors.verticalCenter: parent.verticalCenter
+
+            Image {
+                id: chevronImage
+                anchors.centerIn: parent
+                source: "../../assets/icons/chevron-down.svg"
+                sourceSize.width: Theme.iconSizeSm
+                sourceSize.height: Theme.iconSizeSm
+                visible: false
+            }
+            MultiEffect {
+                anchors.fill: chevronImage
+                source: chevronImage
+                colorization: 1.0
+                colorizationColor: Theme.iconNormal
+            }
+        }
     }
 
     MouseArea {

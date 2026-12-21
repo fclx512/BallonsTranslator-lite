@@ -19,6 +19,30 @@ Item {
 
     implicitHeight: contentColumn.implicitHeight
     width: parent ? parent.width : Theme.space10 * 9
+    readonly property var typographyStates: ["default", "enabled", "disabled"]
+
+    function typographyValue(axis) {
+        if (axis === "ligature_common")
+            return MainWindow.selectedLigatureCommon
+        if (axis === "ligature_discretionary")
+            return MainWindow.selectedLigatureDiscretionary
+        if (axis === "ligature_contextual")
+            return MainWindow.selectedLigatureContextual
+        if (axis === "oldstyle_nums")
+            return MainWindow.selectedOldstyleNums
+        return "default"
+    }
+
+    function setTypographyValue(axis, value) {
+        if (axis === "ligature_common")
+            MainWindow.setSelectedLigatureCommon(value)
+        else if (axis === "ligature_discretionary")
+            MainWindow.setSelectedLigatureDiscretionary(value)
+        else if (axis === "ligature_contextual")
+            MainWindow.setSelectedLigatureContextual(value)
+        else if (axis === "oldstyle_nums")
+            MainWindow.setSelectedOldstyleNums(value)
+    }
 
     TextPanelOps {
         id: ops
@@ -256,6 +280,96 @@ Item {
                 variant: "secondary"
                 enabled: MainWindow.selectedBlockCount > 0
                 onClicked: root.removeRuby()
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.border
+        }
+
+        Text {
+            text: qsTranslate("AnnotationFormatGroup", "Ligature")
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            font.weight: Font.DemiBold
+            color: Theme.textPrimary
+        }
+
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            columnSpacing: Theme.space2
+            rowSpacing: Theme.space2
+            enabled: MainWindow.selectedBlockCount > 0
+
+            Repeater {
+                model: [
+                    {
+                        axis: "ligature_common",
+                        label: qsTranslate("AnnotationFormatGroup", "Common"),
+                        tip: qsTranslate("AnnotationFormatGroup", "Set common ligatures for the selected text")
+                    },
+                    {
+                        axis: "ligature_discretionary",
+                        label: qsTranslate("AnnotationFormatGroup", "Discretionary"),
+                        tip: qsTranslate("AnnotationFormatGroup", "Set font-specific optional ligatures for the selected text")
+                    },
+                    {
+                        axis: "ligature_contextual",
+                        label: qsTranslate("AnnotationFormatGroup", "Contextual"),
+                        tip: qsTranslate("AnnotationFormatGroup", "Set contextual alternate glyphs for the selected text")
+                    },
+                    {
+                        axis: "oldstyle_nums",
+                        label: qsTranslate("AnnotationFormatGroup", "Oldstyle"),
+                        tip: qsTranslate("AnnotationFormatGroup", "Set oldstyle numerals for the selected text")
+                    }
+                ]
+
+                ColumnLayout {
+                    id: axisUnit
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceHalf
+
+                    Text {
+                        text: axisUnit.modelData.label
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.textSecondary
+                    }
+                    Shared.AppComboBox {
+                        objectName: axisUnit.modelData.axis === "ligature_common"
+                                    ? "ligatureCommonCombo"
+                                    : axisUnit.modelData.axis === "ligature_discretionary"
+                                      ? "ligatureDiscretionaryCombo"
+                                      : axisUnit.modelData.axis === "ligature_contextual"
+                                        ? "ligatureContextualCombo"
+                                        : "oldstyleNumsCombo"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeightSm
+                        tip: axisUnit.modelData.tip
+                        model: [
+                            qsTranslate("AnnotationFormatGroup", "Default"),
+                            qsTranslate("AnnotationFormatGroup", "On"),
+                            qsTranslate("AnnotationFormatGroup", "Off")
+                        ]
+                        currentIndex: Math.max(
+                            0,
+                            root.typographyStates.indexOf(
+                                root.typographyValue(axisUnit.modelData.axis)
+                            )
+                        )
+                        onActivated: function(index) {
+                            root.setTypographyValue(
+                                axisUnit.modelData.axis,
+                                root.typographyStates[index]
+                            )
+                        }
+                    }
+                }
             }
         }
 

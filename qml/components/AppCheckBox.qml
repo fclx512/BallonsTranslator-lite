@@ -6,6 +6,7 @@ import Ballons.Theme 1.0
 CheckBox {
     id: control
 
+    property string tip: ""
     implicitHeight: Theme.controlHeightSm
     spacing: Theme.spaceInline
     hoverEnabled: true
@@ -59,4 +60,8 @@ CheckBox {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
+
+    ToolTip.visible: control.hovered && control.tip.length > 0
+    ToolTip.text: control.tip
+    ToolTip.delay: 400
 }

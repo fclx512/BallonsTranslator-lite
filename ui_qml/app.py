@@ -199,6 +199,11 @@ def create_qml_app(
 
 
 def run(argv: list[str] | None = None) -> int:
+    args = _parse_args(list(argv or []))
+    if not args.no_persist:
+        from utils.config import load_config
+
+        load_config()
     context = create_qml_app(argv)
     app = context.app
     window = context.window

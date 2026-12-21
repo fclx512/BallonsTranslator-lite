@@ -461,6 +461,64 @@ ApplicationWindow {
         onActivated: MainWindow.setPaintMode(!MainWindow.paintMode)
     }
     Shortcut {
+        sequence: "W"
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.setTextBlockMode(!MainWindow.textBlockMode)
+    }
+    Shortcut {
+        sequence: "H"
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("hand")
+    }
+    Shortcut {
+        sequence: "J"
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("inpaint")
+    }
+    Shortcut {
+        sequence: "R"
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("rect")
+    }
+    Shortcut {
+        sequence: "Space"
+        enabled: MainWindow.paintMode && MainWindow.drawingTool === "rect"
+                 && !Pipeline.isRunning
+        onActivated: MainWindow.inpaintCurrentMask()
+    }
+    Shortcut {
+        sequence: "Del"
+        enabled: !Pipeline.isRunning
+        onActivated: {
+            if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
+                MainWindow.clearMask()
+            else
+                MainWindow.deleteSelectedBlocks(1)
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+D"
+        enabled: !Pipeline.isRunning
+        onActivated: {
+            if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
+                MainWindow.clearMask()
+            else if (MainWindow.textEditMode)
+                MainWindow.deleteSelectedBlocks(0)
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+I"
+        enabled: MainWindow.rightPanelIndex !== 0 && MainWindow.selectedBlockCount > 0
+                 && !Pipeline.isRunning
+        onActivated: MainWindow.setSelectedItalic(!MainWindow.selectedItalic)
+    }
+    Shortcut {
+        sequence: "Ctrl+U"
+        enabled: MainWindow.rightPanelIndex !== 0 && MainWindow.selectedBlockCount > 0
+                 && !Pipeline.isRunning
+        onActivated: MainWindow.setSelectedUnderline(!MainWindow.selectedUnderline)
+    }
+    Shortcut {
         sequence: "Ctrl+A"
         enabled: MainWindow.textEditMode && !Pipeline.isRunning
         onActivated: MainWindow.selectAllBlocks()
