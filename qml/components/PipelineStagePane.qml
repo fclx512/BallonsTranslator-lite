@@ -20,6 +20,7 @@ ColumnLayout {
     property int profileIndex: 0
     property bool showManage: false
     property string paramsObjectName: ""
+    property bool actionRunning: false
 
     signal manageRequested()
 
@@ -176,12 +177,14 @@ ColumnLayout {
                     spacing: Theme.spaceInline
 
                     AppCheckBox {
+                        objectName: "paramBool_" + pane.stageKey + "_" + paramRow.key
                         visible: paramRow.kind === "bool"
                         checked: paramRow.boolValue
                         onClicked: SettingsPipeline.setParamBool(pane.stageKey, paramRow.key, checked)
                     }
 
                     AppComboBox {
+                        objectName: "paramSelector_" + pane.stageKey + "_" + paramRow.key
                         visible: paramRow.kind === "selector"
                         Layout.preferredWidth: Theme.comboWidthMedium
                         model: paramRow.optionsModel
@@ -192,18 +195,40 @@ ColumnLayout {
                         }
                     }
 
+                    AppButton {
+                        objectName: "paramFlush_" + pane.stageKey + "_" + paramRow.key
+                        visible: paramRow.kind === "selector" && paramRow.hasFlushButton
+                        enabled: !pane.actionRunning
+                        text: qsTranslate("ParamComboBox", "Flush")
+                        onClicked: SettingsPipeline.flushParam(pane.stageKey, paramRow.key)
+                    }
+
                     RowLayout {
                         visible: paramRow.kind === "path"
                         spacing: Theme.spaceInline
 
+                        AppComboBox {
+                            objectName: "paramPathCombo_" + pane.stageKey + "_" + paramRow.key
+                            visible: paramRow.optionsModel !== null
+                            Layout.preferredWidth: Theme.comboWidthShort
+                            model: paramRow.optionsModel
+                            currentIndex: paramRow.optionIndex
+                            onActivated: function(index) {
+                                SettingsPipeline.setParamOption(pane.stageKey, paramRow.key, index)
+                            }
+                        }
                         AppTextField {
-                            Layout.preferredWidth: Theme.comboWidthMedium
+                            objectName: "paramPath_" + pane.stageKey + "_" + paramRow.key
+                            Layout.preferredWidth: paramRow.optionsModel !== null
+                                                   ? Theme.comboWidthShort
+                                                   : Theme.comboWidthMedium
                             fieldValue: paramRow.textValue
                             onEdited: function(text) {
                                 SettingsPipeline.setParamText(pane.stageKey, paramRow.key, text)
                             }
                         }
                         AppButton {
+                            objectName: "paramBrowse_" + pane.stageKey + "_" + paramRow.key
                             text: qsTranslate("ConfigPanel", "Browse…")
                             onClicked: {
                                 pane.pendingPathKey = paramRow.key
@@ -214,13 +239,16 @@ ColumnLayout {
                             }
                         }
                         AppButton {
+                            objectName: "paramFlushPath_" + pane.stageKey + "_" + paramRow.key
                             visible: paramRow.hasFlushButton
+                            enabled: !pane.actionRunning
                             text: qsTranslate("ParamComboBox", "Flush")
                             onClicked: SettingsPipeline.flushParam(pane.stageKey, paramRow.key)
                         }
                     }
 
                     AppTextField {
+                        objectName: "paramLine_" + pane.stageKey + "_" + paramRow.key
                         visible: paramRow.kind === "line"
                         Layout.preferredWidth: Theme.comboWidthMedium
                         fieldValue: paramRow.textValue
@@ -230,6 +258,7 @@ ColumnLayout {
                     }
 
                     AppTextArea {
+                        objectName: "paramEditor_" + pane.stageKey + "_" + paramRow.key
                         visible: paramRow.kind === "editor"
                         Layout.preferredWidth: Theme.comboWidthLong
                         preferredLines: 4
@@ -240,6 +269,7 @@ ColumnLayout {
                     }
 
                     AppNumberField {
+                        objectName: "paramInt_" + pane.stageKey + "_" + paramRow.key
                         visible: paramRow.kind === "int_slider"
                         minimum: paramRow.minValue
                         maximum: paramRow.maxValue
@@ -259,6 +289,7 @@ ColumnLayout {
                             delegate: AppCheckBox {
                                 required property var modelData
                                 required property int index
+                                objectName: "paramGroup_" + pane.stageKey + "_" + paramRow.key + "_" + modelData.key
                                 text: modelData.key
                                 checked: modelData.checked
                                 onClicked: SettingsPipeline.setParamGroup(
@@ -269,7 +300,9 @@ ColumnLayout {
                     }
 
                     AppButton {
+                        objectName: "paramPush_" + pane.stageKey + "_" + paramRow.key
                         visible: paramRow.kind === "pushbtn"
+                        enabled: !pane.actionRunning
                         text: paramRow.label
                         onClicked: SettingsPipeline.triggerParamButton(pane.stageKey, paramRow.key)
                     }

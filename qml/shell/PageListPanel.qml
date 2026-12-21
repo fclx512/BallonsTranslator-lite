@@ -50,7 +50,7 @@ Rectangle {
                 radius: Theme.radiusSm
                 color: pageDelegate.current
                        ? Theme.accentSelected
-                       : pageMouse.containsMouse ? Theme.bgHover : "transparent"
+                       : pageMouse.containsMouse ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
                 Behavior on color {
                     enabled: Theme.animationEnabled
                     ColorAnimation { duration: Theme.motionFast }

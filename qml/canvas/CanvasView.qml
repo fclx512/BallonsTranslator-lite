@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Ballons.Theme 1.0
@@ -31,6 +32,25 @@ Rectangle {
     readonly property real textOpacity: MainWindow.textLayerOpacity / 100.0
     readonly property string baseImageUrl: MainWindow.baseImageUrl
     readonly property string originalImageUrl: MainWindow.originalImageUrl
+    readonly property bool paintMode: MainWindow.paintMode
+    readonly property string drawingTool: MainWindow.drawingTool
+    readonly property bool drawingActive: paintMode && pageWidth > 0 && drawingTool !== "hand" && !MainWindow.inpaintBusy
+    readonly property bool strokeTool: drawingActive && (drawingTool === "inpaint" || drawingTool === "ai" || drawingTool === "eraser")
+    readonly property string maskColor: MainWindow.maskColor
+    readonly property real brushSize: MainWindow.brushSize
+    readonly property string brushShape: MainWindow.brushShape
+    readonly property bool maskOverlayVisible: pageWidth > 0 && MainWindow.maskImageUrl !== "" && !MainWindow.textEditMode && MainWindow.maskOpacity > 0
+    readonly property bool redetectMode: MainWindow.redetectMode && MainWindow.textEditMode
+    readonly property bool gridEditActive: MainWindow.textEditMode && !root.redetectMode
+        && MainWindow.selectedBlockCount === 1
+        && MainWindow.selectedGridTransformIndex >= 0
+        && MainWindow.selectedGridControlPoints.length > 0
+
+    property bool redetectDragActive: false
+    property real redetectStartX: 0.0
+    property real redetectStartY: 0.0
+    property real redetectEndX: 0.0
+    property real redetectEndY: 0.0
 
     property real zoom: 1.0
     property real panX: 0.0
@@ -67,6 +87,22 @@ Rectangle {
     property bool viewInitialized: false
     property bool needInitialView: false
     property string lastProjectPath: ""
+    property bool maskPreviewActive: false
+    property bool maskPreviewRect: false
+    property bool maskPreviewErase: false
+    property var maskPreviewPoints: []
+    property real maskRectStartX: 0.0
+    property real maskRectStartY: 0.0
+    property real maskRectEndX: 0.0
+    property real maskRectEndY: 0.0
+    property bool maskHover: false
+    property real maskHoverX: 0.0
+    property real maskHoverY: 0.0
+    property var gridPreviewPoints: []
+    property int gridDragIndex: -1
+    property int gridRefreshToken: 0
+    readonly property var gridDisplayPoints: root.gridDragIndex >= 0
+        ? root.gridPreviewPoints : MainWindow.selectedGridControlPoints
 
     Behavior on color {
         enabled: Theme.animationEnabled
@@ -106,6 +142,50 @@ Rectangle {
         visible: root.pageWidth > 0 && source !== "" && opacity > 0.0
     }
 
+    // Mask overlay: tinted image://mask provider, opacity from mask slider.
+    Image {
+        id: maskImage
+        objectName: "maskImage"
+        x: root.panX
+        y: root.panY
+        width: root.pageWidth * root.zoom
+        height: root.pageHeight * root.zoom
+        source: root.maskOverlayVisible ? MainWindow.maskImageUrl : ""
+        opacity: MainWindow.maskOpacity / 100.0
+        asynchronous: true
+        cache: false
+        smooth: true
+        fillMode: Image.Stretch
+        visible: root.maskOverlayVisible
+    }
+
+    // Interactive inpaint busy badge (worker runs outside the QML process).
+    Rectangle {
+        id: inpaintBusyBanner
+        objectName: "inpaintBusyBanner"
+        visible: MainWindow.inpaintBusy
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: Theme.space3
+        width: inpaintBusyText.implicitWidth + 2 * Theme.space3
+        height: inpaintBusyText.implicitHeight + 2 * Theme.space1
+        radius: Theme.radiusMd
+        color: Theme.bgCard
+        border.width: 1
+        border.color: Theme.accent
+        opacity: 0.95
+        z: 60
+
+        Text {
+            id: inpaintBusyText
+            anchors.centerIn: parent
+            text: qsTranslate("DrawingPanel", "Inpainting...")
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.textPrimary
+        }
+    }
+
     BlockOverlay {
         id: overlay
         anchors.fill: parent
@@ -127,6 +207,83 @@ Rectangle {
         previewH: root.previewH
     }
 
+    // Live paint preview (stroke / rectangle / brush cursor outline).
+    Canvas {
+        id: maskPreviewCanvas
+        objectName: "maskPreviewCanvas"
+        anchors.fill: parent
+        visible: root.maskPreviewActive || (root.strokeTool && root.maskHover && !root.panning)
+        antialiasing: true
+
+        onPaint: {
+            var ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            var alpha = Math.max(0.35, MainWindow.maskOpacity / 100.0)
+            if (root.maskPreviewActive) {
+                ctx.globalAlpha = alpha
+                ctx.fillStyle = root.maskColor
+                ctx.strokeStyle = root.maskColor
+                if (root.maskPreviewRect) {
+                    var rx = Math.min(root.maskRectStartX, root.maskRectEndX)
+                    var ry = Math.min(root.maskRectStartY, root.maskRectEndY)
+                    var rw = Math.abs(root.maskRectEndX - root.maskRectStartX)
+                    var rh = Math.abs(root.maskRectEndY - root.maskRectStartY)
+                    ctx.fillRect(
+                        root.panX + rx * root.zoom,
+                        root.panY + ry * root.zoom,
+                        rw * root.zoom,
+                        rh * root.zoom
+                    )
+                } else if (root.maskPreviewPoints.length > 0) {
+                    var pts = root.maskPreviewPoints
+                    var lw = Math.max(1.0, root.brushSize * root.zoom)
+                    ctx.lineWidth = lw
+                    ctx.lineCap = root.brushShape === "rect" ? "square" : "round"
+                    ctx.lineJoin = root.brushShape === "rect" ? "miter" : "round"
+                    if (pts.length === 1) {
+                        var sx0 = root.panX + pts[0][0] * root.zoom
+                        var sy0 = root.panY + pts[0][1] * root.zoom
+                        if (root.brushShape === "rect") {
+                            ctx.fillRect(sx0 - lw / 2.0, sy0 - lw / 2.0, lw, lw)
+                        } else {
+                            ctx.beginPath()
+                            ctx.arc(sx0, sy0, lw / 2.0, 0, Math.PI * 2.0)
+                            ctx.fill()
+                        }
+                    } else {
+                        ctx.beginPath()
+                        ctx.moveTo(
+                            root.panX + pts[0][0] * root.zoom,
+                            root.panY + pts[0][1] * root.zoom
+                        )
+                        for (var i = 1; i < pts.length; ++i) {
+                            ctx.lineTo(
+                                root.panX + pts[i][0] * root.zoom,
+                                root.panY + pts[i][1] * root.zoom
+                            )
+                        }
+                        ctx.stroke()
+                    }
+                }
+            }
+            if ((root.strokeTool || (root.drawingActive && root.drawingTool === "rect"))
+                    && root.maskHover && !root.panning) {
+                var radius = Math.max(2.0, root.brushSize * root.zoom / 2.0)
+                ctx.globalAlpha = 0.9
+                ctx.strokeStyle = root.maskColor
+                ctx.lineWidth = 1.0
+                ctx.beginPath()
+                if (root.brushShape === "rect" && root.drawingTool !== "rect") {
+                    ctx.rect(root.maskHoverX - radius, root.maskHoverY - radius, radius * 2.0, radius * 2.0)
+                } else {
+                    ctx.arc(root.maskHoverX, root.maskHoverY, radius, 0, Math.PI * 2.0)
+                }
+                ctx.stroke()
+            }
+            ctx.globalAlpha = 1.0
+        }
+    }
+
     // Rubber-band box selection rectangle (screen coordinates).
     Rectangle {
         x: Math.min(root.rubberStartX, root.rubberEndX) * root.zoom + root.panX
@@ -137,6 +294,20 @@ Rectangle {
         border.width: 1
         border.color: Theme.accent
         visible: root.rubberBandActive && root.rubberMoved
+    }
+
+    // Region re-detect drag rectangle (page coordinates, screen transform).
+    Rectangle {
+        objectName: "redetectRect"
+        x: Math.min(root.redetectStartX, root.redetectEndX) * root.zoom + root.panX
+        y: Math.min(root.redetectStartY, root.redetectEndY) * root.zoom + root.panY
+        width: Math.abs(root.redetectEndX - root.redetectStartX) * root.zoom
+        height: Math.abs(root.redetectEndY - root.redetectStartY) * root.zoom
+        color: Theme.accentSoft
+        border.width: 1
+        border.color: Theme.accent
+        visible: root.redetectDragActive
+        z: 3
     }
 
     readonly property bool rubberMoved: {
@@ -157,6 +328,63 @@ Rectangle {
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSizeBody
         color: Theme.textMuted
+    }
+
+    // Overflow-mode overlay (legacy Canvas.drawForeground): dims everything
+    // outside the page rect and marks the page boundary in red.
+    Item {
+        id: overflowOverlay
+        objectName: "overflowOverlay"
+        anchors.fill: parent
+        visible: MainWindow.overflowMode && root.pageWidth > 0 && root.pageHeight > 0
+        z: 4
+
+        readonly property real imgX: root.panX
+        readonly property real imgY: root.panY
+        readonly property real imgW: root.pageWidth * root.zoom
+        readonly property real imgH: root.pageHeight * root.zoom
+        readonly property real clampedLeft: Math.max(0, Math.min(root.width, imgX))
+        readonly property real clampedRight: Math.max(0, Math.min(root.width, imgX + imgW))
+        readonly property real clampedTop: Math.max(0, Math.min(root.height, imgY))
+        readonly property real clampedBottom: Math.max(0, Math.min(root.height, imgY + imgH))
+
+        Rectangle {
+            x: 0
+            y: 0
+            width: overflowOverlay.width
+            height: overflowOverlay.clampedTop
+            color: "#3c000000"
+        }
+        Rectangle {
+            x: 0
+            y: overflowOverlay.clampedBottom
+            width: overflowOverlay.width
+            height: Math.max(0, overflowOverlay.height - overflowOverlay.clampedBottom)
+            color: "#3c000000"
+        }
+        Rectangle {
+            x: 0
+            y: overflowOverlay.clampedTop
+            width: overflowOverlay.clampedLeft
+            height: Math.max(0, overflowOverlay.clampedBottom - overflowOverlay.clampedTop)
+            color: "#3c000000"
+        }
+        Rectangle {
+            x: overflowOverlay.clampedRight
+            y: overflowOverlay.clampedTop
+            width: Math.max(0, overflowOverlay.width - overflowOverlay.clampedRight)
+            height: Math.max(0, overflowOverlay.clampedBottom - overflowOverlay.clampedTop)
+            color: "#3c000000"
+        }
+        Rectangle {
+            x: overflowOverlay.imgX
+            y: overflowOverlay.imgY
+            width: overflowOverlay.imgW
+            height: overflowOverlay.imgH
+            color: "transparent"
+            border.width: 1
+            border.color: "#c8ff3c3c"
+        }
     }
 
     // Status pill: current page / total pages + zoom percentage.
@@ -191,7 +419,9 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-        cursorShape: root.panning ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        cursorShape: root.panning ? Qt.ClosedHandCursor
+                   : (root.drawingActive || root.redetectMode) ? Qt.CrossCursor
+                   : Qt.ArrowCursor
 
         onPressed: function(mouse) {
             if (mouse.button === Qt.MiddleButton) {
@@ -203,10 +433,57 @@ Rectangle {
                 mouse.accepted = true
                 return
             }
+            if (root.pageWidth <= 0)
+                return
+            if (mouse.button === Qt.LeftButton && MainWindow.colorSampleMode) {
+                const sampleX = (mouse.x - root.panX) / root.zoom
+                const sampleY = (mouse.y - root.panY) / root.zoom
+                MainWindow.samplePaletteAt(sampleX, sampleY)
+                mouse.accepted = true
+                return
+            }
+            if (root.paintMode) {
+                if (root.drawingTool === "hand") {
+                    if (mouse.button === Qt.LeftButton) {
+                        root.panning = true
+                        root.pressX = mouse.x
+                        root.pressY = mouse.y
+                        root.startPanX = root.panX
+                        root.startPanY = root.panY
+                        mouse.accepted = true
+                    }
+                    return
+                }
+                if (!root.drawingActive)
+                    return
+                if (mouse.button === Qt.LeftButton || mouse.button === Qt.RightButton) {
+                    const erase = mouse.button === Qt.RightButton || root.drawingTool === "eraser"
+                    if (root.drawingTool === "rect") {
+                        root.beginMaskRect(mouse, erase)
+                    } else if (root.strokeTool) {
+                        root.beginMaskStroke(mouse, erase)
+                    }
+                    mouse.accepted = true
+                }
+                return
+            }
             if (mouse.button !== Qt.LeftButton)
                 return
-            if (!MainWindow.textEditMode || root.pageWidth <= 0)
+            if (!MainWindow.textEditMode)
                 return
+
+            if (root.redetectMode) {
+                const startPoint = root.clampedPagePoint(mouse.x, mouse.y)
+                root.redetectDragActive = true
+                root.redetectStartX = startPoint[0]
+                root.redetectStartY = startPoint[1]
+                root.redetectEndX = startPoint[0]
+                root.redetectEndY = startPoint[1]
+                root.pressX = mouse.x
+                root.pressY = mouse.y
+                mouse.accepted = true
+                return
+            }
 
             const px = (mouse.x - root.panX) / root.zoom
             const py = (mouse.y - root.panY) / root.zoom
@@ -270,6 +547,40 @@ Rectangle {
                 root.panY = root.startPanY + (mouse.y - root.pressY)
                 return
             }
+            if (root.redetectDragActive) {
+                if (mouse.buttons & Qt.LeftButton) {
+                    const point = root.clampedPagePoint(mouse.x, mouse.y)
+                    root.redetectEndX = point[0]
+                    root.redetectEndY = point[1]
+                }
+                return
+            }
+            if (root.drawingActive) {
+                root.maskHover = true
+                root.maskHoverX = mouse.x
+                root.maskHoverY = mouse.y
+                if (root.maskPreviewActive) {
+                    if (root.maskPreviewRect) {
+                        const endPoint = root.clampedPagePoint(mouse.x, mouse.y)
+                        root.maskRectEndX = endPoint[0]
+                        root.maskRectEndY = endPoint[1]
+                    } else {
+                        const point = root.clampedPagePoint(mouse.x, mouse.y)
+                        const pts = root.maskPreviewPoints.slice()
+                        const last = pts.length > 0 ? pts[pts.length - 1] : null
+                        const minStep = Math.max(0.5, 1.0 / Math.max(0.01, root.zoom))
+                        if (!last || Math.abs(point[0] - last[0]) >= minStep
+                                || Math.abs(point[1] - last[1]) >= minStep) {
+                            pts.push(point)
+                            root.maskPreviewPoints = pts
+                        }
+                    }
+                    maskPreviewCanvas.requestPaint()
+                } else {
+                    maskPreviewCanvas.requestPaint()
+                }
+                return
+            }
             if (root.resizingBlock && (mouse.buttons & Qt.LeftButton)) {
                 const sdx = mouse.x - root.pressX
                 const sdy = mouse.y - root.pressY
@@ -327,6 +638,29 @@ Rectangle {
                 root.panning = false
                 return
             }
+            if (root.panning) {
+                root.panning = false
+                return
+            }
+            if (root.maskPreviewActive) {
+                root.commitMaskPreview()
+                return
+            }
+            if (root.redetectDragActive) {
+                const dx = Math.abs(root.redetectEndX - root.redetectStartX) * root.zoom
+                const dy = Math.abs(root.redetectEndY - root.redetectStartY) * root.zoom
+                const moved = Math.sqrt(dx * dx + dy * dy) >= root.dragThreshold
+                root.redetectDragActive = false
+                if (moved) {
+                    MainWindow.requestRegionRedetect(
+                        root.redetectStartX,
+                        root.redetectStartY,
+                        root.redetectEndX,
+                        root.redetectEndY
+                    )
+                }
+                return
+            }
             if (mouse.button !== Qt.LeftButton)
                 return
             if (root.resizingBlock) {
@@ -363,6 +697,11 @@ Rectangle {
             root.handleWheel(wheel)
         }
 
+        onExited: {
+            root.maskHover = false
+            maskPreviewCanvas.requestPaint()
+        }
+
         onCanceled: {
             root.panning = false
             root.draggingBlock = false
@@ -370,14 +709,238 @@ Rectangle {
             root.dragDx = 0
             root.dragDy = 0
             root.rubberBandActive = false
+            root.redetectDragActive = false
             root.resizingBlock = false
             root.resizePreviewActive = false
             root.resizeHandle = -1
             root.pressBlockId = -1
+            root.clearMaskPreview()
+        }
+    }
+
+    // Selected block grid-transform control points (drag commits one undo).
+    Item {
+        id: gridEditOverlay
+        anchors.fill: parent
+        z: 5
+        visible: root.gridEditActive
+
+        Repeater {
+            model: MainWindow.selectedGridControlPoints
+
+            delegate: Rectangle {
+                id: gridHandle
+                required property var modelData
+                required property int index
+                readonly property var displayPoint: {
+                    root.gridRefreshToken
+                    if (root.gridDragIndex >= 0 && root.gridPreviewPoints.length > index)
+                        return root.gridPreviewPoints[index]
+                    return modelData
+                }
+                readonly property var screenPos: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    return root.gridScreenPosition(displayPoint)
+                }
+                objectName: "gridControlHandle_" + index
+                x: screenPos[0] - width / 2
+                y: screenPos[1] - height / 2
+                width: 11
+                height: 11
+                radius: width / 2
+                color: root.gridDragIndex === index ? Theme.accent : Theme.bgCard
+                border.width: 1.5
+                border.color: Theme.accent
+                z: root.gridDragIndex === index ? 2 : 1
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.SizeAllCursor
+                    onPressed: function(mouse) {
+                        mouse.accepted = true
+                        if (mouse.button === Qt.RightButton) {
+                            root.finishGridDrag(false)
+                            return
+                        }
+                        if (!root.beginGridDrag(gridHandle.index))
+                            return
+                        const p = gridHandle.mapToItem(gridEditOverlay, mouse.x, mouse.y)
+                        root.updateGridDrag(p.x, p.y)
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (root.gridDragIndex < 0)
+                            return
+                        const p = gridHandle.mapToItem(gridEditOverlay, mouse.x, mouse.y)
+                        root.updateGridDrag(p.x, p.y)
+                    }
+                    onReleased: function(mouse) {
+                        mouse.accepted = true
+                        if (mouse.button === Qt.LeftButton)
+                            root.finishGridDrag(true)
+                    }
+                    onCanceled: root.finishGridDrag(false)
+                }
+            }
         }
     }
 
     // ── view helpers ──────────────────────────────────────────
+    function rotateCanvasPoint(px, py, cx, cy, angleDeg) {
+        const radians = angleDeg * Math.PI / 180.0
+        const cosine = Math.cos(radians)
+        const sine = Math.sin(radians)
+        const dx = px - cx
+        const dy = py - cy
+        return [cx + dx * cosine - dy * sine, cy + dx * sine + dy * cosine]
+    }
+
+    function selectedBlockGeometry() {
+        const id = MainWindow.singleSelectedBlockId
+        if (id < 0)
+            return null
+        const rect = MainWindow.blockRect(id)
+        if (!rect || rect.length < 4)
+            return null
+        return {
+            x: rect[0], y: rect[1], w: rect[2], h: rect[3],
+            angle: MainWindow.blockAngle(id) || 0
+        }
+    }
+
+    function gridScreenPosition(normPoint) {
+        const geo = root.selectedBlockGeometry()
+        if (!geo || !normPoint || normPoint.length < 2)
+            return [0, 0]
+        const cx = geo.x + geo.w / 2
+        const cy = geo.y + geo.h / 2
+        const pageX = geo.x + normPoint[0] * geo.w
+        const pageY = geo.y + normPoint[1] * geo.h
+        const rotated = root.rotateCanvasPoint(pageX, pageY, cx, cy, geo.angle)
+        return [root.panX + rotated[0] * root.zoom, root.panY + rotated[1] * root.zoom]
+    }
+
+    function beginGridDrag(index) {
+        const points = MainWindow.selectedGridControlPoints
+        if (!points || index < 0 || index >= points.length)
+            return false
+        const copy = []
+        for (let i = 0; i < points.length; ++i)
+            copy.push([points[i][0], points[i][1]])
+        root.gridPreviewPoints = copy
+        root.gridDragIndex = index
+        return true
+    }
+
+    function updateGridDrag(screenX, screenY) {
+        if (root.gridDragIndex < 0)
+            return
+        const geo = root.selectedBlockGeometry()
+        if (!geo)
+            return
+        const pageX = (screenX - root.panX) / Math.max(0.0001, root.zoom)
+        const pageY = (screenY - root.panY) / Math.max(0.0001, root.zoom)
+        const cx = geo.x + geo.w / 2
+        const cy = geo.y + geo.h / 2
+        const unrotated = root.rotateCanvasPoint(pageX, pageY, cx, cy, -geo.angle)
+        let nx = (unrotated[0] - geo.x) / Math.max(1, geo.w)
+        let ny = (unrotated[1] - geo.y) / Math.max(1, geo.h)
+        nx = Math.max(-2, Math.min(3, nx))
+        ny = Math.max(-2, Math.min(3, ny))
+        const points = root.gridPreviewPoints.slice()
+        points[root.gridDragIndex] = [nx, ny]
+        root.gridPreviewPoints = points
+    }
+
+    function finishGridDrag(commit) {
+        if (root.gridDragIndex < 0)
+            return
+        const points = root.gridPreviewPoints
+        root.gridDragIndex = -1
+        root.gridPreviewPoints = []
+        if (commit && points.length > 0)
+            MainWindow.setSelectedGridControlPoints(points)
+    }
+
+    function insideImage(sceneX, sceneY) {
+        if (root.pageWidth <= 0 || root.pageHeight <= 0 || root.zoom <= 0)
+            return false
+        const px = (sceneX - root.panX) / root.zoom
+        const py = (sceneY - root.panY) / root.zoom
+        return px >= 0 && py >= 0 && px <= root.pageWidth && py <= root.pageHeight
+    }
+
+    function clampedPagePoint(sceneX, sceneY) {
+        const px = (sceneX - root.panX) / root.zoom
+        const py = (sceneY - root.panY) / root.zoom
+        return [
+            Math.max(0, Math.min(root.pageWidth, px)),
+            Math.max(0, Math.min(root.pageHeight, py))
+        ]
+    }
+
+    function beginMaskStroke(mouse, erase) {
+        if (!root.insideImage(mouse.x, mouse.y))
+            return
+        const point = root.clampedPagePoint(mouse.x, mouse.y)
+        root.maskPreviewPoints = [point]
+        root.maskPreviewRect = false
+        root.maskPreviewErase = erase
+        root.maskPreviewActive = true
+        maskPreviewCanvas.requestPaint()
+    }
+
+    function beginMaskRect(mouse, erase) {
+        if (!root.insideImage(mouse.x, mouse.y))
+            return
+        const point = root.clampedPagePoint(mouse.x, mouse.y)
+        root.maskRectStartX = point[0]
+        root.maskRectStartY = point[1]
+        root.maskRectEndX = point[0]
+        root.maskRectEndY = point[1]
+        root.maskPreviewPoints = []
+        root.maskPreviewRect = true
+        root.maskPreviewErase = erase
+        root.maskPreviewActive = true
+        maskPreviewCanvas.requestPaint()
+    }
+
+    function clearMaskPreview() {
+        root.maskPreviewActive = false
+        root.maskPreviewRect = false
+        root.maskPreviewErase = false
+        root.maskPreviewPoints = []
+        maskPreviewCanvas.requestPaint()
+    }
+
+    function commitMaskPreview() {
+        if (!root.maskPreviewActive)
+            return
+        const erase = root.maskPreviewErase
+        const wasRect = root.maskPreviewRect
+        if (wasRect) {
+            MainWindow.paintMaskRect(
+                root.maskRectStartX,
+                root.maskRectStartY,
+                root.maskRectEndX,
+                root.maskRectEndY,
+                erase
+            )
+        } else {
+            const pts = root.maskPreviewPoints.slice()
+            if (pts.length > 0)
+                MainWindow.paintMaskStroke(pts, root.brushSize, erase, root.brushShape)
+        }
+        root.clearMaskPreview()
+        // Interactive repair hook: brush/auto-rect/AI tools dispatch the
+        // selected inpaint engine after the mask commit; eraser/old auto-off
+        // rectangle simply keep the mask.
+        MainWindow.finishMaskPaint(erase, wasRect)
+    }
+
     // 0 TL, 1 T, 2 TR, 3 R, 4 BR, 5 B, 6 BL, 7 L (matches BlockOverlay handles).
     function handleAt(mouseX, mouseY) {
         if (!MainWindow.textEditMode || root.pageWidth <= 0)
@@ -504,10 +1067,13 @@ Rectangle {
         root.draggingBlock = false
         root.dragMoved = false
         root.rubberBandActive = false
+        root.redetectDragActive = false
         root.pressBlockId = -1
         root.resizingBlock = false
         root.resizePreviewActive = false
         root.resizeHandle = -1
+        root.maskHover = false
+        root.clearMaskPreview()
         if (MainWindow.projectPath !== root.lastProjectPath) {
             root.lastProjectPath = MainWindow.projectPath
             root.viewInitialized = false
@@ -520,6 +1086,19 @@ Rectangle {
     onHeightChanged: root.tryApplyInitialView()
     onPageWidthChanged: root.tryApplyInitialView()
     onPageHeightChanged: root.tryApplyInitialView()
+    onPaintModeChanged: {
+        root.maskHover = false
+        if (!root.paintMode)
+            root.clearMaskPreview()
+        maskPreviewCanvas.requestPaint()
+    }
+    onDrawingToolChanged: {
+        root.clearMaskPreview()
+        maskPreviewCanvas.requestPaint()
+    }
+    onBrushSizeChanged: maskPreviewCanvas.requestPaint()
+    onBrushShapeChanged: maskPreviewCanvas.requestPaint()
+    onMaskColorChanged: maskPreviewCanvas.requestPaint()
     Component.onCompleted: root.handlePageChanged()
 
     Connections {
@@ -528,5 +1107,11 @@ Rectangle {
         function onFitRequested() { root.fitToWindow() }
         function onZoomInRequested() { root.zoomStep(1) }
         function onZoomOutRequested() { root.zoomStep(-1) }
+        function onTextPanelChanged() { root.gridRefreshToken++ }
+        function onBlocksChanged() { root.gridRefreshToken++ }
+        function onSelectionChanged() {
+            root.gridRefreshToken++
+            root.finishGridDrag(false)
+        }
     }
 }

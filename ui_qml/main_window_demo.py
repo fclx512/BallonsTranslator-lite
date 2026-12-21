@@ -19,8 +19,11 @@ No legacy ``ui/`` widget module is imported; only ``utils.config.pcfg`` and
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,12 +31,15 @@ from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
     QEventLoop,
+    QObject,
     QPoint,
     QPointF,
+    QProcess,
     QTimer,
     QTranslator,
     QUrl,
     Qt,
+    Signal,
 )
 from PySide6.QtGui import QFont, QGuiApplication, QMouseEvent, QWheelEvent
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance, qmlRegisterType
@@ -45,6 +51,7 @@ from utils.config import pcfg
 from .main_window_controller import (
     BlockTextProvider,
     MainWindowController,
+    MaskImageProvider,
     PageListModel,
     ProjectImageProvider,
     TextBlockModel,
@@ -67,12 +74,23 @@ from .settings_shortcuts import ShortcutsController
 from .settings_typesetting import FontExclusionController, TypesettingController
 from .settings_workbench import WorkbenchController
 from .theme_bridge import ThemeBridge
+from .window_chrome import enable_window_shadow
 
 ROOT = Path(__file__).resolve().parent.parent
 QML_DIR = ROOT / "qml"
 QML_ENTRY = QML_DIR / "MainWindow.qml"
 SETTINGS_QML = QML_DIR / "SettingsWindow.qml"
 PIPELINE_QML = QML_DIR / "pipeline" / "RunPipelineDialog.qml"
+ABOUT_QML = QML_DIR / "dialogs" / "AboutDialog.qml"
+NORMALIZE_QML = QML_DIR / "dialogs" / "NormalizeBreaksDialog.qml"
+ALIGN_QML = QML_DIR / "dialogs" / "WholeBookAlignDialog.qml"
+PATH_REORDER_QML = QML_DIR / "dialogs" / "PathReorderDialog.qml"
+PAIR_NO_TEXT_QML = QML_DIR / "dialogs" / "PairNoTextDialog.qml"
+WORKBENCH_MERGE_QML = QML_DIR / "dialogs" / "WorkbenchMergeDialog.qml"
+WORKBENCH_SIMPLE_QML = QML_DIR / "dialogs" / "WorkbenchSimpleInpaintDialog.qml"
+COLOR_PALETTE_QML = QML_DIR / "dialogs" / "ColorPaletteDialog.qml"
+TRANSLATION_PREP_QML = QML_DIR / "dialogs" / "TranslationPrepDialog.qml"
+FONT_STYLE_QML = QML_DIR / "dialogs" / "FontStyleManagerDialog.qml"
 TRANSLATE_DIR = ROOT / "translate"
 DEMO_DIR = ROOT / "tmp" / "mainshell_agent" / "demo_project"
 
@@ -87,6 +105,7 @@ class MainWindowContext:
     image_provider: ProjectImageProvider
     thumbnail_provider: ThumbnailProvider
     block_text_provider: BlockTextProvider
+    mask_provider: MaskImageProvider | None = None
     translator: QTranslator | None = None
     warnings: list[str] = field(default_factory=list)
     window_ref: QQuickWindow | None = None
@@ -167,7 +186,7 @@ def create_main_window_context(
     if chosen_dark:
         settings.setDarkMode(True)
 
-    controller = MainWindowController(theme)
+    controller = MainWindowController(theme, persist=persist)
     target = data_dir if data_dir is not None else args.demo_data
     project_path: Path
     if target:
@@ -206,6 +225,7 @@ def create_main_window_context(
         project_directory=controller.projectPath,
         supported_src_list=DEFAULT_SOURCE_LANGUAGES,
         supported_tgt_list=DEFAULT_TARGET_LANGUAGES,
+        has_existing_blocks=any(page.blocks for page in controller._pages),
     )
     run_pipeline.set_translator_metadata(
         str(pcfg.module.translate_source),
@@ -243,6 +263,7 @@ def create_main_window_context(
     image_provider = ProjectImageProvider(controller)
     thumbnail_provider = ThumbnailProvider(controller)
     block_text_provider = BlockTextProvider(controller)
+    mask_provider = MaskImageProvider(controller)
 
     engine = QQmlApplicationEngine()
     warnings: list[str] = []
@@ -251,6 +272,7 @@ def create_main_window_context(
     engine.addImageProvider("project", image_provider)
     engine.addImageProvider("thumb", thumbnail_provider)
     engine.addImageProvider("blocktext", block_text_provider)
+    engine.addImageProvider("mask", mask_provider)
     engine.load(QUrl.fromLocalFile(str(QML_ENTRY)))
     if not engine.rootObjects():
         raise RuntimeError("Could not load MainWindow.qml:\n" + "\n".join(warnings))
@@ -264,6 +286,7 @@ def create_main_window_context(
         image_provider=image_provider,
         thumbnail_provider=thumbnail_provider,
         block_text_provider=block_text_provider,
+        mask_provider=mask_provider,
         translator=translator,
         warnings=warnings,
         extra_controllers=[
@@ -296,11 +319,21 @@ def create_main_window_context(
 
     def _sync_pipeline_project() -> None:
         names = [page.name for page in controller._pages]
+        project_json = controller._project_json if isinstance(controller._project_json, dict) else {}
+        info = project_json.get("image_info") if isinstance(project_json.get("image_info"), dict) else {}
+        codes = []
+        for name in names:
+            entry = info.get(name) if isinstance(info.get(name), dict) else {}
+            try:
+                codes.append(int(entry.get("finish_code", 0) or 0))
+            except (TypeError, ValueError):
+                codes.append(0)
         run_pipeline.set_project_state(
             controller.projectPath,
             names,
             controller.currentPageName,
-            progress_codes=[0] * len(names),
+            progress_codes=codes,
+            has_existing_blocks=any(page.blocks for page in controller._pages),
         )
 
     settings_visibility_hooked: set[int] = set()
@@ -324,17 +357,110 @@ def create_main_window_context(
             _sync_pipeline_project()
             run_pipeline.sync_runtime_options()
             _show_child_window(PIPELINE_QML, "runPipelineWindow")
+        elif action_id == "about":
+            _show_child_window(ABOUT_QML, "aboutWindow")
+        elif action_id == "normalize_breaks":
+            _show_child_window(NORMALIZE_QML, "normalizeBreaksWindow")
+        elif action_id == "whole_book_align":
+            _show_child_window(ALIGN_QML, "wholeBookAlignWindow")
+        elif action_id == "path_reorder":
+            _show_child_window(PATH_REORDER_QML, "pathReorderWindow")
+        elif action_id == "pair_no_text":
+            _show_child_window(PAIR_NO_TEXT_QML, "pairNoTextWindow")
+        elif action_id == "workbench_merge":
+            controller.planWorkbenchMerge()
+            _show_child_window(WORKBENCH_MERGE_QML, "workbenchMergeWindow")
+        elif action_id == "workbench_simple_inpaint":
+            controller.planWorkbenchSimpleInpaint()
+            _show_child_window(WORKBENCH_SIMPLE_QML, "workbenchSimpleInpaintWindow")
+        elif action_id == "workbench_fg_palette":
+            _show_child_window(COLOR_PALETTE_QML, "colorPaletteWindow")
+        elif action_id == "workbench_translation_prep":
+            controller.loadTranslationPrep()
+            _show_child_window(TRANSLATION_PREP_QML, "translationPrepWindow")
+        elif action_id == "font_style_manager":
+            _show_child_window(FONT_STYLE_QML, "fontStyleManagerWindow")
 
     def _on_pipeline_cancel() -> None:
+        if run_pipeline.isRunning:
+            return
         existing = context.find_child_window("runPipelineWindow")
         if existing is not None:
             existing.hide()
 
+    def _on_pipeline_start_requested() -> None:
+        # The worker reads the project from disk, so commit local edits first.
+        if controller.projectPath:
+            controller.saveProject()
+
+    def _on_pipeline_finished(summary) -> None:
+        data = summary if isinstance(summary, dict) else {}
+        target = str(data.get("projectDir") or controller.projectPath or "")
+        if not run_pipeline.copyProject and target and Path(target).exists():
+            controller.loadProject(target)
+        _sync_pipeline_project()
+        names = [page.name for page in controller._pages]
+        done = {
+            str(name)
+            for key in ("completed", "skipped")
+            for name in (data.get(key) or [])
+        }
+        if names and done:
+            run_pipeline.set_project_state(
+                controller.projectPath,
+                names,
+                controller.currentPageName,
+                finished_pages=[name in done for name in names],
+                has_existing_blocks=any(page.blocks for page in controller._pages),
+            )
+
+    def _on_pipeline_failed(message: str) -> None:
+        controller.setStatus(str(message or ""))
+
+    def _on_pipeline_cancelled() -> None:
+        controller.setStatus(QCoreApplication.translate("PipelineTasks", "Cancelled"))
+
+    controller.projectPathChanged.connect(
+        lambda: run_pipeline.set_project_dir(controller.projectPath)
+    )
     controller.actionRequested.connect(_on_action)
+    settings.clipTextOverflowChanged.connect(controller.onClipTextOverflowChanged)
     run_pipeline.cancelRequested.connect(_on_pipeline_cancel)
+    run_pipeline.startRequested.connect(_on_pipeline_start_requested)
+    run_pipeline.finished.connect(_on_pipeline_finished)
+    run_pipeline.failed.connect(_on_pipeline_failed)
+    run_pipeline.cancelled.connect(_on_pipeline_cancelled)
+
+    # ── settings host boundaries ──────────────────────────────
+    # Pipeline module actions (flush/pushbtn) run in SettingsPipeline's own
+    # isolated worker bridge when no host handles them, so leave those signals
+    # unconnected here instead of reporting a blanket failure.
+    def _on_unload_models() -> None:
+        models.reportUnloadResult(True)
+
+    def _on_apply_tcy() -> None:
+        changed = controller.applyAutoTateChuYoko()
+        typesetting.reportApplyResult(True)
+        controller.setStatus(
+            QCoreApplication.translate("MainWindow", "Applied to %1 block(s).")
+            .replace("%1", str(changed))
+            if changed
+            else QCoreApplication.translate("MainWindow", "No blocks changed.")
+        )
+
+    def _on_restart_requested() -> None:
+        args = ["-m", "ui_qml", *sys.argv[1:]]
+        if QProcess.startDetached(sys.executable, args, os.getcwd()):
+            app.quit()
+
+    models.unloadModelsRequested.connect(_on_unload_models)
+    models.setUnloadCallback(lambda: True)
+    typesetting.autoTateChuYokoRequested.connect(_on_apply_tcy)
+    app_settings.restartRequested.connect(_on_restart_requested)
 
     if window is not None and show:
         window.show()
+        enable_window_shadow(window)
     return context
 
 
@@ -345,6 +471,30 @@ def find_item(window: QQuickWindow, object_name: str):
     from PySide6.QtCore import QObject as _QObject
 
     return window.findChild(_QObject, object_name)
+
+
+def find_visual_item(window: QQuickWindow, object_name: str):
+    """Find a QML item by objectName through the QQuickItem visual tree.
+
+    ListView/Repeater delegates are visual children rather than QObject
+    children of the window, so ``findChild(QObject, ...)`` cannot see them.
+    """
+    try:
+        root = window.contentItem()
+    except Exception:
+        root = None
+    if root is None:
+        return None
+    stack = [root]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == object_name:
+            return item
+        try:
+            stack.extend(item.childItems())
+        except Exception:
+            pass
+    return None
 
 
 def force_frame(window) -> None:
@@ -424,6 +574,36 @@ def _click_qml(window, item, local_point: QPointF, modifiers=Qt.KeyboardModifier
     scene = item.mapToScene(local_point)
     QTest.mouseClick(window, Qt.MouseButton.LeftButton, modifiers, QPoint(round(scene.x()), round(scene.y())))
     _wait(120)
+
+
+class _InpaintHoldBridge(QObject):
+    """Deterministic interactive-inpaint bridge for smoke tests."""
+
+    started = Signal(str)
+    finished = Signal(object)
+    runningChanged = Signal(bool)
+    logMessage = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.jobs: list[dict] = []
+
+    def run(self, job) -> bool:
+        self.jobs.append(dict(job or {}))
+        page = str((job or {}).get("page_name") or "")
+        self.runningChanged.emit(True)
+        self.started.emit(page)
+        return True
+
+    def finish(self, ok: bool, result=None, error: str = "") -> None:
+        self.runningChanged.emit(False)
+        self.finished.emit(
+            {
+                "ok": bool(ok),
+                "result": dict(result or {}),
+                "error": str(error or ""),
+            }
+        )
 
 
 def run_smoke(ctx: MainWindowContext) -> int:
@@ -528,6 +708,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
     controller.clearBlockSelection()
     controller.requestFitToWindow()
     _wait(160)
+    force_frame(window)
+    _wait(60)
     if canvas is not None:
         zoom = float(canvas.property("zoom"))
         pan_x = float(canvas.property("panX"))
@@ -589,14 +771,28 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and abs((after[1] - before[1]) - expected_dy) < 2.0
         )
         check("drag release commits one move", moved_ok and len(commits) == 1, f"dx={after[0]-before[0]:.2f} dy={after[1]-before[1]:.2f} commits={commits}")
-        # restore position for clean screenshots
-        controller.commitBlockMove(-(after[0] - before[0]), -(after[1] - before[1]))
+        undo_available = controller.canUndo
+        controller.undo()
+        undo_rect = controller.blockRect(0)
+        redo_available = controller.canRedo
+        controller.redo()
+        redo_rect = controller.blockRect(0)
+        controller.undo()  # restore position for clean screenshots
         _wait(80)
+        check(
+            "move undo/redo restores geometry",
+            undo_available
+            and redo_available
+            and undo_rect == before
+            and all(abs(redo_rect[i] - after[i]) < 1e-6 for i in range(4)),
+            f"undo={undo_rect} redo={redo_rect}",
+        )
 
         # 4b. 8-direction resize handle: preview local, commit once on release
         controller.clearBlockSelection()
+        force_frame(window)
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(c0.x()), round(c0.y())))
-        _wait(100)
+        _wait(160)
         rect_before = controller.blockRect(0)
         zoom_now = float(canvas.property("zoom"))
         pan_x_now = float(canvas.property("panX"))
@@ -642,8 +838,18 @@ def run_smoke(ctx: MainWindowContext) -> int:
             resize_ok,
             f"rect={rect_after} commits={resize_commits} preview={mid_preview_active}",
         )
-        controller.resizeBlock(0, rect_before[0], rect_before[1], rect_before[2], rect_before[3])
+        controller.undo()
+        resize_undo = controller.blockRect(0)
+        controller.redo()
+        resize_redo = controller.blockRect(0)
+        controller.undo()  # restore position for clean screenshots
         _wait(80)
+        check(
+            "resize undo/redo restores geometry",
+            all(abs(resize_undo[i] - rect_before[i]) < 1e-6 for i in range(4))
+            and all(abs(resize_redo[i] - rect_after[i]) < 1e-6 for i in range(4)),
+            f"undo={resize_undo} redo={resize_redo}",
+        )
 
     # 5. middle-button pan (local only)
     if canvas is not None:
@@ -737,6 +943,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
     # flaky in offscreen; use controller slot for the action contract)
     controller.triggerAction("font_style_manager")
     check("title menu action hook", controller.lastAction == "font_style_manager", controller.lastAction)
+    early_style_win = ctx.find_child_window("fontStyleManagerWindow")
+    if early_style_win is not None:
+        early_style_win.close()
+    _wait(60)
 
     # 9. right panel card click selects block (real QTest click inside list)
     controller.setTextEditMode(True)
@@ -746,6 +956,3504 @@ def run_smoke(ctx: MainWindowContext) -> int:
     if block_list is not None and controller.blocks_model.rowCount() > 0:
         _click_qml(window, block_list, QPointF(block_list.property("width") / 2.0, 30))
         check("block list card selects block", controller.selectedBlockCount == 1, f"count={controller.selectedBlockCount}")
+
+    # 10. right-panel text/format editor writes the selected BlockRecord
+    controller.setTextEditMode(True)
+    controller.selectPage(0)
+    controller.selectBlockOnly(0)
+    _wait(120)
+    source_editor = find_item(window, "sourceTextEditor")
+    trans_editor = find_item(window, "translationTextEditor")
+    check(
+        "text panel editors exist and show selection",
+        source_editor is not None
+        and trans_editor is not None
+        and trans_editor.property("text") == controller.selectedTranslationText,
+        f"text={trans_editor.property('text') if trans_editor is not None else None}",
+    )
+    rev_before = controller.textRevision
+    if trans_editor is not None:
+        trans_editor.setProperty("text", "Smoke 译文")
+        _wait(80)
+        check(
+            "translation editor writes selected block",
+            controller.selectedTranslationText == "Smoke 译文"
+            and controller._find_block(0).dirty
+            and controller.textRevision != rev_before,
+            controller.selectedTranslationText,
+        )
+    if source_editor is not None:
+        source_editor.setProperty("text", "Smoke source")
+        _wait(80)
+        check(
+            "source editor writes selected block",
+            controller.selectedSourceText == "Smoke source"
+            and controller._find_block(0).source_lines == ["Smoke source"],
+            controller.selectedSourceText,
+        )
+    rev_style = controller.textRevision
+    controller.setSelectedFontFamily("SimSun")
+    controller.setSelectedFontSize(41)
+    controller.setSelectedBold(True)
+    controller.setSelectedItalic(True)
+    controller.setSelectedUnderline(True)
+    controller.setSelectedStrikeout(True)
+    controller.setSelectedVertical(True)
+    controller.setSelectedAlignment(2)
+    controller.setSelectedLineSpacing(1.5)
+    controller.setSelectedLetterSpacing(1.15)
+    controller.setSelectedLineSpacingType(1)
+    controller.setSelectedTextColor("#112233")
+    _wait(100)
+    blk0 = controller._find_block(0)
+    check(
+        "format slots update selected block",
+        blk0.font_family == "SimSun"
+        and abs(blk0.font_size - 41.0) < 1e-6
+        and blk0.font_weight >= 600
+        and blk0.italic
+        and blk0.underline
+        and blk0.strikeout
+        and blk0.vertical
+        and blk0.alignment == 2
+        and abs(blk0.line_spacing - 1.5) < 1e-6
+        and abs(blk0.letter_spacing - 1.15) < 1e-6
+        and blk0.line_spacing_type == 1
+        and blk0.frgb == (17, 34, 51)
+        and controller.textRevision > rev_style
+        and controller.canUndo,
+        f"family={blk0.font_family} size={blk0.font_size} weight={blk0.font_weight} align={blk0.alignment} rgb={blk0.frgb}",
+    )
+    align_right = find_item(window, "alignRightButton")
+    if align_right is not None:
+        controller.setSelectedAlignment(0)
+        _wait(80)
+        _click_item(window, align_right)
+        check("alignment button writes selected block", controller.selectedAlignment == 2, f"align={controller.selectedAlignment}")
+    controller.selectBlockOnly(0)
+    controller.clickBlock(1, True)
+    controller.setSelectedAlignment(0)
+    _wait(80)
+    check(
+        "multi-select format applies to all selected",
+        controller._find_block(0).alignment == 0 and controller._find_block(1).alignment == 0,
+        f"a0={controller._find_block(0).alignment} a1={controller._find_block(1).alignment}",
+    )
+    controller.selectBlockOnly(1)
+    _wait(100)
+    check(
+        "selection switch refreshes panel",
+        trans_editor is not None
+        and trans_editor.property("text") == controller.selectedTranslationText
+        and controller.selectedTranslationText == "这是测试文本",
+        f"text={trans_editor.property('text') if trans_editor is not None else None}",
+    )
+    controller.selectBlockOnly(0)
+    _wait(80)
+
+    # 11. module dropdowns enumerate the real lazy registry
+    from .settings_common import module_registry
+
+    registry_ok = True
+    registry_details = []
+    for kind in ("textdetector", "ocr", "inpainter", "translator"):
+        options = controller.moduleOptions(kind)
+        registry = module_registry(kind)
+        keys = set(registry.module_dict.keys()) if registry is not None else set()
+        if not keys or not keys.issubset(set(options)):
+            registry_ok = False
+        registry_details.append(f"{kind}={len(options)}")
+    check(
+        "module options come from registry",
+        registry_ok,
+        ", ".join(registry_details),
+    )
+    old_translator = controller.translatorName
+    new_choice = next(
+        (k for k in controller.moduleOptions("translator") if k != old_translator),
+        "",
+    )
+    module_signals: list[str] = []
+    controller.modulesChanged.connect(lambda: module_signals.append("changed"))
+    controller.setModuleChoice("translator", new_choice)
+    check(
+        "module choice syncs pcfg without persisting",
+        bool(new_choice)
+        and controller.translatorName == new_choice
+        and str(pcfg.module.translator) == new_choice
+        and bool(module_signals)
+        and not controller._persist,
+        f"choice={new_choice} pcfg={pcfg.module.translator} signals={len(module_signals)}",
+    )
+    controller.setModuleChoice("translator", old_translator)
+
+    # 12. drawing panel slider/tool state is wired to the controller
+    controller.setPaintMode(True)
+    _wait(100)
+    controller.setDrawingTool("rect")
+    controller.setMaskOpacity(75)
+    _wait(100)
+    mask_slider = find_item(window, "maskOpacitySlider")
+    check(
+        "drawing panel state syncs controller",
+        controller.drawingTool == "rect"
+        and controller.maskOpacity == 75
+        and int(pcfg.drawpanel.current_tool) == 3
+        and abs(float(pcfg.mask_transparency) - 0.75) < 1e-6
+        and mask_slider is not None
+        and int(round(float(mask_slider.property("value")))) == 75,
+        f"tool={controller.drawingTool} mask={controller.maskOpacity}",
+    )
+    controller.setDrawingTool("hand")
+    controller.setMaskOpacity(0)
+    controller.setTextEditMode(True)
+    _wait(80)
+
+    # 13. global search across pages (source / translation) + result jump
+    controller.setSearchPanelVisible(True)
+    _wait(120)
+    search_input = find_item(window, "searchInput")
+    check("search panel input exists", search_input is not None)
+    if search_input is not None:
+        search_input.setProperty("text", "第二页")
+        _wait(120)
+        check(
+            "search input drives cross-page query",
+            controller.searchQuery == "第二页"
+            and controller.searchResultCount >= 1
+            and controller.searchResults()[0]["pageIndex"] == 1,
+            f"count={controller.searchResultCount}",
+        )
+    controller.searchText("Smoke 译文")
+    search_hits = controller.searchResults()
+    check(
+        "search matches edited translation across pages",
+        len(search_hits) == 1
+        and search_hits[0]["pageIndex"] == 0
+        and search_hits[0]["blockId"] == 0
+        and search_hits[0]["matchField"] == "translation",
+        str(search_hits[:1]),
+    )
+    jumped = bool(search_hits) and controller.openSearchResult(
+        search_hits[0]["pageIndex"], search_hits[0]["blockId"]
+    )
+    _wait(120)
+    check(
+        "search result jumps to page and selects block",
+        jumped
+        and controller.currentPageIndex == 0
+        and controller.selectedBlockCount == 1
+        and controller.selectedBlockId == 0,
+        f"page={controller.currentPageIndex} selected={controller.selectedBlockCount}",
+    )
+    controller.setSearchQuery("")
+    controller.setSearchPanelVisible(False)
+    _wait(80)
+
+    # 14. save-as / reload / unknown-field preservation / txt export roundtrip
+    tmp_root = Path(tempfile.mkdtemp(prefix="smoke_", dir=str(ROOT / "tmp" / "mainshell_agent")))
+    try:
+        save_dir = tmp_root / "saved_proj"
+        saved_ok = controller.saveProjectAs(str(save_dir))
+        saved_json = save_dir / "imgtrans_saved_proj.json"
+        check(
+            "save project as copies project and clears unsaved",
+            saved_ok
+            and saved_json.is_file()
+            and (save_dir / "page_001.png").is_file()
+            and controller.projectPath == str(save_dir)
+            and "unsaved" not in controller.titleText,
+            f"ok={saved_ok} json={saved_json.is_file()} title={controller.titleText}",
+        )
+        payload = json.loads(saved_json.read_text(encoding="utf-8")) if saved_json.is_file() else {}
+        saved_blk0 = payload.get("pages", {}).get("page_001.png", [{}])[0]
+        saved_ff = saved_blk0.get("fontformat", {}) if isinstance(saved_blk0, dict) else {}
+        check(
+            "saved project contains text/style/geometry changes",
+            saved_blk0.get("translation") == "Smoke 译文"
+            and saved_blk0.get("text") == ["Smoke source"]
+            and saved_ff.get("font_family") == "SimSun"
+            and saved_ff.get("font_size") == 41
+            and int(saved_ff.get("font_weight", 0)) >= 600
+            and saved_ff.get("italic") is True
+            and saved_ff.get("vertical") is True
+            and saved_ff.get("frgb") == [17, 34, 51]
+            and saved_blk0.get("xyxy") == [120, 120, 610, 320]
+            and payload.get("current_img") == "page_001.png",
+            f"trans={saved_blk0.get('translation')!r} ff={saved_ff}",
+        )
+
+        # Inject unknown fields into the saved project JSON, reload, edit, save
+        # back to the same path to verify preservation and atomic replacement.
+        if saved_json.is_file():
+            payload["unknown_top"] = {"keep": True}
+            payload["not_found_pages"] = {"ghost.png": [{"xyxy": [1, 2, 3, 4], "text": ["ghost"]}]}
+            payload["pages"]["ghost.png"] = [{"xyxy": [1, 2, 3, 4], "text": ["ghost"], "translation": "ghost"}]
+            payload["pages"]["page_001.png"][0]["unknown_block"] = "stay"
+            payload["pages"]["page_001.png"][0]["fontformat"]["unknown_ff"] = [1, 2]
+            saved_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        reloaded = controller.loadProject(str(save_dir))
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        reloaded_fields_ok = (
+            reloaded
+            and controller.selectedTranslationText == "Smoke 译文"
+            and controller.selectedFontFamily == "SimSun"
+            and abs(controller.selectedFontSize - 41.0) < 1e-6
+            and controller.selectedBold
+            and controller.selectedTextColor == "#112233"
+        )
+        check("reload project restores text and style", reloaded_fields_ok)
+        controller.setSelectedTranslationText("Smoke 保存回写")
+        saved_again = controller.saveProject()
+        after_payload = json.loads(saved_json.read_text(encoding="utf-8")) if saved_json.is_file() else {}
+        after_blk0 = after_payload.get("pages", {}).get("page_001.png", [{}])[0]
+        after_ff = after_blk0.get("fontformat", {}) if isinstance(after_blk0, dict) else {}
+        leftovers = list(save_dir.glob("*.tmp")) + list(save_dir.glob(".*.tmp"))
+        check(
+            "save project preserves unknown fields and writes atomically",
+            saved_again
+            and "unsaved" not in controller.titleText
+            and after_payload.get("unknown_top") == {"keep": True}
+            and after_payload.get("not_found_pages") == payload.get("not_found_pages")
+            and after_payload.get("pages", {}).get("ghost.png") == payload.get("pages", {}).get("ghost.png")
+            and after_blk0.get("unknown_block") == "stay"
+            and after_ff.get("unknown_ff") == [1, 2]
+            and after_blk0.get("translation") == "Smoke 保存回写"
+            and not leftovers,
+            f"saved={saved_again} leftovers={leftovers} trans={after_blk0.get('translation')!r}",
+        )
+
+        src_txt = tmp_root / "export_source.txt"
+        trans_txt = tmp_root / "export_translation.txt"
+        src_ok = controller.exportSourceTxtTo(str(src_txt))
+        trans_ok = controller.exportTranslationTxtTo(str(trans_txt))
+        src_content = src_txt.read_text(encoding="utf-8") if src_txt.is_file() else ""
+        trans_content = trans_txt.read_text(encoding="utf-8") if trans_txt.is_file() else ""
+        check(
+            "export source/translation txt",
+            src_ok
+            and trans_ok
+            and "### page_001.png" in src_content
+            and "1. Smoke source" in src_content
+            and "### page_003.png" in src_content
+            and "1. Smoke 保存回写" in trans_content
+            and "### page_002.png" in trans_content,
+            f"src={src_ok} trans={trans_ok} len={len(src_content)}/{len(trans_content)}",
+        )
+
+        # 15. real mask drawing: brush/eraser/rect, overlay, persist + reload,
+        #     unified mask/geometry/text undo-redo, TXT import roundtrip, open image
+        from PySide6.QtGui import QImage as _QImage
+
+        mask_project = tmp_root / "mask_proj"
+        mask_saved = controller.saveProjectAs(str(mask_project))
+        controller.selectPage(0)
+        controller.setPaintMode(True)
+        controller.setDrawingTool("inpaint")
+        # The legacy mask-persistence block below exercises raw painting; the
+        # interactive auto-inpaint path is covered separately in 19h.
+        controller.setAutoInpaintEnabled(False)
+        controller.setBrushSize(30)
+        controller.setBrushShape("circle")
+        controller.setMaskColor("#ff00aa")
+        controller.setMaskOpacity(60)
+        _wait(120)
+        mask_file = Path(controller.maskPathForPage(0))
+        original_path = mask_project / "page_001.png"
+        original_bytes = original_path.read_bytes() if original_path.is_file() else b""
+        check(
+            "mask path follows legacy project mask/ layout",
+            mask_saved and mask_file == mask_project / "mask" / "page_001.png",
+            str(mask_file),
+        )
+
+        rev_before = controller.maskRevision
+        brush_ok = controller.paintMaskStroke([[100, 100], [220, 180]], 30.0, False, "circle")
+        brush_px = controller.maskPixelValue(160, 140)
+        brush_file_px = (
+            _QImage(str(mask_file)).pixelColor(160, 140).red()
+            if mask_file.is_file()
+            else -1
+        )
+        preview_img = controller.mask_preview_image()
+        mask_item = find_item(window, "maskImage")
+        check(
+            "brush stroke paints mask, saves PNG and updates overlay",
+            brush_ok
+            and brush_px == 255
+            and brush_file_px == 255
+            and controller.maskRevision > rev_before
+            and controller.maskImageUrl.startswith("image://mask/")
+            and not preview_img.isNull()
+            and preview_img.pixelColor(160, 140).alpha() == 255
+            and mask_item is not None
+            and "image://mask/" in str(mask_item.property("source")),
+            f"px={brush_px} file={brush_file_px} url={controller.maskImageUrl}",
+        )
+        controller.undo()
+        undo_px = controller.maskPixelValue(160, 140)
+        undo_file_px = (
+            _QImage(str(mask_file)).pixelColor(160, 140).red()
+            if mask_file.is_file()
+            else -1
+        )
+        controller.redo()
+        redo_px = controller.maskPixelValue(160, 140)
+        check(
+            "brush stroke undo/redo restores in-memory and persisted mask",
+            undo_px == 0 and undo_file_px == 0 and redo_px == 255,
+            f"undo={undo_px} file={undo_file_px} redo={redo_px}",
+        )
+        erased_ok = controller.paintMaskStroke([[160, 140]], 50.0, True, "circle")
+        erased_px = controller.maskPixelValue(160, 140)
+        controller.undo()
+        erase_undo_px = controller.maskPixelValue(160, 140)
+        check(
+            "eraser clears mask pixels and is undoable",
+            erased_ok and erased_px == 0 and erase_undo_px == 255,
+            f"px={erased_px} undo={erase_undo_px}",
+        )
+
+        controller.setDrawingTool("rect")
+        controller.requestFitToWindow()
+        _wait(140)
+        if canvas is not None:
+            zoom = float(canvas.property("zoom"))
+            pan_x = float(canvas.property("panX"))
+            pan_y = float(canvas.property("panY"))
+
+            def page_to_scene(px: float, py: float) -> QPointF:
+                return canvas.mapToScene(QPointF(px * zoom + pan_x, py * zoom + pan_y))
+
+            start = page_to_scene(300, 300)
+            mid = page_to_scene(360, 355)
+            end = page_to_scene(420, 410)
+            before_rect_px = controller.maskPixelValue(360, 355)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(start.x()), round(start.y())),
+            )
+            _wait(50)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    mid,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(50)
+            live_preview = bool(canvas.property("maskPreviewActive"))
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    end,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(50)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(end.x()), round(end.y())),
+            )
+            _wait(140)
+            rect_px = controller.maskPixelValue(360, 355)
+            preview_cleared = not bool(canvas.property("maskPreviewActive"))
+            check(
+                "canvas rectangle drag paints mask with live preview",
+                live_preview
+                and preview_cleared
+                and before_rect_px == 0
+                and rect_px == 255,
+                f"preview={live_preview}/{preview_cleared} before={before_rect_px} after={rect_px}",
+            )
+
+            controller.setDrawingTool("inpaint")
+            _wait(80)
+            b_start = page_to_scene(520, 500)
+            b_mid = page_to_scene(550, 520)
+            b_end = page_to_scene(580, 540)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(b_start.x()), round(b_start.y())),
+            )
+            _wait(50)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    b_mid,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(50)
+            brush_preview = bool(canvas.property("maskPreviewActive"))
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    b_end,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(50)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(b_end.x()), round(b_end.y())),
+            )
+            _wait(140)
+            brush_drag_px = controller.maskPixelValue(550, 520)
+            check(
+                "canvas brush drag paints mask with live preview",
+                brush_preview and brush_drag_px == 255,
+                f"preview={brush_preview} px={brush_drag_px}",
+            )
+
+        pre_clear_px = controller.maskPixelValue(360, 355)
+        clear_ok = controller.clearMask()
+        cleared_px = controller.maskPixelValue(360, 355)
+        controller.undo()  # restore painted mask for persistence check
+        restored_clear_px = controller.maskPixelValue(360, 355)
+        check(
+            "clear mask empties page mask and undo restores",
+            clear_ok and pre_clear_px == 255 and cleared_px == 0 and restored_clear_px == 255,
+            f"pre={pre_clear_px} cleared={cleared_px} undo={restored_clear_px}",
+        )
+
+        controller.saveMask()
+        reload_mask = controller.loadProject(str(mask_project))
+        _wait(120)
+        controller.selectPage(0)
+        reload_px = controller.maskPixelValue(360, 355)
+        reload_brush_px = controller.maskPixelValue(160, 140)
+        reload_file = _QImage(str(mask_file))
+        check(
+            "mask persists under mask/ and reloads without touching original image",
+            reload_mask
+            and mask_file.is_file()
+            and reload_px == 255
+            and reload_brush_px == 255
+            and not reload_file.isNull()
+            and reload_file.pixelColor(360, 355).red() == 255
+            and original_path.is_file()
+            and original_path.read_bytes() == original_bytes,
+            f"reload={reload_mask} px={reload_px}/{reload_brush_px}",
+        )
+
+        # Text/style edits ride the same unified undo stack as geometry/mask.
+        controller.setAutoInpaintEnabled(True)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        _wait(100)
+        blk0 = controller._find_block(0)
+        trans_before = blk0.translation
+        size_before = blk0.font_size
+        color_before = blk0.frgb
+        stack_empty_after_load = not controller.canUndo
+        controller.setSelectedTranslationText("Undo Translation")
+        controller.setSelectedFontSize(52)
+        controller.setSelectedTextColor("#224466")
+        edit_applied = (
+            blk0.translation == "Undo Translation"
+            and abs(blk0.font_size - 52.0) < 1e-6
+            and blk0.frgb == (34, 68, 102)
+        )
+        controller.undo()
+        undo_color_ok = (
+            blk0.frgb == color_before
+            and abs(blk0.font_size - 52.0) < 1e-6
+            and blk0.translation == "Undo Translation"
+        )
+        controller.undo()
+        undo_size_ok = (
+            abs(blk0.font_size - size_before) < 1e-6
+            and blk0.translation == "Undo Translation"
+        )
+        controller.undo()
+        undo_text_ok = blk0.translation == trans_before
+        controller.redo()
+        redo_text_ok = blk0.translation == "Undo Translation"
+        controller.redo()
+        redo_size_ok = abs(blk0.font_size - 52.0) < 1e-6
+        controller.redo()
+        redo_color_ok = blk0.frgb == (34, 68, 102)
+        check(
+            "text and style edits undo/redo on unified stack",
+            stack_empty_after_load
+            and edit_applied
+            and undo_color_ok
+            and undo_size_ok
+            and undo_text_ok
+            and redo_text_ok
+            and redo_size_ok
+            and redo_color_ok,
+            f"trans={blk0.translation!r} size={blk0.font_size} rgb={blk0.frgb}",
+        )
+
+        xy_before = list(blk0.xyxy)
+        controller.commitBlockMove(7.5, 0.0)
+        moved_xy = list(blk0.xyxy)
+        controller.setSelectedTranslationText("After Move Text")
+        controller.undo()
+        text_after_undo = blk0.translation
+        controller.undo()
+        xy_after_undo = list(blk0.xyxy)
+        check(
+            "text and geometry share one undo stack",
+            abs(moved_xy[0] - xy_before[0]) > 1e-6
+            and abs(moved_xy[1] - xy_before[1]) < 1e-6
+            and text_after_undo == "Undo Translation"
+            and all(abs(xy_after_undo[i] - xy_before[i]) < 1e-6 for i in range(4)),
+            f"moved={moved_xy} text={text_after_undo!r} xy={xy_after_undo}",
+        )
+
+        # TXT export -> mutate in memory -> import restores all pages and saves.
+        # Legacy dump_txt flattens newlines to spaces, so roundtrip expectation
+        # is the flattened translation text.
+        def _flatten_translation(text: str) -> str:
+            return (
+                str(text)
+                .strip()
+                .replace("\r\n", " ")
+                .replace("\n", " ")
+                .replace("\r", " ")
+            )
+
+        expected_page0 = _flatten_translation(controller._pages[0].blocks[0].translation)
+        expected_page1 = _flatten_translation(controller._pages[1].blocks[0].translation)
+        roundtrip_txt = tmp_root / "roundtrip_translation.txt"
+        roundtrip_export = controller.exportTranslationTxtTo(str(roundtrip_txt))
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        controller.setSelectedTranslationText("MUTATED A")
+        controller.selectPage(1)
+        controller.selectBlockOnly(0)
+        controller.setSelectedTranslationText("MUTATED B")
+        roundtrip_import = controller.importTranslationTxt(str(roundtrip_txt))
+        _wait(100)
+        restored_page0 = controller._pages[0].blocks[0].translation
+        restored_page1 = controller._pages[1].blocks[0].translation
+        saved_json_path = (
+            Path(controller._project_json_path)
+            if controller._project_json_path
+            else mask_project / "imgtrans_mask_proj.json"
+        )
+        saved_txt_payload = (
+            json.loads(saved_json_path.read_text(encoding="utf-8"))
+            if saved_json_path.is_file()
+            else {}
+        )
+        saved_txt_page1 = saved_txt_payload.get("pages", {}).get("page_002.png", [{}])[0]
+        check(
+            "translation TXT export/import roundtrip restores and persists",
+            roundtrip_export
+            and roundtrip_import
+            and restored_page0 == expected_page0
+            and restored_page1 == expected_page1
+            and "matched successfully" in controller.importMessage
+            and not controller.canUndo
+            and saved_txt_page1.get("translation") == expected_page1,
+            f"import={roundtrip_import} p0={restored_page0!r} p1={restored_page1!r} msg={controller.importMessage[:40]!r}",
+        )
+
+        # Open Image creates a temporary project and loads the selected image.
+        single_image = tmp_root / "open_single.png"
+        probe = _QImage(120, 90, _QImage.Format.Format_RGB32)
+        probe.fill(Qt.GlobalColor.white)
+        probe_ok = probe.save(str(single_image))
+        open_ok = bool(probe_ok) and controller.openImageFile(str(single_image))
+        _wait(100)
+        opened_project_path = controller.projectPath
+        opened_ok = (
+            open_ok
+            and controller.projectOpen
+            and controller.pageCount == 1
+            and controller.currentPageName == "open_single.png"
+            and (Path(opened_project_path) / "open_single.png").is_file()
+        )
+        check(
+            "open image creates temp project and loads it",
+            opened_ok,
+            f"ok={open_ok} pages={controller.pageCount} page={controller.currentPageName}",
+        )
+        if open_ok and opened_project_path:
+            shutil.rmtree(opened_project_path, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+    # 16. Tools/Help menu dialogs: about, normalize breaks, whole-book align,
+    #     path reorder, pair no-text, workbench merge / simple background fill.
+    feature_root = Path(tempfile.mkdtemp(prefix="smoke_tools_", dir=str(ROOT / "tmp" / "mainshell_agent")))
+    try:
+        import numpy as np
+        from PIL import Image
+
+        tools_project = feature_root / "tools_project"
+        MainWindowController.generate_demo_project(tools_project)
+        controller.loadProject(str(tools_project))
+        _wait(100)
+
+        # 16a. every Tools/Help action opens a real QML dialog window
+        dialog_specs = [
+            ("about", "aboutWindow", "aboutVersionText"),
+            ("normalize_breaks", "normalizeBreaksWindow", "normalizeAllPages"),
+            ("whole_book_align", "wholeBookAlignWindow", "alignTargetField"),
+            ("path_reorder", "pathReorderWindow", "pathReorderStrokeArea"),
+            ("pair_no_text", "pairNoTextWindow", "pairOpenFolderButton"),
+            ("workbench_merge", "workbenchMergeWindow", "workbenchMergeList"),
+            ("workbench_simple_inpaint", "workbenchSimpleInpaintWindow", "workbenchSimpleInpaintList"),
+        ]
+        dialog_windows: dict[str, QQuickWindow | None] = {}
+        dialog_ok = True
+        dialog_detail = []
+        for action_id, object_name, inner_name in dialog_specs:
+            controller.triggerAction(action_id)
+            _wait(140)
+            win = ctx.find_child_window(object_name)
+            item = find_item(win, inner_name) if win is not None else None
+            dialog_windows[object_name] = win
+            ok = win is not None and win.isVisible() and item is not None
+            if not ok:
+                dialog_ok = False
+                dialog_detail.append(f"{action_id}: win={win is not None} item={item is not None}")
+        check("Tools/Help dialogs open with real QML content", dialog_ok, "; ".join(dialog_detail))
+        about_win = dialog_windows.get("aboutWindow")
+        if about_win is not None:
+            version_item = find_item(about_win, "aboutVersionText")
+            commit_item = find_item(about_win, "aboutCommitText")
+            branch_item = find_item(about_win, "aboutBranchText")
+            check(
+                "about dialog shows version/branch/commit",
+                bool(controller.appVersion)
+                and bool(controller.appCommit)
+                and bool(controller.appBranch)
+                and version_item is not None
+                and version_item.property("text") == controller.appVersion
+                and commit_item is not None
+                and commit_item.property("text") == controller.appCommit
+                and branch_item is not None
+                and branch_item.property("text") == controller.appBranch,
+                f"v={controller.appVersion} c={controller.appCommit} b={controller.appBranch}",
+            )
+        for object_name in list(dialog_windows):
+            win = dialog_windows.get(object_name)
+            if win is not None:
+                win.close()
+        _wait(80)
+
+        # 16b. Normalize Breaks: non-vertical blocks across pages + squeeze undo
+        p0b0 = controller._pages[0].blocks[0]
+        p0v = controller._pages[0].blocks[1]
+        p1b0 = controller._pages[1].blocks[0]
+        orig_trans = p0b0.translation
+        orig_xy = list(p0b0.xyxy)
+        vert_before = p0v.translation
+        norm_msg = controller.applyNormalizeBreaks(True, [], "space", True)
+        after_norm_trans = p0b0.translation
+        after_norm_xy = list(p0b0.xyxy)
+        norm_ok = (
+            after_norm_trans == "你好， 最近好吗？"
+            and p1b0.translation == "第二页 翻译演示"
+            and p0v.translation == vert_before
+            and after_norm_xy != orig_xy
+            and (after_norm_xy[2] - after_norm_xy[0]) < (orig_xy[2] - orig_xy[0])
+            and "2" in norm_msg
+            and controller.canUndo
+        )
+        controller.undo()
+        undo_norm_ok = (
+            p0b0.translation == orig_trans
+            and all(abs(p0b0.xyxy[i] - orig_xy[i]) < 1e-6 for i in range(4))
+        )
+        controller.redo()
+        redo_norm_ok = (
+            p0b0.translation == after_norm_trans
+            and all(abs(p0b0.xyxy[i] - after_norm_xy[i]) < 1e-6 for i in range(4))
+        )
+        check(
+            "normalize breaks edits non-vertical blocks, squeezes and undoes",
+            norm_ok and undo_norm_ok and redo_norm_ok,
+            f"msg={norm_msg!r} text={after_norm_trans!r} xy={after_norm_xy}",
+        )
+
+        # 16c. Whole-book alignment: page range, axis/edge, multi-page undo/redo
+        controller.loadProject(str(tools_project))
+        _wait(80)
+        before_pages = [
+            [list(blk.xyxy) for blk in page.blocks] for page in controller._pages
+        ]
+        default_target = controller.alignDefaultTarget("y", "top")
+        aligned_count = controller.applyWholeBookAlign(True, 0, 2, "y", "top", 100.0)
+        aligned_ok = (
+            default_target == 420
+            and aligned_count == 6
+            and all(
+                abs(blk.xyxy[1] - 100.0) < 1e-6
+                for page in controller._pages
+                for blk in page.blocks
+            )
+        )
+        controller.undo()
+        undo_align_ok = all(
+            all(
+                abs(controller._pages[pi].blocks[bi].xyxy[k] - before_pages[pi][bi][k]) < 1e-6
+                for k in range(4)
+            )
+            for pi in range(len(before_pages))
+            for bi in range(len(before_pages[pi]))
+        )
+        controller.redo()
+        redo_align_ok = all(
+            abs(blk.xyxy[1] - 100.0) < 1e-6
+            for page in controller._pages
+            for blk in page.blocks
+        )
+        controller.loadProject(str(tools_project))
+        _wait(80)
+        page0_before = [list(blk.xyxy) for blk in controller._pages[0].blocks]
+        page2_before = [list(blk.xyxy) for blk in controller._pages[2].blocks]
+        range_count = controller.applyWholeBookAlign(False, 1, 1, "x", "left", 120.0)
+        page1 = controller._pages[1].blocks
+        range_ok = (
+            range_count == 2
+            and all(abs(blk.xyxy[0] - 120.0) < 1e-6 for blk in page1)
+            and [list(blk.xyxy) for blk in controller._pages[0].blocks] == page0_before
+            and [list(blk.xyxy) for blk in controller._pages[2].blocks] == page2_before
+        )
+        controller.undo()
+        range_undo_ok = [list(blk.xyxy) for blk in controller._pages[1].blocks] == before_pages[1]
+        check(
+            "whole-book align applies axis/edge/range and multi-page undo/redo",
+            aligned_ok and undo_align_ok and redo_align_ok and range_ok and range_undo_ok,
+            f"target={default_target} count={aligned_count}/{range_count}",
+        )
+
+        # 16d. Path reorder: stroke/order apply, undo/redo and save/reload
+        controller.loadProject(str(tools_project))
+        _wait(80)
+        original_ids = [blk.bid for blk in controller.current_blocks()]
+        controller.beginPathReorderStroke()
+        for bid in (2, 0, 1):
+            rect = controller.blockRect(bid)
+            controller.extendPathReorderStroke(
+                rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0
+            )
+        stroke_count = controller.finishPathReorderStroke()
+        stroke_order = list(controller.pathReorderOrder)
+        reorder_applied = controller.applyPathReorder()
+        after_order = [blk.bid for blk in controller.current_blocks()]
+        controller.undo()
+        undo_order = [blk.bid for blk in controller.current_blocks()]
+        controller.redo()
+        redo_order = [blk.bid for blk in controller.current_blocks()]
+        controller.saveProject()
+        controller.loadProject(str(tools_project))
+        _wait(80)
+        reloaded_translations = [blk.translation for blk in controller.current_blocks()]
+        check(
+            "path reorder computes stroke order, writes back and persists",
+            stroke_count == 3
+            and stroke_order == [2, 0, 1]
+            and reorder_applied
+            and after_order == [2, 0, 1]
+            and undo_order == original_ids
+            and redo_order == [2, 0, 1]
+            and reloaded_translations == ["明天见！", "你好，\n最近好吗？", "这是测试文本"],
+            f"stroke={stroke_count}/{stroke_order} after={after_order} reload={reloaded_translations}",
+        )
+
+        # 16e. Pair no-text images: similarity pairing + import into notext/
+        notext_src = feature_root / "notext_src"
+        notext_src.mkdir()
+        candidate_by_page = {
+            "page_001.png": "b.png",
+            "page_002.png": "a.png",
+            "page_003.png": "c.png",
+        }
+        for page_name, candidate_name in candidate_by_page.items():
+            Image.open(tools_project / page_name).save(notext_src / candidate_name)
+        pair_count = controller.scanNoTextFolder(str(notext_src))
+        pair_map = {row["pageName"]: row["candidateName"] for row in controller.noTextPairs}
+        controller.triggerAction("pair_no_text")
+        _wait(120)
+        pair_win = ctx.find_child_window("pairNoTextWindow")
+        pair_list = find_item(pair_win, "pairNoTextList") if pair_win is not None else None
+        pair_list_count = int(pair_list.property("count")) if pair_list is not None else -1
+        if pair_win is not None:
+            pair_win.close()
+        pair_msg = controller.applyNoTextPairs([0, 1, 2])
+        notext_dir = tools_project / "notext"
+        copied_ok = all(
+            (notext_dir / page_name).is_file()
+            and (notext_dir / page_name).read_bytes()
+            == (notext_src / candidate_name).read_bytes()
+            for page_name, candidate_name in candidate_by_page.items()
+        )
+        check(
+            "pair no-text pairs by similarity and imports matched images",
+            pair_count == 3
+            and pair_map == candidate_by_page
+            and pair_list_count == 3
+            and copied_ok
+            and "3" in pair_msg,
+            f"count={pair_count} map={pair_map} list={pair_list_count} msg={pair_msg!r}",
+        )
+
+        # 16f. Workbench merge: plan rows, apply, undo/redo and persisted merge
+        merge_proj = feature_root / "merge_proj"
+        merge_proj.mkdir()
+        (merge_proj / "inpainted").mkdir()
+        (merge_proj / "mask").mkdir()
+        Image.new("RGB", (400, 400), (240, 240, 240)).save(merge_proj / "p1.png")
+        merge_blocks = [
+            {
+                "xyxy": [50, 50, 200, 80],
+                "text": ["line one"],
+                "translation": "T1",
+                "src_is_vertical": False,
+                "fontformat": {"vertical": False},
+            },
+            {
+                "xyxy": [50, 85, 200, 115],
+                "text": ["line two"],
+                "translation": "T2",
+                "src_is_vertical": False,
+                "fontformat": {"vertical": False},
+            },
+            {
+                "xyxy": [250, 250, 360, 300],
+                "text": ["other"],
+                "translation": "T3",
+                "src_is_vertical": False,
+                "fontformat": {"vertical": False},
+            },
+        ]
+        merge_json = {
+            "directory": str(merge_proj),
+            "current_img": "p1.png",
+            "pages": {"p1.png": merge_blocks},
+        }
+        (merge_proj / "imgtrans_merge_proj.json").write_text(
+            json.dumps(merge_json, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        controller.loadProject(str(merge_proj))
+        _wait(80)
+        controller.planWorkbenchMerge()
+        merge_rows = controller.workbenchMergeRows
+        merge_win = None
+        controller.triggerAction("workbench_merge")
+        _wait(120)
+        merge_win = ctx.find_child_window("workbenchMergeWindow")
+        merge_list = find_item(merge_win, "workbenchMergeList") if merge_win is not None else None
+        merge_list_count = int(merge_list.property("count")) if merge_list is not None else -1
+        if merge_win is not None:
+            merge_win.close()
+        merge_msg = controller.applyWorkbenchMerge([merge_rows[0]["key"]], True)
+        merged_blocks = controller.current_blocks()
+        merged_ok = (
+            len(merge_rows) == 1
+            and merge_list_count == 1
+            and len(merged_blocks) == 2
+            and merged_blocks[0].source_lines == ["line one", "line two"]
+            and merged_blocks[0].translation == "T1\nT2"
+            and all(abs(merged_blocks[0].xyxy[i] - [50, 50, 200, 115][i]) < 1e-6 for i in range(4))
+        )
+        controller.undo()
+        merge_undo_ok = (
+            len(controller.current_blocks()) == 3
+            and [blk.translation for blk in controller.current_blocks()] == ["T1", "T2", "T3"]
+        )
+        controller.redo()
+        merge_redo_ok = (
+            len(controller.current_blocks()) == 2
+            and controller.current_blocks()[0].translation == "T1\nT2"
+        )
+        controller.saveProject()
+        saved_merge = json.loads(
+            (merge_proj / "imgtrans_merge_proj.json").read_text(encoding="utf-8")
+        )
+        saved_merge_blocks = saved_merge.get("pages", {}).get("p1.png", [])
+        controller.loadProject(str(merge_proj))
+        _wait(80)
+        reloaded_merge_ok = (
+            len(saved_merge_blocks) == 2
+            and saved_merge_blocks[0].get("translation") == "T1\nT2"
+            and saved_merge_blocks[0].get("text") == ["line one", "line two"]
+            and saved_merge_blocks[0].get("merged") is True
+            and len(controller.current_blocks()) == 2
+            and controller.current_blocks()[0].source_lines == ["line one", "line two"]
+        )
+        check(
+            "workbench merge plans, merges, undoes and persists",
+            merged_ok and merge_undo_ok and merge_redo_ok and reloaded_merge_ok and "1" in merge_msg,
+            f"rows={len(merge_rows)} list={merge_list_count} msg={merge_msg!r} saved={saved_merge_blocks[:1]}",
+        )
+
+        # 16g. Workbench simple background fill: plan, fill inpainted layer, undo/redo
+        inpaint_proj = feature_root / "inpaint_proj"
+        inpaint_proj.mkdir()
+        (inpaint_proj / "inpainted").mkdir()
+        (inpaint_proj / "mask").mkdir()
+        source_arr = np.full((300, 300, 3), 255, dtype=np.uint8)
+        source_arr[100:140, 80:220] = 0
+        Image.fromarray(source_arr).save(inpaint_proj / "p1.png")
+        mask_arr = np.zeros((300, 300), dtype=np.uint8)
+        mask_arr[95:145, 75:225] = 255
+        Image.fromarray(mask_arr, "L").save(inpaint_proj / "mask" / "p1.png")
+        inpaint_json = {
+            "directory": str(inpaint_proj),
+            "current_img": "p1.png",
+            "pages": {
+                "p1.png": [
+                    {
+                        "xyxy": [70, 90, 230, 150],
+                        "text": ["txt"],
+                        "translation": "t",
+                        "fontformat": {"vertical": False},
+                    }
+                ]
+            },
+        }
+        (inpaint_proj / "imgtrans_inpaint_proj.json").write_text(
+            json.dumps(inpaint_json, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        controller.loadProject(str(inpaint_proj))
+        _wait(80)
+        controller.planWorkbenchSimpleInpaint()
+        simple_rows = controller.workbenchSimpleRows
+        controller.triggerAction("workbench_simple_inpaint")
+        _wait(120)
+        simple_win = ctx.find_child_window("workbenchSimpleInpaintWindow")
+        simple_list = (
+            find_item(simple_win, "workbenchSimpleInpaintList")
+            if simple_win is not None
+            else None
+        )
+        simple_list_count = int(simple_list.property("count")) if simple_list is not None else -1
+        if simple_win is not None:
+            simple_win.close()
+        simple_msg = controller.applyWorkbenchSimpleInpaint([simple_rows[0]["key"]])
+        out_path = inpaint_proj / "inpainted" / "p1.png"
+        filled_arr = np.array(Image.open(out_path)) if out_path.is_file() else None
+        simple_ok = (
+            len(simple_rows) == 1
+            and simple_rows[0]["simple"] == 1
+            and simple_list_count == 1
+            and filled_arr is not None
+            and np.all(filled_arr[100:140, 80:220] > 200)
+            and controller._pages[0].base_path == str(out_path)
+        )
+        controller.undo()
+        simple_undo_ok = (
+            not out_path.exists()
+            and controller._pages[0].base_path == str(inpaint_proj / "p1.png")
+        )
+        controller.redo()
+        simple_redo_ok = out_path.is_file() and controller._pages[0].base_path == str(out_path)
+        check(
+            "workbench simple fill plans, fills layer, undoes and redoes",
+            simple_ok and simple_undo_ok and simple_redo_ok and "1" in simple_msg,
+            f"rows={len(simple_rows)} list={simple_list_count} msg={simple_msg!r} exists={out_path.is_file()}",
+        )
+    finally:
+        shutil.rmtree(feature_root, ignore_errors=True)
+
+    # 17. Full FontFormat data model: effects/transforms/bubble roundtrip,
+    #     non-empty rendering, history jump, and per-block multi-select rich text.
+    fmt_root = Path(tempfile.mkdtemp(prefix="smoke_format_", dir=str(ROOT / "tmp" / "mainshell_agent")))
+    try:
+        import numpy as _np
+
+        fmt_proj = fmt_root / "fmt_proj"
+        MainWindowController.generate_demo_project(fmt_proj)
+        fmt_json = fmt_proj / "imgtrans_fmt_proj.json"
+        fmt_payload = json.loads(fmt_json.read_text(encoding="utf-8"))
+        fmt_blocks = fmt_payload["pages"]["page_001.png"]
+        fmt_blocks[0]["translation"] = "Alpha 文本"
+        fmt_blocks[1]["translation"] = "Beta 文本"
+        fmt_blocks[2]["translation"] = "Gamma 文本"
+        fmt_blocks[0]["bubble"] = {
+            "shape": "ellipse",
+            "fill": "#ffe066",
+            "border": True,
+            "border_width": 3,
+            "border_color": "#112233",
+            "tail": {"angle": 180.0, "length": 0.4, "width": 0.3},
+            "region": [6, 4, 320, 180],
+        }
+        fmt_blocks[0]["bubble_shape"] = {
+            "frame": [120, 120, 490, 200],
+            "nodes": [
+                [0, 0, 0, 0, 0, 0],
+                [1, 0, 1, 0, 0.3, 0],
+                [1, 1, 1, 1, 1, 1],
+                [0, 1, 0, 1, 0, 1],
+            ],
+        }
+        fmt_blocks[0]["bubble_layout"] = True
+        fmt_blocks[0]["bubble_group"] = "0123456789abcdef0123456789abcdef"
+        fmt_blocks[0]["fontformat"].update(
+            {
+                "font_size": 32,
+                "gradient_enabled": True,
+                "gradient_start_color": [255, 0, 0],
+                "gradient_end_color": [0, 0, 255],
+                "gradient_angle": 35.0,
+                "gradient_size": 1.2,
+                "shadow_include_stroke": True,
+                "glyph_slant_angle": 14.0,
+                "text_effects": {
+                    "overall_opacity": 0.9,
+                    "effects": [
+                        {
+                            "effect_type": "shadow",
+                            "shadow_type": "drop",
+                            "angle": 45,
+                            "distance": 0.12,
+                            "blur": 0.2,
+                            "spread": 0.02,
+                            "paint": {"paint_type": "solid", "color": [10, 20, 30]},
+                        },
+                        {
+                            "effect_type": "stroke",
+                            "width": 0.08,
+                            "position": "outside",
+                            "paint": {"paint_type": "solid", "color": [255, 255, 255]},
+                        },
+                        {
+                            "effect_type": "glow",
+                            "glow_type": "outer",
+                            "size": 0.2,
+                            "spread": 0.02,
+                            "paint": {"paint_type": "solid", "color": [0, 200, 120]},
+                        },
+                        {
+                            "effect_type": "text_fill",
+                            "paint": {
+                                "paint_type": "linear_gradient",
+                                "stops": [
+                                    {"position": 0.0, "color": [255, 0, 0], "opacity": 1.0},
+                                    {"position": 1.0, "color": [0, 0, 255], "opacity": 1.0},
+                                ],
+                                "angle": 35.0,
+                                "scale": 2.4,
+                            },
+                        },
+                    ],
+                },
+                "text_transform": [
+                    {
+                        "transform_type": "projective",
+                        "horizontal_scale": 1.08,
+                        "vertical_scale": 1.0,
+                        "horizontal_slant": 8.0,
+                        "rotation_z": 12.0,
+                        "perspective": 0.1,
+                    },
+                    {"transform_type": "bend", "bend": 0.25},
+                    {
+                        "transform_type": "sine",
+                        "frequency_x": 2,
+                        "amplitude_x": 0.12,
+                        "phase_x": 0.25,
+                    },
+                    {
+                        "transform_type": "grid",
+                        "horizontal_divisions": 2,
+                        "vertical_divisions": 2,
+                        "interpolation": "bilinear",
+                        "control_points": [
+                            [0, 0], [0.5, 0.05], [1, 0],
+                            [0, 0.4], [0.5, 0.5], [1, 0.45],
+                            [0, 1], [0.5, 0.95], [1, 1],
+                        ],
+                    },
+                ],
+                "unknown_ff_keep": {"stays": True},
+            }
+        )
+        fmt_json.write_text(json.dumps(fmt_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        loaded_fmt = controller.loadProject(str(fmt_proj))
+        _wait(80)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        fmt_blk0 = controller._find_block(0)
+        effect_types_loaded = [e.effect_type for e in fmt_blk0.text_effects.effects]
+        transform_types_loaded = [t.transform_type for t in fmt_blk0.text_transform]
+        fields_loaded = (
+            loaded_fmt
+            and effect_types_loaded == ["shadow", "stroke", "glow", "text_fill"]
+            and transform_types_loaded == ["projective", "bend", "sine", "grid"]
+            and abs(fmt_blk0.glyph_slant_angle - 14.0) < 1e-6
+            and fmt_blk0.shadow_include_stroke
+            and fmt_blk0.gradient_enabled
+            and fmt_blk0.gradient_start_color == (255, 0, 0)
+            and fmt_blk0.gradient_end_color == (0, 0, 255)
+            and abs(fmt_blk0.gradient_angle - 35.0) < 1e-6
+            and abs(fmt_blk0.gradient_size - 1.2) < 1e-6
+            and isinstance(fmt_blk0.bubble, dict)
+            and fmt_blk0.bubble.get("shape") == "ellipse"
+            and fmt_blk0.bubble.get("region") == [6.0, 4.0, 320.0, 180.0]
+            and fmt_blk0.bubble_shape is not None
+            and fmt_blk0.bubble_layout
+            and fmt_blk0.bubble_group == "0123456789abcdef0123456789abcdef"
+        )
+        check(
+            "full FontFormat effects/transforms/bubble parse",
+            fields_loaded,
+            f"effects={effect_types_loaded} transforms={transform_types_loaded} "
+            f"slant={fmt_blk0.glyph_slant_angle} bubble={fmt_blk0.bubble}",
+        )
+
+        def _image_stats(image):
+            if image is None or image.isNull():
+                return 0, 0
+            width, height = image.width(), image.height()
+            arr = _np.frombuffer(
+                image.constBits(), dtype=_np.uint8, count=image.sizeInBytes()
+            ).reshape(height, image.bytesPerLine())[:, : width * 4].reshape(
+                height, width, 4
+            )
+            alpha = int((arr[..., 3] > 0).sum())
+            checksum = int(arr.astype(_np.uint64).sum())
+            return alpha, checksum
+
+        fmt_img = controller.block_text_image(0, 0)
+        fmt_alpha, _ = _image_stats(fmt_img)
+        bubble_fill_hits = 0
+        if fmt_img is not None and not fmt_img.isNull():
+            for yy in range(0, fmt_img.height(), 4):
+                for xx in range(0, fmt_img.width(), 4):
+                    color = fmt_img.pixelColor(xx, yy)
+                    if (color.red(), color.green(), color.blue()) == (255, 224, 102):
+                        bubble_fill_hits += 1
+        check(
+            "effects, transform and bubble render non-empty",
+            fmt_alpha > 500 and bubble_fill_hits > 20,
+            f"alpha={fmt_alpha} bubbleFillHits={bubble_fill_hits}",
+        )
+
+        # Each nonlinear/native transform type must render independently.
+        transform_render_ok = True
+        transform_render_detail = []
+        for kind, params in (
+            ("projective", [("rotation_z", 18.0)]),
+            ("bend", [("bend", 0.35)]),
+            ("sine", [("amplitude_x", 0.2), ("frequency_x", 2)]),
+            (
+                "grid",
+                [
+                    (
+                        "control_points",
+                        [
+                            [0, 0], [0.5, 0.1], [1, 0],
+                            [0, 0.4], [0.5, 0.5], [1, 0.5],
+                            [0, 1], [0.5, 0.9], [1, 1],
+                        ],
+                    )
+                ],
+            ),
+        ):
+            controller.selectBlockOnly(2)
+            while len(controller.selectedTransforms) > 0:
+                controller.removeSelectedTransform(0)
+            controller.addSelectedTransform(kind)
+            for param_name, param_value in params:
+                controller.setSelectedTransformParam(0, param_name, param_value)
+            probe_img = controller.block_text_image(0, 2)
+            probe_alpha, _ = _image_stats(probe_img)
+            transform_render_detail.append(f"{kind}={probe_alpha}")
+            if probe_alpha <= 0:
+                transform_render_ok = False
+        check(
+            "projective/bend/sine/grid transforms render",
+            transform_render_ok,
+            ", ".join(transform_render_detail),
+        )
+
+        # Edit through the same controller APIs used by the right-panel popups.
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        controller.addSelectedEffect("stroke")
+        controller.setSelectedEffectParam(0, "width", 0.05)
+        controller.setSelectedEffectParam(0, "color", "#00ffff")
+        controller.setSelectedGlyphSlant(18)
+        controller.setSelectedTransformParam(0, "rotation_z", 20)
+        controller.setSelectedBubbleParam("fill", "#00aa00")
+        controller.setSelectedBubbleParam("tail_angle", 270)
+        controller.setSelectedBubbleRegion(True, 8, 6, 300, 160)
+        fmt_blk0 = controller._find_block(0)
+        edited_state_ok = (
+            len(fmt_blk0.text_effects.effects) == 5
+            and sum(
+                1 for e in fmt_blk0.text_effects.effects
+                if e.effect_type == "stroke"
+            ) == 2
+            and abs(fmt_blk0.glyph_slant_angle - 18.0) < 1e-6
+            and fmt_blk0.text_transform[0].rotation_z == 20.0
+            and fmt_blk0.bubble.get("fill") == "#00aa00"
+            and fmt_blk0.bubble.get("tail", {}).get("angle") == 270.0
+            and fmt_blk0.bubble.get("region") == [8.0, 6.0, 300.0, 160.0]
+        )
+        saved_fmt = controller.saveProject()
+        saved_fmt_payload = json.loads(fmt_json.read_text(encoding="utf-8"))
+        saved_fmt_blk = saved_fmt_payload["pages"]["page_001.png"][0]
+        saved_fmt_ff = saved_fmt_blk.get("fontformat", {})
+        saved_effects = saved_fmt_ff.get("text_effects", {}).get("effects", [])
+        saved_types = [e.get("effect_type") for e in saved_effects]
+        saved_transforms = saved_fmt_ff.get("text_transform", [])
+        saved_roundtrip_ok = (
+            saved_fmt
+            and saved_types.count("stroke") == 2
+            and saved_types.count("shadow") == 1
+            and saved_types.count("glow") == 1
+            and saved_types.count("text_fill") == 1
+            and saved_fmt_ff.get("glyph_slant_angle") == 18.0
+            and abs(float(saved_transforms[0].get("rotation_z", 0)) - 20.0) < 1e-6
+            and saved_fmt_ff.get("gradient_enabled") is True
+            and saved_fmt_ff.get("shadow_include_stroke") is True
+            and saved_fmt_ff.get("unknown_ff_keep") == {"stays": True}
+            and saved_fmt_blk.get("bubble", {}).get("fill") == "#00aa00"
+            and saved_fmt_blk.get("bubble", {}).get("tail", {}).get("angle") == 270.0
+            and saved_fmt_blk.get("bubble", {}).get("region") == [8.0, 6.0, 300.0, 160.0]
+            and isinstance(saved_fmt_blk.get("bubble_shape"), dict)
+            and saved_fmt_blk.get("bubble_layout") is True
+            and saved_fmt_blk.get("bubble_group") == "0123456789abcdef0123456789abcdef"
+        )
+        check(
+            "effects/transform/bubble/unknown JSON writeback",
+            edited_state_ok and saved_roundtrip_ok,
+            f"types={saved_types} transforms={len(saved_transforms)} "
+            f"bubble={saved_fmt_blk.get('bubble')}",
+        )
+
+        controller.loadProject(str(fmt_proj))
+        _wait(80)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        fmt_blk0 = controller._find_block(0)
+        reloaded_fmt_ok = (
+            len(fmt_blk0.text_effects.effects) == 5
+            and abs(fmt_blk0.glyph_slant_angle - 18.0) < 1e-6
+            and fmt_blk0.text_transform[0].rotation_z == 20.0
+            and fmt_blk0.bubble is not None
+            and fmt_blk0.bubble.get("fill") == "#00aa00"
+            and fmt_blk0.bubble.get("region") == [8.0, 6.0, 300.0, 160.0]
+            and fmt_blk0.bubble_shape is not None
+            and fmt_blk0.bubble_layout
+            and fmt_blk0.bubble_group == "0123456789abcdef0123456789abcdef"
+        )
+        check(
+            "reload restores effects/transform/bubble data",
+            reloaded_fmt_ok,
+            f"slant={fmt_blk0.glyph_slant_angle} effects={len(fmt_blk0.text_effects.effects)}",
+        )
+
+        # Undo/redo + real command history list/jump.
+        fmt_blk0 = controller._find_block(0)
+        before_transforms = len(fmt_blk0.text_transform)
+        before_bubble_fill = fmt_blk0.bubble.get("fill")
+        before_slant = fmt_blk0.glyph_slant_angle
+        controller.setSelectedGlyphSlant(7)
+        controller.addSelectedTransform("bend")
+        controller.setSelectedBubbleParam("fill", "#123456")
+        changed_ok = (
+            abs(fmt_blk0.glyph_slant_angle - 7.0) < 1e-6
+            and len(fmt_blk0.text_transform) == before_transforms + 1
+            and fmt_blk0.bubble.get("fill") == "#123456"
+        )
+        history_entries = controller.historyEntries
+        history_pos = controller.currentHistoryIndex
+        history_states = [e for e in history_entries if not e.get("header")]
+        history_shape_ok = (
+            len(history_states) == history_pos
+            and history_pos >= 3
+            and all(isinstance(e.get("label"), str) and e["label"] for e in history_states)
+            and history_entries[-1]["index"] == history_pos
+            and all(e.get("applied") for e in history_states)
+            and any(e.get("header") for e in history_entries)
+        )
+        jump_back_ok = controller.jumpHistory(history_pos - 3)
+        undo_restored_ok = (
+            abs(fmt_blk0.glyph_slant_angle - before_slant) < 1e-6
+            and len(fmt_blk0.text_transform) == before_transforms
+            and fmt_blk0.bubble.get("fill") == before_bubble_fill
+        )
+        jump_forward_ok = controller.jumpHistory(history_pos)
+        redo_restored_ok = (
+            abs(fmt_blk0.glyph_slant_angle - 7.0) < 1e-6
+            and len(fmt_blk0.text_transform) == before_transforms + 1
+            and fmt_blk0.bubble.get("fill") == "#123456"
+        )
+        check(
+            "effects/transform/bubble undo-redo and history jump",
+            changed_ok
+            and history_shape_ok
+            and jump_back_ok
+            and undo_restored_ok
+            and jump_forward_ok
+            and redo_restored_ok,
+            f"entries={len(history_entries)} pos={history_pos}",
+        )
+
+        # Multi-selection rich_text writes each block from its own content.
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        controller.clickBlock(1, True)
+        before_rich0 = controller._find_block(0).rich_text
+        before_rich1 = controller._find_block(1).rich_text
+        rich_targets = controller.selectedBlockRichTexts()
+        list_html = [
+            f'<span style="color:#ff0000">{item["translation"]}</span>'
+            for item in rich_targets
+        ]
+        multi_rich_ok = (
+            len(rich_targets) == 2
+            and rich_targets[0]["id"] == 0
+            and rich_targets[1]["id"] == 1
+            and rich_targets[0]["translation"] != rich_targets[1]["translation"]
+            and controller.setSelectedRichTextList(list_html)
+            and controller._find_block(0).rich_text == list_html[0]
+            and controller._find_block(1).rich_text == list_html[1]
+            and "Alpha" in controller._find_block(0).rich_text
+            and "Beta" in controller._find_block(1).rich_text
+            and controller._find_block(0).rich_text != controller._find_block(1).rich_text
+        )
+        controller.selectBlockOnly(0)
+        controller.setSelectedRichText("<b>single</b>")
+        single_ok = (
+            controller.selectedRichText == "<b>single</b>"
+            and controller._find_block(0).rich_text == "<b>single</b>"
+            and controller._find_block(1).rich_text == list_html[1]
+        )
+        controller.undo()
+        controller.undo()
+        multi_undo_ok = (
+            controller._find_block(0).rich_text == before_rich0
+            and controller._find_block(1).rich_text == before_rich1
+        )
+        check(
+            "multi-select rich text keeps per-block HTML and undoes",
+            multi_rich_ok and single_ok and multi_undo_ok,
+            f"r0={controller._find_block(0).rich_text!r} r1={controller._find_block(1).rich_text!r}",
+        )
+
+        # Right-panel popups expose real Bubble / Effects / Transform / History UI.
+        controller.setTextEditMode(True)
+        controller.selectBlockOnly(0)
+        _wait(80)
+        rail_bubble = find_item(window, "railBubbleButton")
+        if rail_bubble is not None:
+            _click_item(window, rail_bubble)
+            force_frame(window)
+            _wait(100)
+            bubble_panel = find_item(window, "bubblePanel")
+            bubble_fields_ok = (
+                bubble_panel is not None
+                and find_item(window, "bubbleEnabledCheck") is not None
+                and find_item(window, "bubbleFillField") is not None
+                and find_item(window, "bubbleShapeCombo") is not None
+                and find_item(window, "bubbleTailCheck") is not None
+            )
+            close_button = find_item(window, "railPopupClose")
+            if close_button is not None:
+                _click_item(window, close_button)
+            else:
+                _click_item(window, rail_bubble)
+            _wait(80)
+            rail_history = find_item(window, "railHistoryButton")
+            if rail_history is not None:
+                _click_item(window, rail_history)
+                force_frame(window)
+                _wait(100)
+                history_panel = find_item(window, "historyPanel")
+                history_list = find_item(window, "historyList")
+                history_ui_ok = history_panel is not None and history_list is not None
+                close_button = find_item(window, "railPopupClose")
+                if close_button is not None:
+                    _click_item(window, close_button)
+                else:
+                    _click_item(window, rail_history)
+                _wait(60)
+            else:
+                history_ui_ok = False
+            check(
+                "bubble and history popups expose real controls",
+                bubble_fields_ok and history_ui_ok,
+                f"bubble={bubble_fields_ok} history={history_ui_ok}",
+            )
+    finally:
+        shutil.rmtree(fmt_root, ignore_errors=True)
+
+    # 18. Remaining Tools workbench tools (palette / translation materials /
+    #     global style library), search actions, soft keyboard and overflow.
+    extra_root = Path(
+        tempfile.mkdtemp(prefix="smoke_extra_", dir=str(ROOT / "tmp" / "mainshell_agent"))
+    )
+    old_glossary_path = getattr(pcfg.module, "llm_glossary_path", "")
+    old_source_only = bool(getattr(pcfg, "symbol_keyboard_source_only", True))
+    old_clip = bool(getattr(pcfg, "clip_text_overflow", True))
+    old_overflow = bool(getattr(pcfg, "overflow_mode", False))
+    try:
+        extra_proj = extra_root / "extra_proj"
+        MainWindowController.generate_demo_project(extra_proj)
+        extra_json = extra_proj / "imgtrans_extra_proj.json"
+        payload = json.loads(extra_json.read_text(encoding="utf-8"))
+        payload["unknown_extra_keep"] = {"stays": True}
+        payload["fg_palette"] = [{"rgb": [10, 20, 30], "role": "B", "keep_entry": "yes"}]
+        payload["fg_palette_seq"] = 3
+        extra_json.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        controller.loadProject(str(extra_proj))
+        _wait(120)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        wait_for_image(ctx)
+        _wait(80)
+
+        # 18a. page_search / global_search open and focus the search panel with
+        #      the right scope (page scope filters to the current page).
+        controller.toggleSearchPanel()
+        if controller.searchPanelVisible:
+            controller.toggleSearchPanel()
+        _wait(60)
+        focus_before = controller.searchFocusRevision
+        controller.triggerAction("global_search")
+        _wait(150)
+        search_input = find_item(window, "searchInput")
+        global_search_ok = (
+            controller.searchPanelVisible
+            and controller.searchScope == "global"
+            and controller.searchFocusRevision == focus_before + 1
+            and search_input is not None
+        )
+        controller.setSearchQuery("你好")
+        _wait(60)
+        global_count = controller.searchResultCount
+        focus_before_page = controller.searchFocusRevision
+        controller.triggerAction("page_search")
+        _wait(120)
+        page_search_ok = (
+            controller.searchPanelVisible
+            and controller.searchScope == "page"
+            and controller.searchFocusRevision == focus_before_page + 1
+            and controller.searchResultCount == global_count
+            and global_count == 1
+            and search_input is not None
+        )
+        controller.selectPage(1)
+        _wait(100)
+        page2_count = controller.searchResultCount
+        controller.setSearchQuery("")
+        controller.toggleSearchPanel()
+        _wait(60)
+        check(
+            "page_search/global_search open panel with page scope filtering",
+            global_search_ok
+            and page_search_ok
+            and page2_count == 0
+            and not controller.searchPanelVisible,
+            f"global={global_search_ok} page={page_search_ok} counts={global_count}/{page2_count}",
+        )
+
+        # 18b. Colors and speakers: dialog + project JSON palette roundtrip and
+        #      canvas sampling.
+        controller.selectPage(0)
+        controller.triggerAction("workbench_fg_palette")
+        _wait(150)
+        palette_win = ctx.find_child_window("colorPaletteWindow")
+        palette_items_ok = (
+            palette_win is not None
+            and palette_win.isVisible()
+            and find_item(palette_win, "paletteSampleButton") is not None
+            and find_item(palette_win, "paletteAddColorButton") is not None
+            and find_item(palette_win, "paletteClearButton") is not None
+        )
+        initial_palette = controller.fgPalette
+        palette_list = find_item(palette_win, "paletteList") if palette_win else None
+        force_frame(palette_win) if palette_win else None
+        role_field = (
+            find_visual_item(palette_win, "paletteRoleField0") if palette_win else None
+        )
+        initial_role_ok = (
+            len(initial_palette) == 1
+            and initial_palette[0]["role"] == "B"
+            and initial_palette[0]["hex"] == "#0a141e"
+            and palette_list is not None
+            and int(palette_list.property("count")) == 1
+            and role_field is not None
+            and role_field.property("fieldValue") == "Speaker B"
+        )
+        controller.setPaletteRole(0, "Alice")
+        _wait(60)
+        add_msg = controller.addPaletteColorHex("#ff0000")
+        _wait(60)
+        controller.setColorSampleMode(True)
+        _wait(60)
+        controller.requestFitToWindow()
+        _wait(200)
+        # Real canvas click in sampling mode (page point 100,100).
+        zoom_now = float(canvas.property("zoom"))
+        pan_x_now = float(canvas.property("panX"))
+        pan_y_now = float(canvas.property("panY"))
+        sample_scene = canvas.mapToScene(
+            QPointF(100 * zoom_now + pan_x_now, 100 * zoom_now + pan_y_now)
+        )
+        QTest.mouseClick(
+            window,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            QPoint(round(sample_scene.x()), round(sample_scene.y())),
+        )
+        _wait(140)
+        sampled_palette = controller.fgPalette
+        dup_msg = controller.samplePaletteAt(100, 100)
+        after_dup_palette = controller.fgPalette
+        remove_msg = controller.removePaletteColor(1)
+        _wait(80)
+        saved_palette_payload = json.loads(extra_json.read_text(encoding="utf-8"))
+        saved_palette = saved_palette_payload.get("fg_palette", [])
+        palette_saved_ok = (
+            len(sampled_palette) == 3
+            and sampled_palette[0]["role"] == "Alice"
+            and len(after_dup_palette) == 3
+            and ("已" in dup_msg or "palette" in dup_msg)
+            and len(saved_palette) == 2
+            and saved_palette[0].get("keep_entry") == "yes"
+            and saved_palette[0].get("role") == "Alice"
+            and saved_palette_payload.get("unknown_extra_keep") == {"stays": True}
+            and int(saved_palette_payload.get("fg_palette_seq", 0)) >= 4
+        )
+        if palette_win is not None:
+            palette_win.close()
+        _wait(100)
+        controller.loadProject(str(extra_proj))
+        _wait(80)
+        reloaded_palette = controller.fgPalette
+        palette_reload_ok = (
+            len(reloaded_palette) == 2
+            and reloaded_palette[0]["role"] == "Alice"
+            and reloaded_palette[1]["displayRole"].startswith("Speaker ")
+        )
+        controller.clearPalette()
+        _wait(60)
+        cleared_payload = json.loads(extra_json.read_text(encoding="utf-8"))
+        palette_clear_ok = (
+            len(controller.fgPalette) == 0
+            and "fg_palette" not in cleared_payload
+            and int(cleared_payload.get("fg_palette_seq", 0)) >= 4
+            and not controller.colorSampleMode
+        )
+        check(
+            "colors and speakers edits, samples, saves and reloads palette",
+            palette_items_ok
+            and initial_role_ok
+            and palette_saved_ok
+            and palette_reload_ok
+            and palette_clear_ok
+            and bool(add_msg)
+            and bool(remove_msg),
+            f"items={palette_items_ok} init={initial_role_ok} save={palette_saved_ok} "
+            f"reload={palette_reload_ok} clear={palette_clear_ok} sample={len(sampled_palette)}",
+        )
+
+        # 18c. Translation materials: glossary + story drafts, frequency
+        #      prefill, apply and reload persistence.
+        glossary_file = extra_root / "glossary_extra.json"
+        glossary_file.write_text(
+            json.dumps(
+                [
+                    {"src": "你好", "dst": "Hello", "info": "greeting"},
+                    {"src": "再见", "dst": "Bye", "info": ""},
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        pcfg.module.llm_glossary_path = str(glossary_file)
+        # Seed a repeated source→translation pair for the local prefill tool.
+        controller._pages[0].blocks[0].source_lines = ["Hero"]
+        controller._pages[0].blocks[0].translation = "英雄"
+        controller._pages[1].blocks[0].source_lines = ["Hero"]
+        controller._pages[1].blocks[0].translation = "英雄"
+        controller.triggerAction("workbench_translation_prep")
+        _wait(150)
+        prep_win = ctx.find_child_window("translationPrepWindow")
+        prep_items_ok = (
+            prep_win is not None
+            and prep_win.isVisible()
+            and find_item(prep_win, "prepGlossaryList") is not None
+            and find_item(prep_win, "prepSynopsisArea") is not None
+            and find_item(prep_win, "prepApplyButton") is not None
+        )
+        ai_button = find_item(prep_win, "prepAiButton") if prep_win else None
+        ai_disabled_ok = ai_button is not None and not bool(ai_button.property("enabled"))
+        prep_prefill_btn = find_item(prep_win, "prepPrefillButton") if prep_win else None
+        if prep_prefill_btn is not None:
+            _click_item(prep_win, prep_prefill_btn)
+        else:
+            controller.prefillGlossaryFromFrequency()
+        _wait(120)
+        prefill_rows = controller.glossaryRows
+        prefill_ok = len(prefill_rows) == 3 and any(
+            row.get("src") == "Hero" and row.get("dst") == "英雄" for row in prefill_rows
+        )
+        controller.addGlossaryRow()
+        _wait(60)
+        new_row_index = len(controller.glossaryRows) - 1
+        controller.setGlossaryRow(new_row_index, "测试", "Test", "note")
+        controller.setStorySynopsis("A test synopsis")
+        controller.setStoryPageSummary("page_001.png", "Page one summary")
+        prep_apply_btn = find_item(prep_win, "prepApplyButton") if prep_win else None
+        if prep_apply_btn is not None:
+            _click_item(prep_win, prep_apply_btn)
+        else:
+            controller.applyTranslationPrep()
+        _wait(150)
+        applied_glossary = json.loads(glossary_file.read_text(encoding="utf-8"))
+        applied_project = json.loads(extra_json.read_text(encoding="utf-8"))
+        apply_ok = (
+            len(applied_glossary) == 4
+            and any(row.get("src") == "测试" and row.get("dst") == "Test" for row in applied_glossary)
+            and isinstance(applied_project.get("llm_compact_memory"), dict)
+            and applied_project["llm_compact_memory"].get("text") == "A test synopsis"
+            and applied_project.get("image_info", {})
+            .get("page_001.png", {})
+            .get("llm_visual_summary")
+            == "Page one summary"
+            and applied_project.get("unknown_extra_keep") == {"stays": True}
+            and not applied_project.get("image_info", {})
+            .get("page_002.png", {})
+            .get("llm_visual_summary")
+        )
+        if prep_win is not None:
+            prep_win.close()
+        _wait(80)
+        controller.loadProject(str(extra_proj))
+        _wait(80)
+        controller.loadTranslationPrep()
+        prep_reload_ok = (
+            controller.storySynopsis == "A test synopsis"
+            and any(
+                row["pageName"] == "page_001.png" and row["summary"] == "Page one summary"
+                for row in controller.storyPageSummaries
+            )
+            and len(controller.glossaryRows) == 4
+        )
+        pcfg.module.llm_glossary_path = old_glossary_path
+        check(
+            "translation materials edit prefill apply and reload glossary/story",
+            prep_items_ok
+            and ai_disabled_ok
+            and prefill_ok
+            and apply_ok
+            and prep_reload_ok,
+            f"items={prep_items_ok} ai={ai_disabled_ok} prefill={prefill_ok} "
+            f"apply={apply_ok} reload={prep_reload_ok} rows={len(prefill_rows)}",
+        )
+
+        # 18d. Font Style Manager: global style library CRUD + persistence,
+        #      never applying the template to any block.
+        styles_file = extra_root / "global_styles_extra.json"
+        controller.set_global_styles_path(str(styles_file))
+        block_fonts_before = [
+            (blk.font_family, blk.font_size, blk.frgb)
+            for page in controller._pages
+            for blk in page.blocks
+        ]
+        controller.triggerAction("font_style_manager")
+        _wait(150)
+        style_win = ctx.find_child_window("fontStyleManagerWindow")
+        style_items_ok = (
+            style_win is not None
+            and style_win.isVisible()
+            and find_item(style_win, "fontStyleList") is not None
+            and find_item(style_win, "fontStyleNameField") is not None
+            and find_item(style_win, "fontStyleFamilyField") is not None
+            and find_item(style_win, "fontStyleTextColorField") is not None
+            and find_item(style_win, "fontStyleVerticalCheck") is not None
+        )
+        style_new_btn = find_item(style_win, "fontStyleNewButton") if style_win else None
+        if style_new_btn is not None:
+            _click_item(style_win, style_new_btn)
+        else:
+            controller.newGlobalStyle()
+        _wait(120)
+        style_created = len(controller.globalStyles) == 1
+        renamed = controller.renameGlobalStyle(0, "Hero Style")
+        updated = controller.updateGlobalStyle(
+            0,
+            {
+                "fontFamily": "SimHei",
+                "fontSize": 30,
+                "vertical": True,
+                "textColor": "#ff0000",
+                "strokeWidth": 2,
+                "strokeColor": "#00ff00",
+                "italic": True,
+                "alignment": 1,
+                "fontWeight": 700,
+                "opacity": 0.5,
+                "lineSpacing": 1.5,
+                "letterSpacing": 1.2,
+            },
+        )
+        _wait(100)
+        style_updated = controller.globalStyles[0] if controller.globalStyles else {}
+        style_dup_btn = find_item(style_win, "fontStyleDuplicateButton") if style_win else None
+        if style_dup_btn is not None:
+            _click_item(style_win, style_dup_btn)
+        else:
+            controller.duplicateGlobalStyle(0)
+        _wait(100)
+        duplicate_ok = (
+            len(controller.globalStyles) == 2
+            and controller.globalStyles[1]["name"] != controller.globalStyles[0]["name"]
+            and controller.globalStyles[1]["fontFamily"] == "SimHei"
+        )
+        deleted = controller.deleteGlobalStyle(1)
+        _wait(80)
+        saved_styles = json.loads(styles_file.read_text(encoding="utf-8"))
+        block_fonts_after = [
+            (blk.font_family, blk.font_size, blk.frgb)
+            for page in controller._pages
+            for blk in page.blocks
+        ]
+        style_ok = (
+            style_items_ok
+            and style_created
+            and renamed == "Hero Style"
+            and updated
+            and style_updated.get("name") == "Hero Style"
+            and style_updated.get("vertical") is True
+            and style_updated.get("textColor") == "#ff0000"
+            and style_updated.get("strokeWidth") == 2.0
+            and style_updated.get("strokeColor") == "#00ff00"
+            and style_updated.get("italic") is True
+            and style_updated.get("alignment") == 1
+            and style_updated.get("fontWeight") == 700
+            and duplicate_ok
+            and deleted
+            and len(controller.globalStyles) == 1
+            and len(saved_styles) == 1
+            and saved_styles[0].get("name") == "Hero Style"
+            and saved_styles[0].get("fontformat", {}).get("font_family") == "SimHei"
+            and block_fonts_before == block_fonts_after
+        )
+        check(
+            "font style manager manages global style templates without touching blocks",
+            style_ok,
+            f"items={style_items_ok} created={style_created} updated={updated} "
+            f"dup={duplicate_ok} deleted={deleted} saved={len(saved_styles)}",
+        )
+
+        # 18d2. Project-level base styles: flatten apply, variant apply/reset,
+        #       ungrouped apply+promote, copy to/from library, persistence/undo.
+        proj_tree = controller.projectStyleTree
+        proj_node = next(
+            (node for node in (proj_tree.get("nodes") or []) if node.get("identity", [None, None])[1] is False),
+            (proj_tree.get("nodes") or [None])[0],
+        )
+        proj_base_index = int(proj_node.get("baseIndex", -1)) if proj_node else -1
+        proj_horiz = lambda: [
+            blk.font_size for page in controller._pages for blk in page.blocks if not blk.vertical
+        ]
+        proj_vert = lambda: [
+            blk.font_size for page in controller._pages for blk in page.blocks if blk.vertical
+        ]
+        proj_initial_ok = (
+            proj_base_index >= 0
+            and proj_node.get("count") == 4
+            and len(proj_node.get("variants") or []) == 4
+            and len(proj_tree.get("ungrouped") or []) == 2
+            and proj_horiz() == [34.0, 28.0, 36.0, 42.0]
+            and proj_vert() == [30.0, 32.0]
+        )
+        proj_base_applied = controller.applyBaseStyle(proj_base_index, {"fontSize": 31})
+        proj_tree_after_base = controller.projectStyleTree
+        proj_node_after_base = next(
+            (n for n in (proj_tree_after_base.get("nodes") or []) if int(n.get("baseIndex", -1)) == proj_base_index),
+            {},
+        )
+        proj_base_ok = (
+            proj_base_applied
+            and proj_horiz() == [31.0, 31.0, 31.0, 31.0]
+            and proj_vert() == [30.0, 32.0]
+            and proj_node_after_base.get("count") == 4
+            and len(proj_node_after_base.get("variants") or []) == 1
+            and int((proj_node_after_base.get("variants") or [{}])[0].get("count", 0)) == 4
+            and abs(float((proj_node_after_base.get("fields") or {}).get("fontSize", 0)) - 31.0) < 1e-6
+        )
+        controller.undo()
+        proj_undo_ok = (
+            proj_horiz() == [34.0, 28.0, 36.0, 42.0]
+            and proj_vert() == [30.0, 32.0]
+        )
+        proj_tree_undo = controller.projectStyleTree
+        node_undo = next(
+            (n for n in (proj_tree_undo.get("nodes") or []) if int(n.get("baseIndex", -1)) == proj_base_index),
+            {},
+        )
+        variant_34 = next(
+            (v for v in (node_undo.get("variants") or []) if abs(float(v.get("fontSize", 0)) - 34.0) < 1e-6),
+            None,
+        )
+        variant_applied = bool(variant_34) and controller.applyVariantStyle(
+            proj_base_index, str(variant_34.get("variantKey") or ""), {"fontSize": 35}
+        )
+        proj_variant_ok = variant_applied and proj_horiz() == [35.0, 28.0, 36.0, 42.0]
+        controller.undo()
+        proj_variant_undo_ok = proj_horiz() == [34.0, 28.0, 36.0, 42.0]
+        controller.resetVariantToBase(proj_base_index, str((variant_34 or {}).get("variantKey") or ""))
+        proj_reset_ok = proj_horiz() == [24.0, 28.0, 36.0, 42.0]
+        controller.undo()
+        proj_reset_undo_ok = proj_horiz() == [34.0, 28.0, 36.0, 42.0]
+        entry_30 = next(
+            (e for e in (proj_tree_undo.get("ungrouped") or []) if abs(float(e.get("fontSize", 0)) - 30.0) < 1e-6),
+            None,
+        )
+        sig_applied = bool(entry_30) and controller.applyUngroupedStyle(
+            str(entry_30.get("signature") or ""), {"fontSize": 33}
+        )
+        proj_sig_ok = sig_applied and proj_vert() == [33.0, 32.0]
+        proj_tree_sig = controller.projectStyleTree
+        entry_33 = next(
+            (e for e in (proj_tree_sig.get("ungrouped") or []) if abs(float(e.get("fontSize", 0)) - 33.0) < 1e-6),
+            None,
+        )
+        proj_promote_ok = bool(entry_33) and controller.promoteUngroupedStyle(
+            str(entry_33.get("signature") or "")
+        )
+        proj_tree_promoted = controller.projectStyleTree
+        promoted_node = next(
+            (n for n in (proj_tree_promoted.get("nodes") or [])
+             if (n.get("identity") or [None, None])[1] is True),
+            {},
+        )
+        proj_promote_tree_ok = (
+            proj_promote_ok
+            and len(proj_tree_promoted.get("nodes") or []) == 2
+            and promoted_node.get("count") == 2
+            and len(promoted_node.get("variants") or []) == 1
+        )
+        renamed_base = controller.renameBaseStyle(proj_base_index, "Body")
+        proj_rename_ok = (
+            renamed_base == "Body"
+            and any(
+                n.get("name") == "Body"
+                for n in (controller.projectStyleTree.get("nodes") or [])
+            )
+        )
+        copy_ok = controller.copyLibraryStyleToProject(0, False) == "ok"
+        proj_tree_copied = controller.projectStyleTree
+        proj_copy_ok = copy_ok and len(proj_tree_copied.get("nodes") or []) == 3
+        cleaned = controller.cleanUnusedBaseStyles()
+        proj_tree_cleaned = controller.projectStyleTree
+        proj_clean_ok = cleaned == 1 and len(proj_tree_cleaned.get("nodes") or []) == 2
+        controller.saveProject()
+        json_path = Path(controller._project_json_path or "")
+        saved_proj = json.loads(json_path.read_text(encoding="utf-8")) if json_path.is_file() else {}
+        saved_base_styles = saved_proj.get("base_styles") or []
+        proj_persist_ok = (
+            len(saved_base_styles) == 2
+            and any(entry.get("name") == "Body" for entry in saved_base_styles)
+            and any(
+                abs(float((entry.get("fontformat") or {}).get("font_size", 0)) - 33.0) < 1e-6
+                for entry in saved_base_styles
+            )
+        )
+        check(
+            "project styles flatten/variant/ungrouped/promote/library/persist",
+            proj_initial_ok
+            and proj_base_ok
+            and proj_undo_ok
+            and proj_variant_ok
+            and proj_variant_undo_ok
+            and proj_reset_ok
+            and proj_reset_undo_ok
+            and proj_sig_ok
+            and proj_promote_tree_ok
+            and proj_rename_ok
+            and proj_copy_ok
+            and proj_clean_ok
+            and proj_persist_ok,
+            f"init={proj_initial_ok} base={proj_base_ok} undo={proj_undo_ok} "
+            f"variant={proj_variant_ok}/{proj_variant_undo_ok} reset={proj_reset_ok}/{proj_reset_undo_ok} "
+            f"sig={proj_sig_ok} promote={proj_promote_tree_ok} rename={proj_rename_ok} "
+            f"copy={proj_copy_ok} clean={proj_clean_ok} persist={proj_persist_ok}",
+        )
+        if style_win is not None:
+            style_win.close()
+        controller.set_global_styles_path("")
+        _wait(60)
+
+        # 18e. Soft Keyboard toggle opens/closes the symbol panel on editor focus
+        #      (legacy source-only scope).
+        pcfg.symbol_keyboard_source_only = True
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        _wait(100)
+        controller.setSoftKeyboardEnabled(False)
+        _wait(60)
+        controller.setSoftKeyboardEnabled(True)
+        _wait(80)
+        rail_popup = find_item(window, "railPopup")
+        symbol_closed_initially = rail_popup is None or not bool(rail_popup.property("opened"))
+        source_editor = find_item(window, "sourceTextEditor")
+        translation_editor = find_item(window, "translationTextEditor")
+        if translation_editor is not None:
+            _click_item(window, translation_editor)
+            _wait(100)
+        translation_no_popup = rail_popup is None or not bool(rail_popup.property("opened"))
+        if source_editor is not None:
+            _click_item(window, source_editor)
+            _wait(120)
+        symbol_panel = find_item(window, "symbolPanel")
+        soft_open_ok = (
+            rail_popup is not None
+            and bool(rail_popup.property("opened"))
+            and symbol_panel is not None
+            and symbol_panel.property("customChars") == controller.quickSymbolCustomChars
+        )
+        controller.setSoftKeyboardEnabled(False)
+        _wait(120)
+        soft_close_ok = rail_popup is not None and not bool(rail_popup.property("opened"))
+        pcfg.symbol_keyboard_source_only = old_source_only
+        check(
+            "soft keyboard toggle drives symbol panel from source editor focus",
+            symbol_closed_initially
+            and translation_no_popup
+            and soft_open_ok
+            and soft_close_ok,
+            f"init={symbol_closed_initially} trans={translation_no_popup} "
+            f"open={soft_open_ok} close={soft_close_ok}",
+        )
+
+        # 18f. Overflow mode overlay + Overflow Clip rendering toggle.
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        _wait(60)
+        base_rect = controller.blockRect(0)
+        base_w = max(1, int(round(base_rect[2])))
+        base_h = max(1, int(round(base_rect[3])))
+        long_text = "\n".join(f"Line {i}" for i in range(30))
+        controller.setSelectedTranslationText(long_text)
+        _wait(120)
+        metrics_overflow, render_w, render_h = controller.block_render_metrics(0, 0)
+        controller.setOverflowMode(True)
+        _wait(100)
+        overlay = find_item(window, "overflowOverlay")
+        overwrite_visible = overlay is not None and bool(overlay.property("visible"))
+        controller.setOverflowMode(False)
+        _wait(80)
+        overlay_hidden = overlay is not None and not bool(overlay.property("visible"))
+        ctx.settings.setClipTextOverflow(True)
+        _wait(120)
+        clipped_img = controller.block_text_image(0, 0)
+        clipped_dims = (
+            clipped_img.width() if clipped_img is not None else 0,
+            clipped_img.height() if clipped_img is not None else 0,
+        )
+        model_overflow = bool(
+            controller.blocks_model.data(
+                controller.blocks_model.index(0, 0),
+                TextBlockModel.TextOverflowRole,
+            )
+        )
+        rev_before_toggle = controller.textRevision
+        ctx.settings.setClipTextOverflow(False)
+        _wait(150)
+        expanded_img = controller.block_text_image(0, 0)
+        expanded_dims = (
+            expanded_img.width() if expanded_img is not None else 0,
+            expanded_img.height() if expanded_img is not None else 0,
+        )
+        expanded_role = bool(
+            controller.blocks_model.data(
+                controller.blocks_model.index(0, 0),
+                TextBlockModel.TextOverflowRole,
+            )
+        )
+        rev_after_toggle = controller.textRevision
+        ctx.settings.setClipTextOverflow(True)
+        _wait(150)
+        restored_img = controller.block_text_image(0, 0)
+        restored_dims = (
+            restored_img.width() if restored_img is not None else 0,
+            restored_img.height() if restored_img is not None else 0,
+        )
+        overflow_ok = (
+            metrics_overflow
+            and (render_w > base_w + 0.5 or render_h > base_h + 0.5)
+            and overwrite_visible
+            and overlay_hidden
+            and clipped_dims == (base_w, base_h)
+            and model_overflow
+            and rev_after_toggle > rev_before_toggle
+            and (expanded_dims[0] > base_w or expanded_dims[1] > base_h)
+            and expanded_role
+            and restored_dims == (base_w, base_h)
+        )
+        pcfg.clip_text_overflow = old_clip
+        pcfg.overflow_mode = old_overflow
+        controller.onClipTextOverflowChanged()
+        _wait(80)
+        check(
+            "overflow mode overlay and overflow clip rendering toggle",
+            overflow_ok,
+            f"metrics={metrics_overflow} size={base_w}x{base_h}->{expanded_dims} "
+            f"clip={clipped_dims} overlay={overwrite_visible}/{overlay_hidden}",
+        )
+    finally:
+        pcfg.module.llm_glossary_path = old_glossary_path
+        pcfg.symbol_keyboard_source_only = old_source_only
+        pcfg.clip_text_overflow = old_clip
+        pcfg.overflow_mode = old_overflow
+        try:
+            controller.set_global_styles_path("")
+            controller.setSoftKeyboardEnabled(False)
+            controller.setOverflowMode(old_overflow)
+            controller.onClipTextOverflowChanged()
+        except Exception:
+            pass
+        shutil.rmtree(extra_root, ignore_errors=True)
+
+    # 19. Region re-detect, Photoshop external editing, inpaint history,
+    #     TCY rich-text toggle, soft-keyboard backspace/focus and multi-select
+    #     conversion.
+    late_root = Path(
+        tempfile.mkdtemp(prefix="smoke_late_", dir=str(ROOT / "tmp" / "mainshell_agent"))
+    )
+    old_photoshop_path = pcfg.drawpanel.photoshop_path
+    old_late_keyboard_source_only = bool(getattr(pcfg, "symbol_keyboard_source_only", True))
+    try:
+        import time
+
+        import numpy as _np_late
+        from PIL import Image as _PILImage
+        from PySide6.QtGui import QColor as _QColorLate
+        from PySide6.QtGui import QImage as _QImageLate
+
+        late_proj = late_root / "late_proj"
+        MainWindowController.generate_demo_project(late_proj)
+        controller.loadProject(str(late_proj))
+        wait_for_image(ctx)
+        _wait(120)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        controller.requestFitToWindow()
+        _wait(120)
+        force_frame(window)
+
+        # 19a. Region re-detect: too-small guard, canvas drag gesture,
+        #      real worker plan with a deterministic fake detector, writeback,
+        #      mask merge, undo/redo and explicit detector failure.
+        tiny_rejected = not controller.requestRegionRedetect(10, 10, 12, 12)
+        tiny_status = controller.statusMessage == QCoreApplication.translate(
+            "RegionRedetectTool", "The box is too small"
+        )
+        old_block_translations = [blk.translation for blk in controller.current_blocks()]
+        old_trans0 = controller.current_blocks()[0].translation
+        mask_before = controller.maskPixelValue(200, 160)
+
+        original_build_job = controller._build_redetect_job
+
+        def _fake_redetect_job(page, rect):
+            job = original_build_job(page, rect)
+            job["fake_detector"] = {
+                "blocks": [
+                    {
+                        "lines": [[[140, 140], [430, 140], [430, 200], [140, 200]]],
+                        "text": ["FAKE-OCR"],
+                        "src_is_vertical": False,
+                    }
+                ],
+                "mask_rect": [120, 120, 440, 220],
+            }
+            job["ocr_module"] = ""
+            return job
+
+        controller._build_redetect_job = _fake_redetect_job
+        redetect_button = find_item(window, "redetectModeButton")
+        redetect_click_ok = False
+        if redetect_button is not None:
+            _click_item(window, redetect_button)
+            redetect_click_ok = bool(controller.redetectMode)
+        drag_started = False
+        if canvas is not None and controller.redetectMode:
+            zoom = float(canvas.property("zoom"))
+            pan_x = float(canvas.property("panX"))
+            pan_y = float(canvas.property("panY"))
+
+            def _late_page_to_scene(px: float, py: float) -> QPointF:
+                return canvas.mapToScene(QPointF(px * zoom + pan_x, py * zoom + pan_y))
+
+            d_start = _late_page_to_scene(130, 130)
+            d_mid = _late_page_to_scene(280, 180)
+            d_end = _late_page_to_scene(450, 240)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(d_start.x()), round(d_start.y())),
+            )
+            _wait(50)
+            drag_started = bool(canvas.property("redetectDragActive"))
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    d_mid,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(50)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    d_end,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(50)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(d_end.x()), round(d_end.y())),
+            )
+        deadline = time.time() + 90
+        while controller.redetectRunning and time.time() < deadline:
+            _wait(100)
+        _wait(160)
+        redetect_blocks = controller.current_blocks()
+        redetect_added = any(blk.source_lines == ["FAKE-OCR"] for blk in redetect_blocks)
+        redetect_replaced = len(redetect_blocks) == len(old_block_translations) and not any(
+            blk.translation == old_trans0 for blk in redetect_blocks
+        )
+        redetect_mask_ok = controller.maskPixelValue(200, 160) == 255
+        expected_added_status = (
+            QCoreApplication.translate(
+                "RegionRedetectTool", "Region re-detect: added %1, replaced %2"
+            )
+            .replace("%1", "1")
+            .replace("%2", "1")
+        )
+        redetect_status_ok = controller.statusMessage == expected_added_status
+        redetect_history = controller.historyEntries
+        redetect_history_ok = bool(redetect_history) and (
+            redetect_history[-1].get("kind") == "redetect"
+            and redetect_history[-1].get("label")
+            == QCoreApplication.translate("UndoCommand", "Region Re-detect")
+        )
+        controller.undo()
+        undo_blocks = controller.current_blocks()
+        redetect_undo_ok = [blk.translation for blk in undo_blocks] == old_block_translations
+        redetect_mask_stays = controller.maskPixelValue(200, 160) == 255
+        controller.redo()
+        redo_blocks = controller.current_blocks()
+        redetect_redo_ok = any(blk.source_lines == ["FAKE-OCR"] for blk in redo_blocks)
+        before_fail_blocks = len(controller.current_blocks())
+        before_fail_history = len(controller.historyEntries)
+
+        def _broken_redetect_job(page, rect):
+            job = original_build_job(page, rect)
+            job["detector_name"] = "definitely_missing_detector"
+            job["ocr_module"] = ""
+            return job
+
+        controller._build_redetect_job = _broken_redetect_job
+        controller.requestRegionRedetect(130, 130, 450, 240)
+        deadline = time.time() + 90
+        while controller.redetectRunning and time.time() < deadline:
+            _wait(100)
+        _wait(120)
+        fail_status_prefix = QCoreApplication.translate(
+            "RegionRedetectTool", "Region re-detect failed, see the log for details"
+        )
+        redetect_failure_ok = (
+            controller.statusMessage.startswith(fail_status_prefix)
+            and len(controller.current_blocks()) == before_fail_blocks
+            and len(controller.historyEntries) == before_fail_history
+        )
+        controller._build_redetect_job = original_build_job
+        controller.setRedetectMode(False)
+        controller.undo()  # restore original blocks before later feature checks
+        _wait(60)
+        check(
+            "region re-detect drag runs worker, writes blocks/mask and undoes",
+            tiny_rejected
+            and tiny_status
+            and redetect_click_ok
+            and drag_started
+            and redetect_added
+            and redetect_replaced
+            and redetect_mask_ok
+            and redetect_status_ok
+            and redetect_history_ok
+            and redetect_undo_ok
+            and redetect_mask_stays
+            and redetect_redo_ok
+            and redetect_failure_ok,
+            f"tiny={tiny_rejected}/{tiny_status} click={redetect_click_ok} drag={drag_started} "
+            f"added={redetect_added} replaced={redetect_replaced} mask={mask_before}->{controller.maskPixelValue(200,160)} "
+            f"status={controller.statusMessage!r}",
+        )
+
+        # 19b. Photoshop edit/refresh: not-found prompt, detached launch seam,
+        #      dimension validation, inpainted layer writeback and undo/redo.
+        pcfg.drawpanel.photoshop_path = ""
+        original_find_ps = controller._find_photoshop_path_registry
+        controller._find_photoshop_path_registry = staticmethod(lambda: None)
+        original_launch = controller._launch_detached_program
+        launch_calls: list[tuple[str, list[str]]] = []
+        controller._launch_detached_program = (
+            lambda program, args: launch_calls.append((program, list(args))) or True
+        )
+        controller.triggerAction("edit_in_photoshop")
+        ps_missing_status = QCoreApplication.translate(
+            "DrawingPanel",
+            "Photoshop was not found.\n\nPlease set the path in:\nSettings → App → Photoshop Path",
+        )
+        ps_missing_ok = controller.statusMessage == ps_missing_status and not launch_calls
+        fake_ps = late_root / "FakePhotoshop.exe"
+        fake_ps.write_bytes(b"")
+        pcfg.drawpanel.photoshop_path = str(fake_ps)
+        edit_launched = controller.editInPhotoshop()
+        ps_page = controller._pages[controller.currentPageIndex]
+        ps_png = late_proj / "inpainted" / f"{Path(ps_page.name).stem}.png"
+
+        def _ps_png_ok(path: Path, width: int, height: int) -> bool:
+            image = _QImageLate(str(path))
+            return not image.isNull() and image.width() == width and image.height() == height
+
+        edit_layer_ok = (
+            edit_launched
+            and ps_png.is_file()
+            and len(launch_calls) == 1
+            and launch_calls[0][0] == str(fake_ps)
+            and launch_calls[0][1] == [str(ps_png)]
+            and _ps_png_ok(ps_png, ps_page.width, ps_page.height)
+        )
+
+        # wrong dimensions → explicit message, base layer untouched
+        _PILImage.new("RGB", (40, 40), (1, 2, 3)).save(ps_png)
+        base_before_refresh = ps_page.base_path
+        bad_refresh = controller.refreshFromPhotoshop()
+        dims_status = QCoreApplication.translate(
+            "DrawingPanel",
+            "Image dimensions changed. Please undo in Photoshop and save again with the original dimensions.",
+        )
+        bad_refresh_ok = (
+            not bad_refresh
+            and controller.statusMessage == dims_status
+            and ps_page.base_path == base_before_refresh
+        )
+        edited_img = _QImageLate(
+            int(ps_page.width), int(ps_page.height), _QImageLate.Format.Format_RGB32
+        )
+        edited_img.fill(_QColorLate(12, 34, 56))
+        edited_saved = edited_img.save(str(ps_png), "PNG")
+        refresh_ok = controller.refreshFromPhotoshop()
+        wait_for_image(ctx)
+        _wait(160)
+        base_after = controller.cached_page_image("base", controller.currentPageIndex)
+        edited_pixel = base_after.pixelColor(20, 20) if base_after is not None else None
+        photoshop_history = controller.historyEntries
+        photoshop_history_ok = bool(photoshop_history) and (
+            photoshop_history[-1].get("kind") == "photoshop"
+            and photoshop_history[-1].get("label")
+            == QCoreApplication.translate("DrawingPanel", "Refresh from Photoshop")
+        )
+        ps_refresh_ok = (
+            edited_saved
+            and refresh_ok
+            and ps_page.base_path == str(ps_png)
+            and edited_pixel is not None
+            and (edited_pixel.red(), edited_pixel.green(), edited_pixel.blue()) == (12, 34, 56)
+            and photoshop_history_ok
+        )
+        controller.undo()
+        wait_for_image(ctx)
+        _wait(160)
+        undo_base = controller.cached_page_image("base", controller.currentPageIndex)
+        undo_pixel = undo_base.pixelColor(20, 20) if undo_base is not None else None
+        undo_not_edited = undo_pixel is not None and (
+            undo_pixel.red(), undo_pixel.green(), undo_pixel.blue()
+        ) != (12, 34, 56)
+        controller.redo()
+        wait_for_image(ctx)
+        _wait(160)
+        redo_base = controller.cached_page_image("base", controller.currentPageIndex)
+        redo_pixel = redo_base.pixelColor(20, 20) if redo_base is not None else None
+        redo_edited = redo_pixel is not None and (
+            redo_pixel.red(), redo_pixel.green(), redo_pixel.blue()
+        ) == (12, 34, 56)
+        check(
+            "Photoshop edit/refresh writes inpainted PNG, validates size and undoes",
+            ps_missing_ok
+            and edit_layer_ok
+            and bad_refresh_ok
+            and ps_refresh_ok
+            and undo_not_edited
+            and redo_edited,
+            f"missing={ps_missing_ok} edit={edit_layer_ok} bad={bad_refresh_ok} "
+            f"refresh={ps_refresh_ok} undo={undo_not_edited} redo={redo_edited}",
+        )
+        if original_launch is not None:
+            controller._launch_detached_program = original_launch
+        controller._find_photoshop_path_registry = original_find_ps
+        pcfg.drawpanel.photoshop_path = old_photoshop_path
+
+        # 19c. DrawingPanel rail history opens the real unified HistoryPanel
+        #      with jump/undo controls.
+        controller.setPaintMode(True)
+        _wait(100)
+        controller.setInpaintHistoryVisible(False)
+        _wait(40)
+        history_rail = find_item(window, "drawingHistoryRailButton")
+        if history_rail is not None:
+            _click_item(window, history_rail)
+            force_frame(window)
+            _wait(140)
+        history_popup = find_item(window, "inpaintHistoryPopup")
+        history_panel = find_item(window, "historyPanel")
+        history_list = find_item(window, "historyList")
+        history_undo_btn = find_item(window, "historyUndoButton")
+        history_redo_btn = find_item(window, "historyRedoButton")
+        history_open_ok = (
+            controller.inpaintHistoryVisible
+            and history_popup is not None
+            and bool(history_popup.property("opened"))
+            and history_panel is not None
+            and history_list is not None
+        )
+        history_pos_before = controller.currentHistoryIndex
+        if history_undo_btn is not None:
+            _click_item(window, history_undo_btn)
+            _wait(100)
+        history_undo_clicked = controller.currentHistoryIndex < history_pos_before
+        if history_redo_btn is not None:
+            _click_item(window, history_redo_btn)
+            _wait(100)
+        history_redo_clicked = controller.currentHistoryIndex == history_pos_before
+        close_history = find_item(window, "inpaintHistoryCloseButton")
+        if close_history is not None:
+            _click_item(window, close_history)
+            _wait(80)
+        history_closed = not controller.inpaintHistoryVisible
+        check(
+            "drawing panel rail history opens unified HistoryPanel",
+            history_open_ok
+            and history_undo_clicked
+            and history_redo_clicked
+            and history_closed,
+            f"open={history_open_ok} undo={history_undo_clicked} redo={history_redo_clicked} closed={history_closed}",
+        )
+        controller.setPaintMode(False)
+        controller.setTextEditMode(True)
+        _wait(80)
+
+        # 19d. TCY button writes text-combine-upright rich_text and reflects state.
+        controller.selectPage(0)
+        tcy_block = controller.current_blocks()[0]
+        controller.selectBlockOnly(tcy_block.bid)
+        controller.setSelectedTranslationText("12AB")
+        controller.setSelectedVertical(True)
+        _wait(100)
+        tcy_img_before = controller.block_text_image(0, 0)
+        tcy_button = find_item(window, "tcyButton")
+        if tcy_button is not None:
+            _click_item(window, tcy_button)
+            force_frame(window)
+            _wait(120)
+        tcy_on = controller.selectedTcyEnabled
+        tcy_markup = tcy_block.rich_text
+        tcy_checked = bool(tcy_button.property("checked")) if tcy_button is not None else False
+        tcy_img_after = controller.block_text_image(0, 0)
+
+        def _late_img_sum(image) -> int:
+            if image is None or image.isNull():
+                return 0
+            arr = _np_late.frombuffer(
+                image.constBits(), dtype=_np_late.uint8, count=image.sizeInBytes()
+            )
+            return int(arr.astype(_np_late.uint64).sum())
+
+        tcy_render_changed = _late_img_sum(tcy_img_before) != _late_img_sum(tcy_img_after)
+        controller.undo()
+        tcy_undo_ok = tcy_block.rich_text == "" and not controller.selectedTcyEnabled
+        controller.redo()
+        tcy_redo_ok = "text-combine-upright" in tcy_block.rich_text and controller.selectedTcyEnabled
+        controller.undo()
+        _wait(60)
+        check(
+            "TCY toggle applies rich_text span, echoes state and undoes",
+            tcy_button is not None
+            and tcy_on
+            and "text-combine-upright" in tcy_markup
+            and "all" in tcy_markup
+            and tcy_checked
+            and tcy_render_changed
+            and tcy_undo_ok
+            and tcy_redo_ok,
+            f"on={tcy_on} checked={tcy_checked} html={tcy_markup!r} "
+            f"render={tcy_render_changed} undo={tcy_undo_ok} redo={tcy_redo_ok}",
+        )
+
+        # 19d2. Auto TCY rewrites existing rich text without dropping styles.
+        old_tcy_enabled = bool(pcfg.auto_tate_chu_yoko.enabled)
+        old_tcy_max = int(pcfg.auto_tate_chu_yoko.max_length)
+        old_tcy_translation = tcy_block.translation
+        old_tcy_vertical = bool(tcy_block.vertical)
+        old_tcy_rich = tcy_block.rich_text
+        try:
+            pcfg.auto_tate_chu_yoko.enabled = True
+            pcfg.auto_tate_chu_yoko.max_length = 2
+            controller.selectBlockOnly(tcy_block.bid)
+            controller.setSelectedVertical(True)
+            controller.setSelectedTranslationText("A12B")
+            styled_html = '<p style="font-weight:700;">A12B</p>'
+            controller.setSelectedRichText(styled_html)
+            auto_tcy_count = controller.applyAutoTateChuYoko()
+            auto_tcy_html = controller.selectedRichText
+            auto_tcy_ok = (
+                auto_tcy_count >= 1
+                and "font-weight:700" in auto_tcy_html
+                and "text-combine-upright" in auto_tcy_html
+                and auto_tcy_html != styled_html
+            )
+            controller.undo()
+            auto_tcy_undo = controller.selectedRichText == styled_html
+        finally:
+            pcfg.auto_tate_chu_yoko.enabled = old_tcy_enabled
+            pcfg.auto_tate_chu_yoko.max_length = old_tcy_max
+            controller.selectBlockOnly(tcy_block.bid)
+            controller.setSelectedVertical(old_tcy_vertical)
+            controller.setSelectedTranslationText(old_tcy_translation)
+            if old_tcy_rich:
+                controller.setSelectedRichText(old_tcy_rich)
+        check(
+            "auto TCY rewrites rich text while preserving other styles",
+            auto_tcy_ok and auto_tcy_undo,
+            f"count={auto_tcy_count} html={auto_tcy_html!r} undo={auto_tcy_undo}",
+        )
+
+        # 19e. Soft keyboard: translation focus opens when source-only is off,
+        #      Backspace deletes at cursor, focus leaving the editor closes it.
+        pcfg.symbol_keyboard_source_only = False
+        controller.setSoftKeyboardEnabled(True)
+        _wait(80)
+        controller.selectPage(0)
+        kb_block = controller.current_blocks()[0]
+        controller.selectBlockOnly(kb_block.bid)
+        controller.setSelectedTranslationText("ABCD")
+        _wait(80)
+        translation_editor = find_item(window, "translationTextEditor")
+        if translation_editor is not None:
+            _click_item(window, translation_editor)
+            _wait(140)
+            translation_editor.setProperty("cursorPosition", 4)
+            _wait(40)
+        rail_popup = find_item(window, "railPopup")
+        translation_open_ok = rail_popup is not None and bool(rail_popup.property("opened"))
+        backspace_key = find_item(window, "symbolBackspaceKey")
+        if backspace_key is not None:
+            _click_item(window, backspace_key)
+            force_frame(window)
+            _wait(120)
+        after_backspace = controller.selectedTranslationText
+        controller.undo()
+        after_backspace_undo = controller.selectedTranslationText
+        # Clicking a non-focusable MouseArea also dismisses the soft keyboard.
+        # The first click outside may only dismiss the popup (CloseOnPressOutside
+        # consumes the press), so click the editor twice to reopen it.
+        if translation_editor is not None:
+            _click_item(window, translation_editor)
+            _wait(120)
+            if not bool(rail_popup.property("opened")):
+                _click_item(window, translation_editor)
+                _wait(140)
+        reopened_for_click_away = rail_popup is not None and bool(rail_popup.property("opened"))
+        block_list = find_item(window, "blockListView")
+        if block_list is not None:
+            _click_qml(window, block_list, QPointF(block_list.property("width") / 2.0, 20))
+            _wait(160)
+        click_away_closed = rail_popup is not None and not bool(rail_popup.property("opened"))
+        # Focus leaving the editor to another focusable control closes popup.
+        if translation_editor is not None:
+            _click_item(window, translation_editor)
+            _wait(140)
+        leave_target = find_item(window, "fontSizeCombo")
+        if leave_target is not None:
+            _click_item(window, leave_target)
+            _wait(160)
+        elif translation_editor is not None:
+            translation_editor.setProperty("focus", False)
+            _wait(160)
+        focus_close_ok = rail_popup is not None and not bool(rail_popup.property("opened"))
+        active_focus = window.activeFocusItem()
+        focus_name = active_focus.objectName() if active_focus is not None else ""
+        panel_root = find_item(window, "textPanelSkeleton")
+        panel_panel_key = panel_root.property("activeRailPanel") if panel_root is not None else ""
+        controller.setSoftKeyboardEnabled(False)
+        _wait(100)
+        pcfg.symbol_keyboard_source_only = old_late_keyboard_source_only
+        check(
+            "soft keyboard opens on translation focus, backspaces and closes on blur",
+            translation_open_ok
+            and backspace_key is not None
+            and after_backspace == "ABC"
+            and after_backspace_undo == "ABCD"
+            and reopened_for_click_away
+            and click_away_closed
+            and focus_close_ok,
+            f"open={translation_open_ok} backspace={after_backspace!r} undo={after_backspace_undo!r} "
+            f"clickaway={reopened_for_click_away}/{click_away_closed} "
+            f"close={focus_close_ok} target={leave_target is not None} focus={focus_name!r} "
+            f"panel={panel_panel_key!r}",
+        )
+
+        # 19f. ConvertPanel multi-selection converts each block independently.
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        late_blocks = controller.current_blocks()
+        first_blk = late_blocks[0]
+        second_blk = late_blocks[1]
+        controller.selectBlockOnly(first_blk.bid)
+        controller.setSelectedTranslationText("ＡＢ")
+        controller.selectBlockOnly(second_blk.bid)
+        controller.setSelectedTranslationText("ＣＤ")
+        controller.selectBlockOnly(first_blk.bid)
+        controller.clickBlock(second_blk.bid, True)
+        _wait(80)
+        convert_rail = find_item(window, "railConvertButton")
+        if convert_rail is not None:
+            _click_item(window, convert_rail)
+            force_frame(window)
+            _wait(140)
+        convert_btn = find_visual_item(window, "convertOp_full_to_half")
+        convert_panel = find_item(window, "convertPanel")
+        if convert_btn is not None:
+            _click_item(window, convert_btn)
+            _wait(150)
+        convert_ok = (
+            convert_panel is not None
+            and convert_btn is not None
+            and first_blk.translation == "AB"
+            and second_blk.translation == "CD"
+        )
+        controller.undo()
+        convert_undo_ok = first_blk.translation == "ＡＢ" and second_blk.translation == "ＣＤ"
+        if rail_popup is not None:
+            close_btn = find_item(window, "railPopupClose")
+            if close_btn is not None:
+                _click_item(window, close_btn)
+                _wait(60)
+        check(
+            "convert panel multi-select converts each block and undoes",
+            convert_ok and convert_undo_ok,
+            f"ok={convert_ok} undo={convert_undo_ok} panel={convert_panel is not None} "
+            f"btn={convert_btn is not None} "
+            f"t0={first_blk.translation!r} t1={second_blk.translation!r}",
+        )
+
+        # 19g. Canonical inpainted/<stem>.png layer loads/displays for non-png pages.
+        canon_proj = late_root / "canon_proj"
+        (canon_proj / "inpainted").mkdir(parents=True)
+        _PILImage.new("RGB", (90, 70), (240, 10, 10)).save(canon_proj / "page_one.jpg")
+        _PILImage.new("RGB", (90, 70), (10, 20, 240)).save(
+            canon_proj / "inpainted" / "page_one.png"
+        )
+        (canon_proj / "imgtrans_canon_proj.json").write_text(
+            json.dumps(
+                {
+                    "directory": str(canon_proj),
+                    "current_img": "page_one.jpg",
+                    "pages": {"page_one.jpg": []},
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        controller.loadProject(str(canon_proj))
+        wait_for_image(ctx)
+        _wait(140)
+        canon_page = controller._pages[0]
+        canon_img = controller.cached_page_image("base", 0)
+        canon_px = canon_img.pixelColor(10, 10) if canon_img is not None else None
+        canon_ok = (
+            canon_page.base_path == str(canon_proj / "inpainted" / "page_one.png")
+            and canon_px is not None
+            and (canon_px.red(), canon_px.green(), canon_px.blue()) == (10, 20, 240)
+        )
+        check(
+            "inpainted/<stem>.png layer loads and displays without touching original",
+            canon_ok,
+            f"base={canon_page.base_path} px={canon_px.getRgb() if canon_px is not None else None}",
+        )
+
+        # 19h. Interactive canvas inpaint: brush stroke dispatches the worker
+        #      bridge, combines mask+image into one undo, and failures keep the
+        #      painted mask undoable while clearing the busy state.
+        import base64 as _b64
+        import io as _io
+
+        from PySide6.QtGui import QImage as _QImageInpaint
+
+        ip_proj = late_root / "inpaint_canvas_proj"
+        MainWindowController.generate_demo_project(ip_proj)
+        controller.loadProject(str(ip_proj))
+        wait_for_image(ctx)
+        _wait(120)
+        controller.setTextEditMode(False)
+        controller.setPaintMode(True)
+        controller.setDrawingTool("inpaint")
+        controller.setBrushSize(24)
+        controller.setBrushShape("circle")
+        controller.setAutoInpaintEnabled(True)
+        ip_initial_base = controller._pages[0].base_path
+        hold_bridge = _InpaintHoldBridge()
+        controller.setInpaintBridge(hold_bridge)
+        painted = controller.paintMaskStroke([[60, 60], [100, 100]], 24, False, "circle")
+        history_after_paint = controller.historyCount
+        dispatched = controller.finishMaskPaint(False, False)
+        _wait(40)
+        force_frame(window)
+        _wait(20)
+        busy_during = controller.inpaintBusy
+        banner = find_item(window, "inpaintBusyBanner")
+        busy_label = find_item(window, "inpaintBusyLabel")
+        job = hold_bridge.jobs[-1] if hold_bridge.jobs else {}
+        mask_png = _b64.b64decode(str(job.get("mask_png_b64") or ""))
+        mask_preview = _QImageInpaint()
+        mask_loaded = bool(mask_preview.loadFromData(mask_png, "PNG"))
+        rect = [int(v) for v in (job.get("rect") or [])]
+        check(
+            "brush stroke dispatches inpaint worker with crop mask and busy UI",
+            painted
+            and dispatched
+            and busy_during
+            and len(hold_bridge.jobs) == 1
+            and job.get("base_image_path") == ip_initial_base
+            and len(rect) == 4
+            and rect[2] > rect[0]
+            and rect[3] > rect[1]
+            and mask_loaded
+            and not mask_preview.isNull()
+            and job.get("mode") == "brush"
+            and banner is not None
+            and bool(banner.property("visible"))
+            and busy_label is not None
+            and bool(busy_label.property("visible")),
+            f"painted={painted} dispatched={dispatched} busy={busy_during} "
+            f"jobs={len(hold_bridge.jobs)} rect={rect} mask={mask_loaded} "
+            f"banner={banner is not None}",
+        )
+        rect_w = rect[2] - rect[0] if len(rect) == 4 else 1
+        rect_h = rect[3] - rect[1] if len(rect) == 4 else 1
+        crop_buf = _io.BytesIO()
+        _PILImage.new("RGB", (max(1, rect_w), max(1, rect_h)), (210, 20, 20)).save(
+            crop_buf, format="PNG"
+        )
+        hold_bridge.finish(
+            True,
+            {
+                "rect": rect,
+                "crop_png_b64": _b64.b64encode(crop_buf.getvalue()).decode("ascii"),
+            },
+        )
+        _wait(80)
+        ip_page = controller._pages[0]
+        ip_base = Path(ip_page.base_path)
+        ip_base_img = _QImageInpaint(str(ip_base))
+        cx = (rect[0] + rect[2]) // 2 if len(rect) == 4 else 0
+        cy = (rect[1] + rect[3]) // 2 if len(rect) == 4 else 0
+        ip_px = ip_base_img.pixelColor(cx, cy) if not ip_base_img.isNull() else None
+        ip_mask_px = controller.maskPixelValue(cx, cy)
+        finish_status_ok = controller.statusMessage == QCoreApplication.translate(
+            "DrawingPanel", "Inpainting finished"
+        )
+        top_history = controller.historyEntries[-1] if controller.historyEntries else {}
+        check(
+            "inpaint result writes inpainted layer and combines mask+image undo",
+            not controller.inpaintBusy
+            and finish_status_ok
+            and ip_base == ip_proj / "inpainted" / "page_001.png"
+            and ip_px is not None
+            and (ip_px.red(), ip_px.green(), ip_px.blue()) == (210, 20, 20)
+            and ip_mask_px == 255
+            and controller.historyCount == history_after_paint
+            and top_history.get("label") == QCoreApplication.translate("UndoCommand", "Inpaint"),
+            f"busy={controller.inpaintBusy} status={controller.statusMessage!r} "
+            f"base={ip_base} px={ip_px.getRgb() if ip_px is not None else None} "
+            f"mask={ip_mask_px} hist={controller.historyCount}/{history_after_paint} "
+            f"label={top_history.get('label')!r}",
+        )
+        controller.undo()
+        _wait(40)
+        undo_ok = (
+            controller._pages[0].base_path == ip_initial_base
+            and controller.maskPixelValue(cx, cy) == 0
+        )
+        controller.redo()
+        _wait(40)
+        redo_px = _QImageInpaint(controller._pages[0].base_path).pixelColor(cx, cy)
+        redo_ok = (
+            controller._pages[0].base_path == str(ip_proj / "inpainted" / "page_001.png")
+            and controller.maskPixelValue(cx, cy) == 255
+            and (redo_px.red(), redo_px.green(), redo_px.blue()) == (210, 20, 20)
+        )
+        check(
+            "interactive inpaint undo/redo restores image and mask together",
+            undo_ok and redo_ok,
+            f"undo={undo_ok} redo={redo_ok}",
+        )
+        saved_ok = controller.saveProject()
+        saved_entries = controller.historyEntries
+        saved_header_ok = any(
+            e.get("header") and e.get("label") == "page_001.png"
+            for e in saved_entries
+        )
+        saved_dot_ok = bool(saved_entries) and bool(saved_entries[-1].get("saved"))
+        check(
+            "history groups by page and marks the saved undo position",
+            saved_ok and saved_header_ok and saved_dot_ok,
+            f"saved={saved_ok} header={saved_header_ok} dot={saved_dot_ok} "
+            f"entries={[(e.get('label'), e.get('header'), e.get('saved')) for e in saved_entries]}",
+        )
+        controller.setDrawingTool("inpaint")
+        controller.paintMaskStroke([[180, 60], [205, 85]], 20, False, "circle")
+        fail_history = controller.historyCount
+        fail_dispatched = controller.finishMaskPaint(False, False)
+        hold_bridge.finish(False, {}, "boom")
+        _wait(60)
+        fail_status = controller.statusMessage
+        check(
+            "failed interactive inpaint clears busy, keeps mask undoable and reports error",
+            fail_dispatched
+            and not controller.inpaintBusy
+            and fail_status.startswith(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+            )
+            and controller.maskPixelValue(192, 72) == 255
+            and controller.historyCount == fail_history,
+            f"dispatched={fail_dispatched} busy={controller.inpaintBusy} "
+            f"status={fail_status!r} mask={controller.maskPixelValue(192, 72)} "
+            f"hist={controller.historyCount}/{fail_history}",
+        )
+        controller.setInpaintBridge(None)
+        controller.setAutoInpaintEnabled(True)
+        controller.setDrawingTool("hand")
+        controller.setTextEditMode(True)
+    finally:
+        pcfg.drawpanel.photoshop_path = old_photoshop_path
+        pcfg.symbol_keyboard_source_only = old_late_keyboard_source_only
+        try:
+            controller.setSoftKeyboardEnabled(False)
+            controller.setRedetectMode(False)
+            controller.setInpaintHistoryVisible(False)
+        except Exception:
+            pass
+        shutil.rmtree(late_root, ignore_errors=True)
+
+    # 20. Real filter execution, blend modes, texture/image/unknown effects,
+    #     bubble flow layout, grid control-point drag/undo, OpenType features
+    #     and vertical typography details.
+    adv_root = Path(
+        tempfile.mkdtemp(prefix="smoke_adv_", dir=str(ROOT / "tmp" / "mainshell_agent"))
+    )
+    try:
+        import numpy as _adv_np
+        from PIL import Image as _AdvImage
+        from PySide6.QtGui import QFontDatabase as _AdvFontDb
+        from PySide6.QtGui import QImage as _AdvQImage
+        from utils.raster_assets import RasterAssetRef as _AdvAsset
+        from utils.text_effects import (
+            ImageEffect as _AdvImageEffect,
+            TextEffectStack as _AdvStack,
+            TextFillEffect as _AdvFill,
+            TexturePaint as _AdvTexturePaint,
+        )
+
+        adv_proj = adv_root / "adv_proj"
+        MainWindowController.generate_demo_project(adv_proj)
+        adv_assets = adv_proj / "assets"
+        adv_assets.mkdir(parents=True, exist_ok=True)
+        red_asset_path = "assets/" + ("a" * 64) + ".png"
+        checker_asset_path = "assets/" + ("b" * 64) + ".png"
+        missing_asset_path = "assets/" + ("c" * 64) + ".png"
+        _AdvImage.new("RGBA", (16, 16), (220, 20, 30, 255)).save(
+            adv_proj / red_asset_path
+        )
+        checker = _AdvImage.new("RGBA", (16, 16), (20, 40, 220, 255))
+        for cy in range(16):
+            for cx in range(16):
+                if ((cx // 4) + (cy // 4)) % 2 == 0:
+                    checker.putpixel((cx, cy), (225, 225, 225, 255))
+        checker.save(adv_proj / checker_asset_path)
+        red_asset = _AdvAsset(red_asset_path, "red")
+        checker_asset = _AdvAsset(checker_asset_path, "checker")
+        missing_asset = _AdvAsset(missing_asset_path, "missing")
+
+        controller.loadProject(str(adv_proj))
+        wait_for_image(ctx)
+        _wait(120)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        adv_b0 = controller._find_block(0)
+        adv_b1 = controller._find_block(1)
+        adv_json = next(adv_proj.glob("imgtrans_*.json"))
+
+        def adv_row(block_id: int) -> int:
+            for row_index, item in enumerate(controller._pages[0].blocks):
+                if item.bid == block_id:
+                    return row_index
+            return 0
+
+        def adv_arr(image):
+            if image is None or image.isNull():
+                return None
+            converted = image.convertToFormat(_AdvQImage.Format.Format_RGBA8888)
+            raw = _adv_np.frombuffer(
+                converted.constBits(),
+                dtype=_adv_np.uint8,
+                count=converted.sizeInBytes(),
+            )
+            return raw.reshape(
+                converted.height(), converted.bytesPerLine()
+            )[:, : converted.width() * 4].reshape(
+                converted.height(), converted.width(), 4
+            ).copy()
+
+        def adv_stats(block_id: int = 0) -> dict:
+            image = controller.block_text_image(0, adv_row(block_id))
+            arr = adv_arr(image)
+            if arr is None or arr.size == 0:
+                return {
+                    "empty": True,
+                    "alpha": 0,
+                    "checksum": 0,
+                    "max_alpha": 0,
+                    "lines": 0,
+                    "x0": -1,
+                    "x1": -1,
+                    "y0": -1,
+                    "y1": -1,
+                }
+            alpha = arr[..., 3]
+            rows = _adv_np.where(alpha.sum(axis=1) > 0)[0]
+            cols = _adv_np.where(alpha.sum(axis=0) > 0)[0]
+            active = (alpha.sum(axis=1) > 0).astype(_adv_np.int8)
+            line_count = int(
+                ((active[1:] - active[:-1]) == 1).sum() + active[0]
+            )
+            return {
+                "empty": False,
+                "alpha": int((alpha > 0).sum()),
+                "checksum": int(arr.astype(_adv_np.uint64).sum()),
+                "max_alpha": int(alpha.max()) if alpha.size else 0,
+                "lines": line_count,
+                "x0": int(cols.min()) if len(cols) else -1,
+                "x1": int(cols.max()) if len(cols) else -1,
+                "y0": int(rows.min()) if len(rows) else -1,
+                "y1": int(rows.max()) if len(rows) else -1,
+            }
+
+        def adv_clear_effects() -> None:
+            for _ in range(16):
+                if not controller.selectedEffects:
+                    break
+                if not controller.removeSelectedEffect(0):
+                    break
+
+        def adv_clear_transforms() -> None:
+            for _ in range(16):
+                if not controller.selectedTransforms:
+                    break
+                if not controller.removeSelectedTransform(0):
+                    break
+
+        def adv_set_translation(text: str) -> None:
+            controller.setSelectedTranslationText(text)
+
+        controller.selectBlockOnly(0)
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_set_translation("Filter 滤镜 Test")
+        controller.setSelectedFontFamily("Microsoft YaHei UI")
+        controller.setSelectedFontSize(28)
+        controller.setSelectedAlignment(1)
+        controller.setSelectedVertical(False)
+        _wait(60)
+        adv_plain = adv_stats(0)
+        controller.setSelectedOverallOpacity(0.5)
+        opacity_half = adv_stats(0)
+        opacity_echo = controller.selectedOverallOpacity
+        controller.setSelectedOverallOpacity(1.0)
+        opacity_restored = adv_stats(0)
+        check(
+            "effect overall opacity scales rendered pixels and restores",
+            abs(opacity_echo - 0.5) < 1e-6
+            and opacity_half["max_alpha"] > 0
+            and opacity_half["max_alpha"] < adv_plain["max_alpha"]
+            and opacity_half["checksum"] != adv_plain["checksum"]
+            and opacity_restored["checksum"] == adv_plain["checksum"],
+            f"echo={opacity_echo} max={opacity_half['max_alpha']}/{adv_plain['max_alpha']} "
+            f"restored={opacity_restored['checksum'] == adv_plain['checksum']}",
+        )
+
+        # 20a. FilterEffect execution, parameter updates, toggle and card order.
+        added_noise = controller.addSelectedEffect("builtin:noise")
+        noise_card = controller.selectedEffects[0] if controller.selectedEffects else {}
+        controller.setSelectedEffectParam(0, "amount", 0.5)
+        noise_on = adv_stats(0)
+        controller.setSelectedEffectEnabled(0, False)
+        noise_off = adv_stats(0)
+        controller.setSelectedEffectEnabled(0, True)
+        noise_on_again = adv_stats(0)
+        filter_toggle_ok = (
+            added_noise
+            and noise_card.get("filterId") == "builtin:noise"
+            and len(noise_card.get("paramSpecs", [])) >= 1
+            and noise_on["checksum"] != adv_plain["checksum"]
+            and noise_off["checksum"] == adv_plain["checksum"]
+            and noise_on_again["checksum"] == noise_on["checksum"]
+        )
+        filter_loop_ok = True
+        filter_detail = []
+        for filter_id, param_key, param_value in (
+            ("builtin:grain", "amount", 0.5),
+            ("builtin:gaussian_blur", "radius", 3.0),
+            ("builtin:bloom", "intensity", 1.0),
+            ("builtin:glitch", "shift", 8.0),
+        ):
+            adv_clear_effects()
+            added = controller.addSelectedEffect(filter_id)
+            controller.setSelectedEffectParam(0, param_key, param_value)
+            if filter_id == "builtin:bloom":
+                controller.setSelectedEffectParam(0, "threshold", 0.0)
+            active_stats = adv_stats(0)
+            controller.setSelectedEffectEnabled(0, False)
+            disabled_stats = adv_stats(0)
+            item_ok = (
+                added
+                and active_stats["alpha"] > 0
+                and active_stats["checksum"] != adv_plain["checksum"]
+                and disabled_stats["checksum"] == adv_plain["checksum"]
+            )
+            filter_loop_ok = filter_loop_ok and item_ok
+            filter_detail.append(f"{filter_id.split(':')[-1]}={item_ok}")
+
+        adv_clear_effects()
+        controller.addSelectedEffect("stroke")
+        controller.setSelectedEffectParam(0, "width", 0.15)
+        controller.setSelectedEffectParam(0, "position", "inside")
+        controller.setSelectedEffectParam(0, "color", "#00ff00")
+        controller.addSelectedEffect("builtin:noise")
+        controller.setSelectedEffectParam(0, "amount", 0.4)
+        order_a = adv_stats(0)
+        order_a_ids = [item.get("filterId") or item.get("effectType") for item in controller.selectedEffects]
+        moved_filter = controller.moveSelectedEffect(0, 1)
+        order_b = adv_stats(0)
+        order_b_ids = [item.get("filterId") or item.get("effectType") for item in controller.selectedEffects]
+        filter_order_ok = (
+            moved_filter
+            and order_a_ids != order_b_ids
+            and order_a["checksum"] != order_b["checksum"]
+        )
+        check(
+            "text filter effects execute, toggle and honor stack order",
+            filter_toggle_ok and filter_loop_ok and filter_order_ok,
+            f"toggle={filter_toggle_ok} loop={filter_detail} order={filter_order_ok}",
+        )
+
+        # 20b. Blend modes on generated effect layers (standard + custom).
+        adv_clear_effects()
+        controller.addSelectedEffect("stroke")
+        controller.setSelectedEffectParam(0, "width", 0.2)
+        controller.setSelectedEffectParam(0, "position", "inside")
+        controller.setSelectedEffectParam(0, "color", "#3366ff")
+        blend_normal = adv_stats(0)
+        blend_echo = []
+        blend_render_ok = False
+        for mode in ("multiply", "linear_burn", "darker_color"):
+            accepted = controller.setSelectedEffectParam(0, "blend_mode", mode)
+            echo = controller.selectedEffects[0].get("blendMode") if controller.selectedEffects else ""
+            blend_echo.append(f"{mode}:{echo}")
+            rendered = adv_stats(0)
+            if accepted and echo == mode and rendered["checksum"] != blend_normal["checksum"]:
+                blend_render_ok = True
+        invalid_blend = controller.setSelectedEffectParam(0, "blend_mode", "bogus_mode")
+        current_blend = controller.selectedEffects[0].get("blendMode") if controller.selectedEffects else ""
+        check(
+            "effect blend modes apply and reject invalid values",
+            blend_render_ok and not invalid_blend and current_blend == "darker_color",
+            f"echo={blend_echo} invalid={invalid_blend} current={current_blend}",
+        )
+
+        # 20c. TexturePaint / ImageEffect / UnknownEffect rendering + persistence.
+        adv_clear_effects()
+        plain_after_clear = adv_stats(0)
+        adv_b0.text_effects = _AdvStack(
+            1.0, (_AdvFill(paint=_AdvTexturePaint(red_asset, "fill", 1.0)),)
+        )
+        controller._after_blocks_edited([adv_b0])
+        texture_fill = adv_stats(0)
+        texture_arr = adv_arr(controller.block_text_image(0, 0))
+        opaque = texture_arr[..., 3] > 128 if texture_arr is not None else None
+        red_mean = float(texture_arr[..., 0][opaque].mean()) if opaque is not None and opaque.any() else 0.0
+        blue_mean = float(texture_arr[..., 2][opaque].mean()) if opaque is not None and opaque.any() else 0.0
+        mapping_ok = True
+        for mapping in ("fit", "crop", "tile"):
+            adv_b0.text_effects = _AdvStack(
+                1.0,
+                (_AdvFill(paint=_AdvTexturePaint(checker_asset, mapping, 1.0)),),
+            )
+            controller._after_blocks_edited([adv_b0])
+            mapping_stats = adv_stats(0)
+            mapping_ok = mapping_ok and mapping_stats["alpha"] > 0
+        adv_b0.text_effects = _AdvStack(
+            1.0, (_AdvFill(paint=_AdvTexturePaint(checker_asset, "tile", 1.0)),)
+        )
+        controller._after_blocks_edited([adv_b0])
+        controller.saveProject()
+        saved_payload = json.loads(adv_json.read_text(encoding="utf-8"))
+        saved_effects = saved_payload["pages"]["page_001.png"][0]["fontformat"]["text_effects"]["effects"]
+        texture_saved = (
+            len(saved_effects) == 1
+            and saved_effects[0].get("effect_type") == "text_fill"
+            and saved_effects[0].get("paint", {}).get("paint_type") == "texture"
+            and saved_effects[0].get("paint", {}).get("mapping") == "tile"
+            and saved_effects[0].get("paint", {}).get("asset", {}).get("path")
+            == checker_asset_path
+        )
+        adv_b0.text_effects = _AdvStack(
+            1.0, (_AdvFill(paint=_AdvTexturePaint(missing_asset, "fill", 1.0)),)
+        )
+        controller._after_blocks_edited([adv_b0])
+        texture_missing = adv_stats(0)
+
+        adv_b0.text_effects = _AdvStack(1.0, (_AdvImageEffect(red_asset, mode="foreground"),))
+        controller._after_blocks_edited([adv_b0])
+        image_fg = adv_stats(0)
+        adv_b0.text_effects = _AdvStack(1.0, (_AdvImageEffect(red_asset, mode="background"),))
+        controller._after_blocks_edited([adv_b0])
+        image_bg = adv_stats(0)
+        adv_b0.text_effects = _AdvStack(1.0, (_AdvImageEffect(None),))
+        controller._after_blocks_edited([adv_b0])
+        image_none = adv_stats(0)
+        adv_b0.text_effects = _AdvStack(1.0, (_AdvImageEffect(missing_asset),))
+        controller._after_blocks_edited([adv_b0])
+        image_missing = adv_stats(0)
+        image_ok = (
+            image_fg["alpha"] > plain_after_clear["alpha"]
+            and image_bg["alpha"] > plain_after_clear["alpha"]
+            and image_fg["checksum"] != image_bg["checksum"]
+            and image_none["checksum"] == plain_after_clear["checksum"]
+            and image_missing["checksum"] == plain_after_clear["checksum"]
+        )
+
+        adv_b0.text_effects = {
+            "overall_opacity": 1.0,
+            "effects": [{"effect_type": "synthetic_bold", "x": 0.1}],
+        }
+        controller._after_blocks_edited([adv_b0])
+        unknown_render = adv_stats(0)
+        unknown_card = controller.selectedEffects[0] if controller.selectedEffects else {}
+        controller.saveProject()
+        saved_payload = json.loads(adv_json.read_text(encoding="utf-8"))
+        unknown_saved = saved_payload["pages"]["page_001.png"][0]["fontformat"]["text_effects"]["effects"]
+        unknown_ok = (
+            unknown_card.get("effectType") == "synthetic_bold"
+            and unknown_render["checksum"] == plain_after_clear["checksum"]
+            and len(unknown_saved) == 1
+            and unknown_saved[0].get("effect_type") == "synthetic_bold"
+            and abs(float(unknown_saved[0].get("x", 0.0)) - 0.1) < 1e-6
+        )
+        check(
+            "texture/image effects render with graceful fallback and persist",
+            texture_fill["checksum"] != plain_after_clear["checksum"]
+            and red_mean > blue_mean + 40.0
+            and mapping_ok
+            and texture_missing["alpha"] > 0
+            and texture_saved
+            and image_ok
+            and unknown_ok,
+            f"tex={texture_fill['checksum'] != plain_after_clear['checksum']} red={red_mean:.0f}/{blue_mean:.0f} "
+            f"mapping={mapping_ok} missing={texture_missing['alpha']} saved={texture_saved} "
+            f"image={image_ok} fg={image_fg['alpha']}/{plain_after_clear['alpha']} "
+            f"bg={image_bg['alpha']} fg_bg={image_fg['checksum'] != image_bg['checksum']} "
+            f"none={image_none['checksum'] == plain_after_clear['checksum']} "
+            f"missing={image_missing['checksum'] == plain_after_clear['checksum']} "
+            f"unknown={unknown_ok}",
+        )
+
+        # 20d. Bubble shape flow layout constrains line width/height.
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_set_translation("Bubble flow layout test words for ellipse shape wrapping")
+        controller.setSelectedFontFamily("Microsoft YaHei UI")
+        controller.setSelectedFontSize(27)
+        controller.setSelectedAlignment(1)
+        controller.setSelectedVertical(False)
+        adv_shape = {
+            "frame": [120, 120, 490, 200],
+            "nodes": [
+                [0.5, 0.0, 0.5, 0.0, 0.5, 0.0],
+                [1.0, 0.5, 1.0, 0.5, 1.0, 0.5],
+                [0.5, 1.0, 0.5, 1.0, 0.5, 1.0],
+                [0.0, 0.5, 0.0, 0.5, 0.0, 0.5],
+            ],
+        }
+        adv_b0.bubble = {"fill": "#000000", "alpha": 0, "border": False}
+        adv_b0.bubble_shape = adv_shape
+        adv_b0.bubble_layout = False
+        controller._after_blocks_edited([adv_b0])
+        bubble_off = adv_stats(0)
+        layout_toggled = controller.setSelectedBubbleLayout(True)
+        bubble_on = adv_stats(0)
+        bubble_horizontal_ok = (
+            layout_toggled
+            and controller.selectedBubbleLayout
+            and not bubble_off["empty"]
+            and not bubble_on["empty"]
+            and bubble_on["checksum"] != bubble_off["checksum"]
+            and bubble_on["lines"] != bubble_off["lines"]
+            and (bubble_on["x1"] - bubble_on["x0"]) < (bubble_off["x1"] - bubble_off["x0"])
+        )
+        check(
+            "bubble shape flow layout changes horizontal line wrapping",
+            bubble_horizontal_ok,
+            f"off={bubble_off['lines']}L/{bubble_off['x0']}..{bubble_off['x1']} "
+            f"on={bubble_on['lines']}L/{bubble_on['x0']}..{bubble_on['x1']}",
+        )
+
+        controller.selectBlockOnly(1)
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_set_translation("縦書きテストです縦書きテストです")
+        controller.setSelectedFontFamily("Microsoft YaHei UI")
+        controller.setSelectedFontSize(26)
+        controller.setSelectedVertical(True)
+        adv_b1.bubble = {"fill": "#000000", "alpha": 0, "border": False}
+        adv_b1.bubble_shape = adv_shape
+        adv_b1.bubble_layout = False
+        controller._after_blocks_edited([adv_b1])
+        vbubble_off = adv_stats(1)
+        vbubble_toggled = controller.setSelectedBubbleLayout(True)
+        vbubble_on = adv_stats(1)
+        check(
+            "bubble shape flow layout changes vertical column wrapping",
+            vbubble_toggled
+            and not vbubble_off["empty"]
+            and not vbubble_on["empty"]
+            and vbubble_on["checksum"] != vbubble_off["checksum"]
+            and (
+                vbubble_on["alpha"] != vbubble_off["alpha"]
+                or (vbubble_on["x1"] - vbubble_on["x0"]) != (vbubble_off["x1"] - vbubble_off["x0"])
+            ),
+            f"off={vbubble_off['alpha']} on={vbubble_on['alpha']}",
+        )
+
+        # 20e. Grid control-point read/write, undo/redo and canvas drag handles.
+        controller.selectBlockOnly(0)
+        controller.setSelectedVertical(False)
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_b0.bubble = None
+        adv_b0.bubble_shape = None
+        adv_b0.bubble_layout = False
+        adv_set_translation("Grid 控制点")
+        controller.setSelectedFontFamily("Microsoft YaHei UI")
+        controller.setSelectedFontSize(30)
+        controller.setSelectedAlignment(1)
+        grid_added = controller.addSelectedTransform("grid")
+        grid_default = [list(point) for point in controller.selectedGridControlPoints]
+        grid_before = adv_stats(0)
+        grid_custom = [[0.12, 0.02], [0.86, 0.12], [0.14, 0.9], [0.9, 0.98]]
+        grid_written = controller.setSelectedGridControlPoints(grid_custom)
+        grid_points_after = controller.selectedGridControlPoints
+        grid_after = adv_stats(0)
+        controller.undo()
+        grid_undo_points = controller.selectedGridControlPoints
+        grid_undo_stats = adv_stats(0)
+        controller.redo()
+        grid_redo_points = controller.selectedGridControlPoints
+        grid_redo_stats = adv_stats(0)
+        point_written = controller.setSelectedGridControlPoint(1, 0.8, 0.08)
+        point_after = controller.selectedGridControlPoints
+        controller.undo()
+        check(
+            "grid control points write, render and undo/redo",
+            grid_added
+            and controller.selectedGridTransformIndex == 0
+            and len(grid_default) == 4
+            and grid_written
+            and grid_points_after == grid_custom
+            and grid_after["checksum"] != grid_before["checksum"]
+            and grid_undo_points == grid_default
+            and grid_undo_stats["checksum"] == grid_before["checksum"]
+            and grid_redo_points == grid_custom
+            and grid_redo_stats["checksum"] == grid_after["checksum"]
+            and point_written
+            and len(point_after) == 4
+            and abs(point_after[1][0] - 0.8) < 1e-6,
+            f"written={grid_written} undo={grid_undo_points == grid_default} "
+            f"redo={grid_redo_points == grid_custom} point={point_after}",
+        )
+
+        controller.setSelectedGridControlPoints(grid_default)
+        controller.setSelectedTransformParam(0, "horizontal_divisions", 2)
+        panel_params_ok = (
+            len(controller.selectedGridControlPoints) == 6
+            and controller.setSelectedGridControlPoints(grid_default) is False
+        )
+        controller.undo()
+        controller.selectBlockOnly(0)
+        controller.requestFitToWindow()
+        controller.setTextEditMode(True)
+        _wait(180)
+        force_frame(window)
+        _wait(120)
+        handles = [
+            find_visual_item(window, f"gridControlHandle_{index}")
+            for index in range(min(4, len(controller.selectedGridControlPoints)))
+        ]
+        handles_present = bool(handles) and all(item is not None for item in handles)
+        drag_ok = False
+        drag_detail = "no-handle"
+        if handles_present:
+            before_drag = [list(point) for point in controller.selectedGridControlPoints]
+            handle = handles[0]
+            start = item_scene_center(handle)
+            mid = QPointF(start.x() + 12.0, start.y() + 8.0)
+            end = QPointF(start.x() + 24.0, start.y() + 16.0)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(start.x()), round(start.y())),
+            )
+            _wait(60)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(QEvent.Type.MouseMove, mid, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton),
+            )
+            _wait(60)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(QEvent.Type.MouseMove, end, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton),
+            )
+            _wait(60)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(end.x()), round(end.y())),
+            )
+            _wait(140)
+            after_drag = [list(point) for point in controller.selectedGridControlPoints]
+            moved = len(after_drag) == len(before_drag) and any(
+                abs(after_drag[i][0] - before_drag[i][0]) > 0.01
+                or abs(after_drag[i][1] - before_drag[i][1]) > 0.01
+                for i in range(len(before_drag))
+            )
+            drag_ok = moved
+            if moved:
+                controller.undo()
+                undo_points = controller.selectedGridControlPoints
+                drag_ok = undo_points == before_drag
+            drag_detail = f"before={before_drag} after={after_drag}"
+        check(
+            "grid control points expose canvas handles and drag with undo",
+            handles_present and drag_ok and panel_params_ok,
+            f"handles={handles_present} drag={drag_ok} panel={panel_params_ok} {drag_detail}",
+        )
+        adv_clear_transforms()
+
+        # 20f. OpenType ligatures / oldstyle numerals and vertical typography.
+        controller.selectBlockOnly(0)
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_set_translation("fi fl ffi 0123456789")
+        families = list(_AdvFontDb.families())
+        feature_font = "Calibri" if "Calibri" in families else (
+            "Times New Roman" if "Times New Roman" in families else "Microsoft YaHei UI"
+        )
+        controller.setSelectedFontFamily(feature_font)
+        controller.setSelectedFontSize(42)
+        controller.setSelectedAlignment(0)
+        controller.setSelectedVertical(False)
+        controller.setSelectedOldstyleNums("default")
+        controller.setSelectedLigatureCommon("default")
+        controller.setSelectedLigatureDiscretionary("enabled")
+        controller.setSelectedLigatureContextual("default")
+        feature_default = adv_stats(0)
+        oldstyle_set = controller.setSelectedOldstyleNums("enabled")
+        oldstyle_on = adv_stats(0)
+        oldstyle_disabled_set = controller.setSelectedOldstyleNums("disabled")
+        oldstyle_off = adv_stats(0)
+        oldstyle_echo = controller.selectedOldstyleNums
+        controller.setSelectedOldstyleNums("default")
+        ligature_disabled_set = controller.setSelectedLigatureCommon("disabled")
+        ligature_off = adv_stats(0)
+        ligature_echo = controller.selectedLigatureCommon
+        controller.setSelectedLigatureCommon("default")
+        disc_set = controller.setSelectedLigatureDiscretionary("disabled")
+        disc_echo = controller.selectedLigatureDiscretionary
+        controller.setSelectedLigatureDiscretionary("enabled")
+        ctx_set = controller.setSelectedLigatureContextual("enabled")
+        ctx_echo = controller.selectedLigatureContextual
+        controller.setSelectedLigatureContextual("default")
+        from ui_qml.block_text_renderer import FONT_FEATURE_SUPPORTED
+        features_ok = (
+            FONT_FEATURE_SUPPORTED
+            and oldstyle_set
+            and oldstyle_disabled_set
+            and oldstyle_echo == "disabled"
+            and oldstyle_on["checksum"] != feature_default["checksum"]
+            and oldstyle_on["checksum"] != oldstyle_off["checksum"]
+            and ligature_disabled_set
+            and ligature_echo == "disabled"
+            and ligature_off["checksum"] != feature_default["checksum"]
+            and disc_set
+            and disc_echo == "disabled"
+            and ctx_set
+            and ctx_echo == "enabled"
+        )
+        check(
+            "OpenType ligatures and oldstyle numerals shape rendered text",
+            features_ok,
+            f"supported={FONT_FEATURE_SUPPORTED} font={feature_font} oldstyle={oldstyle_on['checksum'] != feature_default['checksum']} "
+            f"liga={ligature_off['checksum'] != feature_default['checksum']} disc={disc_set}/{disc_echo} ctx={ctx_set}/{ctx_echo}",
+        )
+
+        controller.selectBlockOnly(1)
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_set_translation("縦書きテスト")
+        controller.setSelectedFontFamily("Microsoft YaHei UI")
+        controller.setSelectedFontSize(30)
+        controller.setSelectedVertical(True)
+        controller.setSelectedVerticalAlignment(0)
+        vtop_aligned = controller.selectedVerticalAlignment == 0
+        vtop_stats = adv_stats(1)
+        controller.setSelectedVerticalAlignment(2)
+        vbottom_stats = adv_stats(1)
+        vbottom_echo = controller.selectedVerticalAlignment
+        aligned_top = vtop_aligned
+        aligned_bottom = vbottom_echo == 2
+        controller.setSelectedVerticalAlignment(1)
+        controller.setSelectedTranslationText("A1「」『』—…（）")
+        controller.setSelectedVertical(True)
+        controller.setSelectedRomanAlignment(True)
+        roman_on = adv_stats(1)
+        controller.setSelectedRomanAlignment(False)
+        roman_off = adv_stats(1)
+        controller.setSelectedRomanAlignment(True)
+        punct_stats = adv_stats(1)
+        vertical_ok = (
+            aligned_top
+            and aligned_bottom
+            and vbottom_echo == 2
+            and vtop_stats["checksum"] != vbottom_stats["checksum"]
+            and vtop_stats["y0"] < vbottom_stats["y0"]
+            and roman_on["checksum"] != roman_off["checksum"]
+            and punct_stats["alpha"] > 0
+            and (punct_stats["y1"] - punct_stats["y0"]) > (punct_stats["x1"] - punct_stats["x0"])
+        )
+        check(
+            "vertical alignment, roman alignment and rotated punctuation render",
+            vertical_ok,
+            f"top_y0={vtop_stats['y0']} bottom_y0={vbottom_stats['y0']} echo={vbottom_echo} "
+            f"roman={roman_on['checksum'] != roman_off['checksum']} punct={punct_stats['x0']}..{punct_stats['x1']}/{punct_stats['y0']}..{punct_stats['y1']}",
+        )
+
+        # 20g. Panel controls for new typography/filter options are present.
+        controller.selectBlockOnly(0)
+        controller.setTextEditMode(True)
+        _wait(80)
+        typography_panel_ok = all(
+            find_item(window, name) is not None
+            for name in (
+                "verticalAlignmentCombo",
+                "oldstyleNumsCombo",
+                "ligatureCommonCombo",
+                "ligatureContextualCombo",
+                "ligatureDiscretionaryCombo",
+            )
+        )
+        rail_transform = find_item(window, "railTransformButton")
+        filter_panel_ok = False
+        filter_detail_panel = "no-rail"
+        if rail_transform is not None:
+            _click_item(window, rail_transform)
+            force_frame(window)
+            _wait(120)
+            add_filter_button = find_item(window, "addFilterEffectButton")
+            add_filter_combo = find_item(window, "addFilterCombo")
+            if add_filter_button is not None:
+                _click_item(window, add_filter_button)
+                force_frame(window)
+                _wait(100)
+                filter_card_ok = any(
+                    item.get("effectType") == "filter"
+                    for item in controller.selectedEffects
+                )
+                filter_panel_ok = (
+                    add_filter_combo is not None
+                    and filter_card_ok
+                    and find_visual_item(window, "effectEnabled_0") is not None
+                )
+            filter_detail_panel = (
+                f"button={add_filter_button is not None} combo={add_filter_combo is not None} "
+                f"card={any(item.get('effectType') == 'filter' for item in controller.selectedEffects)}"
+            )
+            close_button = find_item(window, "railPopupClose")
+            if close_button is not None:
+                _click_item(window, close_button)
+            else:
+                _click_item(window, rail_transform)
+            _wait(80)
+        adv_clear_effects()
+        check(
+            "typography and filter panel controls are wired",
+            typography_panel_ok and filter_panel_ok,
+            f"typography={typography_panel_ok} filter={filter_panel_ok} {filter_detail_panel}",
+        )
+    finally:
+        try:
+            controller.setTextEditMode(True)
+            controller.setSoftKeyboardEnabled(False)
+        except Exception:
+            pass
+        shutil.rmtree(adv_root, ignore_errors=True)
 
     if ctx.warnings:
         check("no QML warnings", False, "; ".join(ctx.warnings))

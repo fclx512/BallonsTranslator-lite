@@ -84,10 +84,14 @@ ApplicationWindow {
     }
 
     readonly property string actionStatusText: {
-        if (Pipeline.lastAction === "start")
-            return qsTranslate("RunPipelineDialog", "Run") + " · " + taskLabel
         if (Pipeline.lastAction === "cancel")
-            return qsTranslate("PipelineRunDialog", "Close")
+            return qsTranslate("RunPipelineDialog", "Close")
+        if (Pipeline.lastAction === "start") {
+            var base = qsTranslate("RunPipelineDialog", "Run") + " · " + taskLabel
+            if (Pipeline.runState === "failed" && Pipeline.errorMessage.length > 0)
+                return base + " · " + Pipeline.errorMessage
+            return base
+        }
         return ""
     }
 
@@ -593,6 +597,67 @@ ApplicationWindow {
             wrapMode: Text.WordWrap
         }
 
+        ColumnLayout {
+            objectName: "runProgressPanel"
+            visible: Pipeline.isRunning || Pipeline.runState === "succeeded"
+                     || Pipeline.runState === "failed" || Pipeline.runState === "cancelled"
+            Layout.fillWidth: true
+            spacing: Theme.space1
+
+            Rectangle {
+                objectName: "runProgressTrack"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.space1
+                radius: Theme.radiusSm
+                color: Theme.bgInput
+
+                Rectangle {
+                    objectName: "runProgressFill"
+                    height: parent.height
+                    width: parent.width * Math.max(0, Math.min(1, Pipeline.progressFraction))
+                    radius: parent.radius
+                    color: Pipeline.runState === "failed" ? Theme.danger
+                         : Pipeline.runState === "cancelled" ? Theme.textMuted
+                         : Theme.accent
+                }
+            }
+
+            Text {
+                objectName: "runProgressText"
+                visible: Pipeline.progressText.length > 0
+                Layout.fillWidth: true
+                text: Pipeline.progressText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                objectName: "runErrorText"
+                visible: Pipeline.runState === "failed" && Pipeline.errorMessage.length > 0
+                Layout.fillWidth: true
+                text: Pipeline.errorMessage
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.danger
+                wrapMode: Text.WrapAnywhere
+            }
+
+            Text {
+                objectName: "runLogText"
+                visible: Pipeline.logTail.length > 0 && (Pipeline.isRunning || Pipeline.runState === "failed")
+                Layout.fillWidth: true
+                text: Pipeline.logTail
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textMuted
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 4
+                elide: Text.ElideRight
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.space2
@@ -611,8 +676,106 @@ ApplicationWindow {
 
             AppButton {
                 objectName: "closeButton"
-                text: qsTranslate("PipelineRunDialog", "Close")
+                text: Pipeline.isRunning
+                      ? qsTranslate("RunPipelineDialog", "Cancel")
+                      : qsTranslate("PipelineRunDialog", "Close")
                 onClicked: Pipeline.cancel()
+            }
+        }
+    }
+
+    // Pre-run static warnings (missing model files/packages, clearing previous
+    // results).  Mirrors MainWindow.start_pipeline_task's confirmation dialogs.
+    Dialog {
+        id: preflightDialog
+        objectName: "runPreflightDialog"
+        property bool resolving: false
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(520, window.width - 2 * Theme.space4)
+        padding: Theme.space4
+        closePolicy: Popup.CloseOnEscape
+
+        background: Rectangle {
+            color: Theme.bgCard
+            border.width: 1
+            border.color: Theme.border
+            radius: Theme.radiusLg
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space3
+
+            Text {
+                Layout.fillWidth: true
+                text: Pipeline.preflightTitle
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeCardTitle
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+                wrapMode: Text.Wrap
+            }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.maximumHeight: Theme.controlHeightSm * 8
+                clip: true
+                contentWidth: availableWidth
+
+                Text {
+                    objectName: "runPreflightMessage"
+                    width: parent ? parent.width : 0
+                    text: Pipeline.preflightMessage
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeBody
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceInline
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    objectName: "runPreflightConfirm"
+                    variant: "primary"
+                    text: Pipeline.preflightConfirmText.length > 0
+                          ? Pipeline.preflightConfirmText
+                          : qsTranslate("ConfigPanel", "OK")
+                    onClicked: {
+                        preflightDialog.resolving = true
+                        Pipeline.confirmPreflight()
+                        preflightDialog.close()
+                    }
+                }
+                AppButton {
+                    objectName: "runPreflightCancel"
+                    text: qsTranslate("ConfigPanel", "Cancel")
+                    onClicked: {
+                        preflightDialog.resolving = true
+                        Pipeline.cancelPreflight()
+                        preflightDialog.close()
+                    }
+                }
+            }
+        }
+
+        onClosed: {
+            if (!resolving && Pipeline.preflightVisible)
+                Pipeline.cancelPreflight()
+            resolving = false
+        }
+    }
+
+    Connections {
+        target: Pipeline
+        function onPreflightVisibleChanged() {
+            if (Pipeline.preflightVisible) {
+                preflightDialog.resolving = false
+                preflightDialog.open()
+            } else if (preflightDialog.opened) {
+                preflightDialog.close()
             }
         }
     }

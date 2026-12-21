@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Dict, List, Optional, Sequence, Set
 
@@ -19,7 +20,7 @@ from PySide6.QtGui import QFontDatabase, QFontInfo, QFont, QGuiApplication
 from utils import font_scan, shared
 from utils.config import pcfg
 
-from .settings_common import BaseSettingsController
+from .settings_common import BaseSettingsController, signal_has_receivers
 
 _TR = "ConfigPanel"
 
@@ -35,9 +36,11 @@ def _parse_preset(text: str) -> list[float]:
         if not part:
             continue
         try:
-            values.append(float(part))
+            value = float(part)
         except ValueError:
             continue
+        if math.isfinite(value):
+            values.append(value)
     return values
 
 
@@ -578,6 +581,7 @@ class TypesettingController(BaseSettingsController):
     tcyLettersChanged = Signal()
     tcyAdditionalCharsChanged = Signal()
     applyStatusChanged = Signal()
+    autoTateChuYokoRequested = Signal()
 
     def __init__(self, persist: bool = True, parent=None) -> None:
         super().__init__(persist, parent)
@@ -946,14 +950,42 @@ class TypesettingController(BaseSettingsController):
         self.tcyAdditionalCharsChanged.emit()
         self._save()
 
+    def _set_apply_status(self, text: str) -> None:
+        text = str(text or "")
+        if text == self._apply_status:
+            return
+        self._apply_status = text
+        self.applyStatusChanged.emit()
+
     @Slot()
     def applyAutoTateChuYoko(self) -> None:
         # Legacy emits apply_auto_tate_chu_yoko_requested to MainWindow, which
-        # runs the pass over the open project.  The standalone settings window
-        # has no canvas/project, so report that clearly instead of claiming it
-        # applied anything.
-        self._apply_status = QCoreApplication.translate(
-            "ConfigPanel",
-            "No project is open in the standalone settings window.",
+        # runs the pass over the open project.  With a host connected we
+        # forward the request; without one we report clearly instead of
+        # claiming it applied anything.
+        if not signal_has_receivers(self, "autoTateChuYokoRequested"):
+            self._set_apply_status(
+                QCoreApplication.translate(
+                    "ConfigPanel",
+                    "No project is open in the standalone settings window.",
+                )
+            )
+            return
+        self._set_apply_status(
+            QCoreApplication.translate(
+                "ConfigPanel",
+                "Applied request to the main window; waiting for the result.",
+            )
         )
-        self.applyStatusChanged.emit()
+        self.autoTateChuYokoRequested.emit()
+
+    @Slot(bool, str)
+    def reportApplyResult(self, success: bool, message: str = "") -> None:
+        """Host callback to report the result of an Apply request."""
+        text = str(message or "")
+        if not text:
+            text = QCoreApplication.translate(
+                "ConfigPanel",
+                "Applied." if success else "Apply failed.",
+            )
+        self._set_apply_status(text)

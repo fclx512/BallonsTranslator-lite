@@ -179,6 +179,30 @@ Module {
         isSingleton: true
         prototype: "QObject"
         exports: ["Ballons.Backend/NavModel 1.0"]
+        Signal { name: "dataChanged" }
+        Signal { name: "headerDataChanged" }
+        Signal { name: "layoutChanged" }
+        Signal { name: "layoutAboutToBeChanged" }
+        Signal { name: "rowsAboutToBeInserted" }
+        Signal { name: "rowsInserted" }
+        Signal { name: "rowsAboutToBeRemoved" }
+        Signal { name: "rowsRemoved" }
+        Signal { name: "columnsAboutToBeInserted" }
+        Signal { name: "columnsInserted" }
+        Signal { name: "columnsAboutToBeRemoved" }
+        Signal { name: "columnsRemoved" }
+        Signal { name: "modelAboutToBeReset" }
+        Signal { name: "modelReset" }
+        Signal { name: "rowsAboutToBeMoved" }
+        Signal { name: "rowsMoved" }
+        Signal { name: "columnsAboutToBeMoved" }
+        Signal { name: "columnsMoved" }
+        Method {
+            name: "submit"
+            type: "bool"
+        }
+        Method { name: "revert" }
+        Method { name: "resetInternalData" }
         Method {
             name: "titleFor"
             type: "QString"
@@ -301,6 +325,7 @@ Module {
         Signal { name: "tcyLettersChanged" }
         Signal { name: "tcyAdditionalCharsChanged" }
         Signal { name: "applyStatusChanged" }
+        Signal { name: "autoTateChuYokoRequested" }
         Method {
             name: "setLetFntsizeFlag"
             Parameter { name: "arg0"; type: "int" }
@@ -414,6 +439,11 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method { name: "applyAutoTateChuYoko" }
+        Method {
+            name: "reportApplyResult"
+            Parameter { name: "arg0"; type: "bool" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
     }
     Component {
         file: "ui_qml/settings_typesetting.py"
@@ -469,6 +499,14 @@ Module {
         Property { name: "currentVersion"; type: "QString"; isReadonly: true }
         Property { name: "latestVersion"; type: "QString"; isReadonly: true; notify: "latestVersionChanged" }
         Property { name: "updateChecking"; type: "bool"; isReadonly: true; notify: "updateCheckingChanged" }
+        Property { name: "updateAvailable"; type: "bool"; isReadonly: true; notify: "updateAvailableChanged" }
+        Property { name: "commitChecking"; type: "bool"; isReadonly: true; notify: "commitStateChanged" }
+        Property { name: "commitStatus"; type: "QString"; isReadonly: true; notify: "commitStateChanged" }
+        Property { name: "commitUpdateAvailable"; type: "bool"; isReadonly: true; notify: "commitStateChanged" }
+        Property { name: "commitCurrentCommit"; type: "QString"; isReadonly: true; notify: "commitStateChanged" }
+        Property { name: "commitLatestCommit"; type: "QString"; isReadonly: true; notify: "commitStateChanged" }
+        Property { name: "commitChangelog"; type: "QString"; isReadonly: true; notify: "commitStateChanged" }
+        Property { name: "commitRestartRequired"; type: "bool"; isReadonly: true; notify: "commitStateChanged" }
         Property { name: "statusMessage"; type: "QString"; isReadonly: true; notify: "statusMessageChanged" }
         Property { name: "photoshopPath"; type: "QString"; isReadonly: true; notify: "photoshopPathChanged" }
         Property { name: "dialogFolderUrl"; type: "QString"; isReadonly: true }
@@ -485,10 +523,13 @@ Module {
         Signal { name: "exportExcludeApiKeysChanged" }
         Signal { name: "latestVersionChanged" }
         Signal { name: "updateCheckingChanged" }
+        Signal { name: "updateAvailableChanged" }
         Signal { name: "statusMessageChanged" }
         Signal { name: "helpAnimStatusChanged" }
         Signal { name: "helpAnimBusyChanged" }
         Signal { name: "helpAnimErrorChanged" }
+        Signal { name: "commitStateChanged" }
+        Signal { name: "restartRequested" }
         Method {
             name: "setCheckUpdateOnStartup"
             Parameter { name: "arg0"; type: "bool" }
@@ -502,7 +543,20 @@ Module {
             name: "_on_update_failed"
             Parameter { name: "arg0"; type: "QString" }
         }
+        Method {
+            name: "configureCommitUpdate"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+        }
         Method { name: "checkCommitUpdates" }
+        Method { name: "applyCommitUpdate" }
+        Method {
+            name: "_on_commit_completed"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QVariantMap" }
+        }
+        Method { name: "requestRestart" }
         Method {
             name: "setPhotoshopPath"
             Parameter { name: "arg0"; type: "QString" }
@@ -575,6 +629,9 @@ Module {
         Signal { name: "operationStatusChanged" }
         Signal { name: "filesChanged" }
         Signal { name: "actionsChanged" }
+        Signal { name: "unloadModelsRequested" }
+        Signal { name: "unloadStageRequested" }
+        Signal { name: "modelFilesChanged" }
         Signal { name: "networkGithubPresetChanged" }
         Signal { name: "networkPipPresetChanged" }
         Signal { name: "networkGithubCustomChanged" }
@@ -591,6 +648,11 @@ Module {
             Parameter { name: "arg0"; type: "bool" }
         }
         Method { name: "unloadAllModels" }
+        Method {
+            name: "reportUnloadResult"
+            Parameter { name: "arg0"; type: "bool" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
         Method { name: "releaseMemory" }
         Method {
             name: "setNetworkGithubPreset"
@@ -665,6 +727,11 @@ Module {
         prototype: "QObject"
         exports: ["Ballons.Backend/SettingsPipeline 1.0"]
         Property { name: "paramStatus"; type: "QString"; isReadonly: true; notify: "paramStatusChanged" }
+        Property { name: "actionRunning"; type: "bool"; isReadonly: true; notify: "actionStateChanged" }
+        Property { name: "actionError"; type: "QString"; isReadonly: true; notify: "actionStateChanged" }
+        Property { name: "actionKind"; type: "QString"; isReadonly: true; notify: "actionStateChanged" }
+        Property { name: "actionStage"; type: "QString"; isReadonly: true; notify: "actionStateChanged" }
+        Property { name: "actionKey"; type: "QString"; isReadonly: true; notify: "actionStateChanged" }
         Property { name: "detectModuleOptions"; type: "QVariant"; isReadonly: true }
         Property { name: "ocrModuleOptions"; type: "QVariant"; isReadonly: true }
         Property { name: "inpaintModuleOptions"; type: "QVariant"; isReadonly: true }
@@ -704,6 +771,15 @@ Module {
         Signal { name: "translatorParamsChanged" }
         Signal { name: "translatorProfileChanged" }
         Signal { name: "paramStatusChanged" }
+        Signal { name: "actionStateChanged" }
+        Signal { name: "actionRunningChanged" }
+        Signal { name: "actionFinished" }
+        Signal { name: "moduleActionRequested" }
+        Signal { name: "moduleFlushRequested" }
+        Method {
+            name: "setHostActionTimeoutMs"
+            Parameter { name: "arg0"; type: "int" }
+        }
         Method {
             name: "triggerParamButton"
             Parameter { name: "arg0"; type: "QString" }
@@ -713,6 +789,28 @@ Module {
             name: "flushParam"
             Parameter { name: "arg0"; type: "QString" }
             Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "reportParamActionResult"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "bool" }
+            Parameter { name: "arg3"; type: "QString" }
+        }
+        Method {
+            name: "applyFlushedOptions"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QVariantList" }
+        }
+        Method {
+            name: "_on_bridge_finished"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "bool" }
+            Parameter { name: "arg4"; type: "PyObject" }
+            Parameter { name: "arg5"; type: "QString" }
         }
         Method { name: "refreshProfiles" }
         Method {
@@ -756,6 +854,7 @@ Module {
             Parameter { name: "arg1"; type: "QString" }
             Parameter { name: "arg2"; type: "int" }
         }
+        Method { name: "_on_host_action_timeout" }
     }
     Component {
         file: "ui_qml/settings_llm.py"

@@ -11,9 +11,8 @@ import re
 import shutil
 import tempfile
 import threading
-import time
 import zipfile
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import (
     Property,
@@ -30,9 +29,15 @@ from PySide6.QtGui import QDesktopServices
 
 from utils import model_files
 from utils.config import pcfg
+from utils.logger import logger as LOGGER
 from utils.mirror import maybe_mirror_url, patch_hf_env
 
-from .settings_common import BaseSettingsController, ensure_lazy_registry, translate
+from .settings_common import (
+    BaseSettingsController,
+    ensure_lazy_registry,
+    signal_has_receivers,
+    translate,
+)
 
 _NET_PRESETS_UPDATES = ("", "https://gitclone.com")
 _NET_PRESETS_PACKAGES = (
@@ -77,26 +82,103 @@ def _abs_path(path: str) -> str:
     return osp.normpath(osp.join(model_files.shared.PROGRAM_PATH, path))
 
 
+def _strictly_within(path: str, root: str) -> bool:
+    """True when ``path`` is inside ``root`` (never ``root`` itself)."""
+    try:
+        candidate = osp.normcase(osp.abspath(path))
+        base = osp.normcase(osp.abspath(root))
+        return candidate != base and osp.commonpath([candidate, base]) == base
+    except (ValueError, OSError):
+        return False
+
+
 def _missing_packages(pkgs) -> list[str]:
-    missing = []
+    """Return declared PEP 508 requirements that are not satisfied locally.
+
+    Mirrors ``modules/__init__.py::GET_MISSING_PACKAGES`` without importing
+    live module code (or torch / Qt bindings): only distribution metadata and
+    an import-spec probe are used.
+    """
+    missing: list[str] = []
+    try:
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
+    except ImportError:
+        # Packaging is a hard project dependency; keep a conservative fallback
+        # so the Models page still renders if metadata is unavailable.
+        for req_str in pkgs or []:
+            match = re.match(r"\s*([A-Za-z0-9_.\-]+)", str(req_str))
+            if not match:
+                continue
+            try:
+                importlib_metadata.distribution(match.group(1))
+            except importlib_metadata.PackageNotFoundError:
+                missing.append(str(req_str))
+        return missing
+
     for req_str in pkgs or []:
-        match = re.match(r"\s*([A-Za-z0-9_.\-]+)", str(req_str))
-        if not match:
-            continue
-        name = match.group(1)
+        raw = str(req_str)
         try:
-            importlib_metadata.distribution(name)
+            req = Requirement(raw)
+        except Exception:
+            missing.append(raw)
+            continue
+        if req.marker and not req.marker.evaluate():
+            continue
+        name = canonicalize_name(req.name)
+        try:
+            dist = importlib_metadata.distribution(name)
+            if not req.specifier.contains(dist.version, prereleases=True):
+                missing.append(raw)
             continue
         except importlib_metadata.PackageNotFoundError:
             pass
-        if name.lower() == "onnxruntime":
+        # GPU ONNX Runtime shares the onnxruntime import name, but its
+        # distribution version must still satisfy the declared spec.
+        if name == "onnxruntime":
             try:
-                importlib_metadata.distribution("onnxruntime-gpu")
+                gpu_dist = importlib_metadata.distribution("onnxruntime-gpu")
+                if not req.specifier.contains(gpu_dist.version, prereleases=True):
+                    missing.append(raw)
                 continue
             except importlib_metadata.PackageNotFoundError:
                 pass
-        missing.append(str(req_str))
+        if req.specifier or req.extras:
+            missing.append(raw)
+            continue
+        # No version specifier: probe whether the module is importable without
+        # actually importing it (importing torch / Qt bindings here is exactly
+        # what the lazy registry avoids).
+        candidates = {req.name, req.name.replace("-", "_")}
+        found = False
+        for candidate in candidates:
+            try:
+                if importlib.util.find_spec(candidate) is not None:
+                    found = True
+                    break
+            except (ImportError, ModuleNotFoundError, ValueError):
+                continue
+        if not found:
+            missing.append(raw)
     return missing
+
+
+def _install_package(requirement: str):
+    """Install one missing pip requirement via the real package installer.
+
+    Kept as a module-level seam so tests can inject a fake installer without
+    running pip or touching the network.
+    """
+    from packaging.requirements import Requirement
+    from utils.package_installer import NO_DEPS_PACKAGES, install
+
+    name = Requirement(requirement).name.lower()
+    extra_args = "--no-deps" if name in NO_DEPS_PACKAGES else ""
+    return install(
+        requirements=[requirement],
+        extra_args=extra_args,
+        verify_imports=True,
+    )
 
 
 def _accelerator_available() -> bool:
@@ -249,11 +331,72 @@ class _ModelDownloadWorker(QThread):
         super().__init__(parent)
         self.info = dict(info)
         self.cancel_event = cancel_event
+        self.error = ""
 
     def _log_status(self, text: str) -> None:
         self.status.emit(
             self.info["module_type"], self.info["key"], text
         )
+
+    def _set_error(self, text: str) -> None:
+        self.error = str(text or "")
+
+    # ── pip dependencies ─────────────────────
+
+    def _install_packages(self, packages: list[str]) -> bool:
+        if not packages:
+            return True
+        self._log_status(
+            translate("model_downloads", "Installing required packages…")
+        )
+        for package in packages:
+            if self.cancel_event.is_set():
+                return False
+            self._log_status(
+                translate("model_downloads", "Installing %1…").replace(
+                    "%1", str(package)
+                )
+            )
+            try:
+                result = _install_package(package)
+            except Exception as exc:  # noqa: BLE001 - forwarded to the GUI
+                self._set_error(f"{package}: {exc}")
+                LOGGER.warning(
+                    "QML model dependency install failed for %s: %s",
+                    package,
+                    exc,
+                )
+                self._log_status(
+                    translate(
+                        "model_downloads",
+                        'Failed to install Python package "%1".',
+                    ).replace("%1", str(package))
+                )
+                return False
+            if not getattr(result, "ok", False):
+                detail = str(
+                    getattr(result, "error", "")
+                    or getattr(result, "stderr", "")
+                    or ""
+                ).strip()
+                self._set_error(
+                    f"{package}: {detail}" if detail else f"{package}: install failed"
+                )
+                LOGGER.error(
+                    "QML model dependency install failed for %s: %s",
+                    package,
+                    detail or "unknown error",
+                )
+                self._log_status(
+                    translate(
+                        "model_downloads",
+                        'Failed to install Python package "%1".',
+                    ).replace("%1", str(package))
+                )
+                return False
+        return True
+
+    # ── weight files ────────────────────────
 
     def _download_one(self, url: str, save_path: str, sha: Optional[str]) -> bool:
         if self.cancel_event.is_set():
@@ -265,7 +408,8 @@ class _ModelDownloadWorker(QThread):
                 return True
         try:
             import requests
-        except ImportError:
+        except ImportError as exc:
+            self._set_error(f"requests unavailable: {exc}")
             return False
         mirror_url = maybe_mirror_url(
             url,
@@ -286,7 +430,10 @@ class _ModelDownloadWorker(QThread):
                 raise RuntimeError("sha256 mismatch")
             os.replace(tmp, save_path)
             return True
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - forwarded to the GUI
+            if not self.cancel_event.is_set():
+                self._set_error(f"{url}: {exc}")
+                LOGGER.warning("QML model file download failed: %s (%s)", url, exc)
             try:
                 if osp.exists(tmp):
                     os.remove(tmp)
@@ -299,55 +446,160 @@ class _ModelDownloadWorker(QThread):
         total = len(entries)
         cancelled = False
         success = True
+        self.error = ""
         try:
-            for index, entry in enumerate(entries, start=1):
-                if self.cancel_event.is_set():
-                    cancelled = True
-                    success = False
-                    break
-                files, save_files, hashes = _entry_lists(entry)
-                url = str(entry.get("url", ""))
-                concat = int(entry.get("concatenate_url_filename", 0) or 0)
-                self._log_status(
-                    translate("model_downloads", "Downloading model files (%1/%2)…")
-                    .replace("%1", str(index))
-                    .replace("%2", str(total))
-                )
-                archived = entry.get("archived_files")
-                if archived:
-                    if not self._handle_archive(
-                        url, concat, archived, files, save_files, hashes,
-                        entry.get("archive_sha256_pre_calculated"),
-                    ):
+            missing_packages = list(self.info.get("missing_packages") or [])
+            if missing_packages:
+                success = self._install_packages(missing_packages)
+                if not success:
+                    cancelled = self.cancel_event.is_set()
+            if success:
+                if total:
+                    self.progress.emit(
+                        self.info["module_type"], self.info["key"], 0, total
+                    )
+                for index, entry in enumerate(entries, start=1):
+                    if self.cancel_event.is_set():
+                        cancelled = True
                         success = False
                         break
-                else:
-                    for i, (file, savep) in enumerate(zip(files, save_files)):
-                        if self.cancel_event.is_set():
-                            cancelled = True
-                            success = False
-                            break
-                        if concat == 1:
-                            download_url = url + file
-                        elif concat == 2:
-                            download_url = url + osp.basename(file)
-                        else:
-                            download_url = url
-                        sha = hashes[i] if i < len(hashes) else None
-                        if not self._download_one(
-                            download_url, savep, sha
+                    files, save_files, hashes = _entry_lists(entry)
+                    url = str(entry.get("url", ""))
+                    concat = int(entry.get("concatenate_url_filename", 0) or 0)
+                    self._log_status(
+                        translate(
+                            "model_downloads",
+                            "Downloading model files (%1/%2)…",
+                        )
+                        .replace("%1", str(index))
+                        .replace("%2", str(total))
+                    )
+                    archived = entry.get("archived_files")
+                    if archived:
+                        if not self._handle_archive(
+                            url,
+                            concat,
+                            archived,
+                            files,
+                            save_files,
+                            hashes,
+                            entry.get("archive_sha256_pre_calculated"),
                         ):
                             success = False
+                            cancelled = self.cancel_event.is_set()
                             break
-                    if not success:
-                        break
-                self.progress.emit(
-                    self.info["module_type"], self.info["key"], index, total
-                )
+                    else:
+                        for i, (file, savep) in enumerate(
+                            zip(files, save_files)
+                        ):
+                            if self.cancel_event.is_set():
+                                cancelled = True
+                                success = False
+                                break
+                            if concat == 1:
+                                download_url = url + file
+                            elif concat == 2:
+                                download_url = url + osp.basename(file)
+                            else:
+                                download_url = url
+                            sha = hashes[i] if i < len(hashes) else None
+                            if not self._download_one(
+                                download_url, savep, sha
+                            ):
+                                success = False
+                                cancelled = self.cancel_event.is_set()
+                                break
+                        if not success:
+                            break
+                    self.progress.emit(
+                        self.info["module_type"], self.info["key"], index, total
+                    )
+        except Exception as exc:  # noqa: BLE001 - never let run() go silent
+            success = False
+            self._set_error(str(exc))
+            LOGGER.error("QML model download task crashed: %s", exc)
         finally:
             self.done.emit(
                 self.info["module_type"], self.info["key"], success, cancelled
             )
+
+    def _extract_zip_members(self, archive_path, files, save_files, hashes) -> None:
+        with zipfile.ZipFile(archive_path) as zf:
+            names = zf.namelist()
+            for i, (file, savep) in enumerate(zip(files, save_files)):
+                if self.cancel_event.is_set():
+                    return
+                member = file if file in names else None
+                if member is None:
+                    base = osp.basename(file)
+                    member = next(
+                        (n for n in names if osp.basename(n) == base),
+                        None,
+                    )
+                if member is None:
+                    raise RuntimeError(f"archive member missing: {file}")
+                target = _abs_path(savep)
+                os.makedirs(osp.dirname(target), exist_ok=True)
+                with zf.open(member) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                sha = hashes[i] if i < len(hashes) else None
+                if sha and _sha256(target) != str(sha).lower():
+                    raise RuntimeError(f"sha256 mismatch: {file}")
+
+    @staticmethod
+    def _safe_archive_parts(member: str) -> list[str]:
+        normalized = str(member).replace("\\", "/")
+        parts = [part for part in normalized.split("/") if part not in ("", ".")]
+        if not parts or normalized.startswith("/") or ".." in parts:
+            raise RuntimeError(f"unsafe archive member: {member}")
+        if ":" in parts[0]:
+            raise RuntimeError(f"unsafe archive member: {member}")
+        return parts
+
+    def _extract_7z_members(self, archive_path, files, save_files, hashes) -> None:
+        py7zr = _import_py7zr()
+        with tempfile.TemporaryDirectory(prefix="btl_qml_7z_") as extract_dir:
+            with py7zr.SevenZipFile(archive_path, mode="r") as zf:
+                names = zf.getnames()
+                resolved: list[tuple[str, list[str]]] = []
+                for file, _savep in zip(files, save_files):
+                    member = file if file in names else None
+                    if member is None:
+                        base = osp.basename(file)
+                        member = next(
+                            (n for n in names if osp.basename(n) == base),
+                            None,
+                        )
+                    if member is None:
+                        raise RuntimeError(f"archive member missing: {file}")
+                    resolved.append((member, self._safe_archive_parts(member)))
+                zf.extractall(path=extract_dir)
+            for i, ((_member, parts), file, savep) in enumerate(
+                zip(resolved, files, save_files)
+            ):
+                if self.cancel_event.is_set():
+                    return
+                source = osp.join(extract_dir, *parts)
+                if not osp.isfile(source):
+                    base = parts[-1]
+                    found = next(
+                        (
+                            osp.join(root, name)
+                            for root, _dirs, names in os.walk(extract_dir)
+                            for name in names
+                            if name == base
+                        ),
+                        None,
+                    )
+                    if found is None:
+                        raise RuntimeError(f"archive member missing after extract: {file}")
+                    source = found
+                target = _abs_path(savep)
+                os.makedirs(osp.dirname(target), exist_ok=True)
+                shutil.copyfile(source, target)
+                sha = hashes[i] if i < len(hashes) else None
+                if sha and _sha256(target) != str(sha).lower():
+                    raise RuntimeError(f"sha256 mismatch: {file}")
 
     def _handle_archive(
         self, url, concat, archived, files, save_files, hashes, archive_sha
@@ -355,6 +607,7 @@ class _ModelDownloadWorker(QThread):
         if isinstance(archived, str):
             archived = [archived]
         if not archived:
+            self._set_error("archive entry has no archived_files")
             return False
         archive_name = str(archived[0])
         if concat == 1:
@@ -364,32 +617,38 @@ class _ModelDownloadWorker(QThread):
         else:
             archive_url = url
         with tempfile.TemporaryDirectory(prefix="btl_qml_dl_") as tmpdir:
-            archive_path = osp.join(tmpdir, archive_name)
+            archive_path = osp.join(
+                tmpdir, osp.basename(archive_name) or "archive.bin"
+            )
             if not self._download_one(archive_url, archive_path, archive_sha):
                 return False
             try:
-                with zipfile.ZipFile(archive_path) as zf:
-                    names = zf.namelist()
-                    for i, (file, savep) in enumerate(zip(files, save_files)):
-                        member = file if file in names else None
-                        if member is None:
-                            base = osp.basename(file)
-                            member = next(
-                                (n for n in names if osp.basename(n) == base),
-                                None,
+                if archive_path.lower().endswith(".7z"):
+                    try:
+                        _import_py7zr()
+                    except ImportError:
+                        self._set_error(
+                            translate(
+                                "ModelFilesSection",
+                                "7z archive extraction requires the py7zr package. Install py7zr and try again.",
                             )
-                        if member is None:
-                            return False
-                        target = _abs_path(savep)
-                        os.makedirs(osp.dirname(target), exist_ok=True)
-                        with zf.open(member) as src, open(target, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
-                        sha = hashes[i] if i < len(hashes) else None
-                        if sha and _sha256(target) != str(sha).lower():
-                            return False
-            except Exception:
+                        )
+                        return False
+                    self._extract_7z_members(archive_path, files, save_files, hashes)
+                else:
+                    self._extract_zip_members(archive_path, files, save_files, hashes)
+            except Exception as exc:  # noqa: BLE001 - corrupt archive
+                self._set_error(f"archive extraction failed: {exc}")
+                LOGGER.warning("QML model archive extraction failed: %s", exc)
                 return False
         return True
+
+
+def _import_py7zr():
+    """Seam for the optional 7z backend (tests can simulate it missing)."""
+    import py7zr
+
+    return py7zr
 
 
 def _sha256(path: str) -> str:
@@ -406,6 +665,10 @@ class ModelsController(BaseSettingsController):
     operationStatusChanged = Signal()
     filesChanged = Signal()
     actionsChanged = Signal()
+    # Host boundary for actions that need the main window / live modules.
+    unloadModelsRequested = Signal()
+    unloadStageRequested = Signal(str)
+    modelFilesChanged = Signal()
 
     # Network dialog state
     networkGithubPresetChanged = Signal()
@@ -416,7 +679,15 @@ class ModelsController(BaseSettingsController):
     networkHfEndpointChanged = Signal()
     networkAdvancedChanged = Signal()
 
-    def __init__(self, persist: bool = True, parent=None) -> None:
+    def __init__(
+        self,
+        persist: bool = True,
+        parent=None,
+        *,
+        url_opener: Optional[Callable] = None,
+        release_fn: Optional[Callable] = None,
+        unload_callback: Optional[Callable] = None,
+    ) -> None:
         super().__init__(persist, parent)
         self._operation_status = ""
         self._files_model = ModelFilesModel(self)
@@ -427,6 +698,11 @@ class ModelsController(BaseSettingsController):
         self._delete_targets: list[tuple[dict, list[str]]] = []
         self._delete_files: list[str] = []
         self._delete_text = ""
+        # Injectable seams (host hook / tests): the defaults call the real
+        # QDesktopServices and utils.memory_release implementations.
+        self._url_opener = url_opener or QDesktopServices.openUrl
+        self._release_fn = release_fn
+        self._unload_callback = unload_callback
 
         self._net_github_preset = 0
         self._net_pip_preset = 0
@@ -478,10 +754,27 @@ class ModelsController(BaseSettingsController):
         self._operation_status = text
         self.operationStatusChanged.emit()
 
+    def setUnloadCallback(self, callback: Optional[Callable]) -> None:
+        """Optional synchronous hook used by the host to unload live models.
+
+        The signal ``unloadModelsRequested`` is asynchronous; release-memory
+        needs to unload *before* returning the working set, so a host that
+        embeds this controller can supply callable here as well.
+        """
+        self._unload_callback = callback
+
     @Slot()
     def unloadAllModels(self) -> None:
-        # Legacy emits unload_models to MainWindow / ModuleManager.  The
-        # standalone Settings window owns no pipeline modules.
+        if signal_has_receivers(self, "unloadModelsRequested"):
+            self._set_status(
+                translate(
+                    "ConfigPanel",
+                    "Unload request sent to the main window.",
+                )
+            )
+            self.unloadModelsRequested.emit()
+            return
+        # No host: do not pretend models were unloaded.
         self._set_status(
             translate(
                 "ConfigPanel",
@@ -489,16 +782,42 @@ class ModelsController(BaseSettingsController):
             )
         )
 
+    @Slot(bool, str)
+    def reportUnloadResult(self, success: bool, message: str = "") -> None:
+        message = str(message or "")
+        if message:
+            self._set_status(message)
+            return
+        self._set_status(
+            translate(
+                "ConfigPanel",
+                "Models were unloaded." if success else "Models could not be unloaded.",
+            )
+        )
+
     @Slot()
     def releaseMemory(self) -> None:
         from utils import memory_release
 
-        report = memory_release.release_memory(None)
+        release = self._release_fn or memory_release.release_memory
+        unload = self._unload_callback
+        report = release(unload)
         before = str(int(round(report.before_mb)))
         after = str(int(round(report.after_mb)))
-        if report.working_set_returned:
+        if report.unloaded is False:
             text = translate(
-                "ConfigPanel", "Working set returned to the system (%1 MB → %2 MB)."
+                "MainWindow",
+                "Models could not be unloaded. Working set: %1 MB → %2 MB",
+            ).replace("%1", before).replace("%2", after)
+        elif report.working_set_returned:
+            text = translate(
+                "MainWindow",
+                "Memory released: working set %1 MB → %2 MB",
+            ).replace("%1", before).replace("%2", after)
+        elif report.unloaded is True:
+            text = translate(
+                "MainWindow",
+                "Models were unloaded, but the working set could not be returned (%1 MB → %2 MB).",
             ).replace("%1", before).replace("%2", after)
         else:
             text = translate(
@@ -777,10 +1096,30 @@ class ModelsController(BaseSettingsController):
     def _files_on_disk(self, info: dict) -> list[str]:
         found = []
         program_path = model_files.shared.PROGRAM_PATH
+        model_root = osp.join(program_path, model_files.MODEL_ROOT_REL)
+        allowed_roots = [model_root]
+        package_dir = info.get("package_dir")
+        if isinstance(package_dir, str) and package_dir.strip():
+            package_dir = package_dir.strip()
+            allowed_roots.append(
+                package_dir
+                if osp.isabs(package_dir)
+                else osp.join(program_path, package_dir)
+            )
+        tracked = {
+            osp.normcase(osp.abspath(osp.join(program_path, rel)))
+            for rel in model_files.GIT_TRACKED_MODEL_FILES
+        }
         for path in info["files"]:
             full = path if osp.isabs(path) else osp.join(program_path, path)
-            if osp.exists(full):
-                found.append(path)
+            full_abs = osp.abspath(full)
+            if not osp.exists(full_abs) or osp.isdir(full_abs):
+                continue
+            if osp.normcase(full_abs) in tracked:
+                continue
+            if not any(_strictly_within(full_abs, root) for root in allowed_roots):
+                continue
+            found.append(path)
         return found
 
     def _is_running(self, info: dict) -> bool:
@@ -853,6 +1192,12 @@ class ModelsController(BaseSettingsController):
                 translate(
                     "ModelFilesSection", "… and %1 more files"
                 ).replace("%1", str(len(info["files"]) - len(shown)))
+            )
+        missing_packages = list(info.get("missing_packages") or [])
+        if missing_packages:
+            lines.append(
+                translate("ModelFilesSection", "Missing packages: ")
+                + ", ".join(str(p) for p in missing_packages)
             )
         return "\n".join(lines)
 
@@ -937,16 +1282,31 @@ class ModelsController(BaseSettingsController):
         ident = (stage, key)
         worker = self._tasks.pop(ident, None)
         self._task_cancel.pop(ident, None)
+        error_text = str(getattr(worker, "error", "") or "")
         if worker is not None:
+            try:
+                worker.wait(2000)
+            except RuntimeError:
+                pass
             worker.deleteLater()
-        if not success and not cancelled:
+        if cancelled:
             self._set_status(
                 translate(
-                    "ModelFilesSection",
-                    "Model download failed for %1. Check the terminal log.",
+                    "ModelFilesSection", "Download cancelled for %1."
                 ).replace("%1", key)
             )
+        elif not success:
+            text = translate(
+                "ModelFilesSection",
+                "Model download failed for %1. Check the terminal log.",
+            ).replace("%1", key)
+            if error_text:
+                text += "\n" + error_text
+            self._set_status(text)
+        else:
+            self._set_status("")
         self.refreshFiles()
+        self.modelFilesChanged.emit()
 
     @Slot()
     def cancelSelected(self) -> None:
@@ -982,7 +1342,13 @@ class ModelsController(BaseSettingsController):
                 .replace("%1", str(exc))
             )
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+        try:
+            self._url_opener(QUrl.fromLocalFile(target))
+        except Exception as exc:  # noqa: BLE001 - keep the settings page alive
+            self._set_status(
+                translate("ModelFilesSection", "Failed to open the folder:\n%1")
+                .replace("%1", str(exc))
+            )
 
     @Slot()
     def deleteSelected(self) -> None:
@@ -1044,14 +1410,38 @@ class ModelsController(BaseSettingsController):
 
     @Slot()
     def confirmDeleteSelected(self) -> None:
-        if not self._delete_files:
+        if not self._delete_targets:
             return
+        targets: list[tuple[dict, list[str]]] = []
         for info, _files in self._delete_targets:
+            safe = self._files_on_disk(info)
+            if safe:
+                targets.append((info, safe))
+        if not targets:
+            self._clear_delete()
+            self._set_status(
+                translate(
+                    "ModelFilesSection",
+                    "No declared model files are eligible for deletion.",
+                )
+            )
+            return
+        seen_stages: set[str] = set()
+        for info, _files in targets:
             event = self._task_cancel.get(self._ident(info))
             if event is not None:
                 event.set()
+            stage = str(info.get("module_type", ""))
+            if stage and stage not in seen_stages:
+                seen_stages.add(stage)
+                # Live models hold file handles on Windows; give the host a
+                # chance to unload them before the files disappear.
+                self.unloadStageRequested.emit(stage)
+        all_files = [path for _info, files in targets for path in files]
         result = model_files.delete_paths(
-            self._delete_files, use_trash=model_files.trash_available()
+            all_files,
+            use_trash=model_files.trash_available(),
+            protect=model_files.GIT_TRACKED_MODEL_FILES,
         )
         if result.failed:
             self._set_status(
@@ -1060,8 +1450,15 @@ class ModelsController(BaseSettingsController):
                     "Some files could not be deleted:\n%1",
                 ).replace("%1", "\n".join(result.failed))
             )
+        elif result.removed:
+            self._set_status(
+                translate(
+                    "ModelFilesSection", "Removed %1 file(s)."
+                ).replace("%1", str(len(result.removed)))
+            )
         self._clear_delete()
         self.refreshFiles()
+        self.modelFilesChanged.emit()
 
     @Slot()
     def cancelDeleteSelected(self) -> None:

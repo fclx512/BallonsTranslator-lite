@@ -57,6 +57,7 @@ ColumnLayout {
         intro: SettingsPipeline.detectIntro
         paramsModel: SettingsPipeline.detectParamsModel
         paramsObjectName: "detectParamsList"
+        actionRunning: SettingsPipeline.actionRunning
     }
 
     PipelineStagePane {
@@ -70,6 +71,7 @@ ColumnLayout {
         paramsModel: SettingsPipeline.ocrParamsModel
         showManage: SettingsPipeline.ocrManageProfiles
         paramsObjectName: "ocrParamsList"
+        actionRunning: SettingsPipeline.actionRunning
         onManageRequested: Window.window.currentPage = "llm_profile"
     }
 
@@ -83,6 +85,7 @@ ColumnLayout {
         intro: SettingsPipeline.inpaintIntro
         paramsModel: SettingsPipeline.inpaintParamsModel
         paramsObjectName: "inpaintParamsList"
+        actionRunning: SettingsPipeline.actionRunning
     }
 
     PipelineStagePane {
@@ -98,10 +101,12 @@ ColumnLayout {
         profileOptions: SettingsPipeline.translatorProfileOptions
         profileIndex: SettingsPipeline.translatorProfileIndex
         paramsObjectName: "translatorParamsList"
+        actionRunning: SettingsPipeline.actionRunning
         onManageRequested: Window.window.currentPage = "llm_profile"
     }
 
     Text {
+        objectName: "paramStatusText"
         visible: SettingsPipeline.paramStatus.length > 0
         Layout.fillWidth: true
         text: SettingsPipeline.paramStatus

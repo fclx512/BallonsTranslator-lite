@@ -15,21 +15,32 @@ points.
 
 from __future__ import annotations
 
+import base64
+import copy
+import html
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
-from collections import OrderedDict
-from dataclasses import dataclass, field
+import uuid
+from collections import Counter, OrderedDict
+from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace as dataclass_replace
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QBuffer,
     QCoreApplication,
+    QIODevice,
     QModelIndex,
     QObject,
     Property,
+    QPointF,
+    QProcess,
     QRectF,
     QSize,
     Qt,
@@ -44,13 +55,110 @@ from PySide6.QtGui import (
     QImage,
     QImageReader,
     QPainter,
+    QPainterPath,
     QPen,
 )
 from PySide6.QtQuick import QQuickImageProvider
 
-from utils.config import pcfg
+from utils import shared
+from utils.config import json_dump_program_config, pcfg, save_config
+from utils.fontformat import (
+    FontFormat,
+    TEXT_TRANSFORM_GLYPH_SLANT_MAX,
+    TEXT_TRANSFORM_GLYPH_SLANT_MIN,
+    TEXT_TRANSFORM_TYPES,
+    TextTransform,
+    TextTransformStack,
+    VerticalAlignment,
+    coerce_text_transform_stack,
+    create_text_transform,
+    normalize_text_transform_value,
+)
+from utils.text_effects import (
+    GlowEffect,
+    HollowEffect,
+    LinearGradientPaint,
+    ShadowEffect,
+    SolidPaint,
+    TextEffectStack,
+    TextFillEffect,
+    coerce_text_effect_stack,
+    effect_paint_fallback_color,
+    primary_stroke,
+    with_primary_stroke,
+)
+from utils.text_normalize import normalize_softbreaks
 
+from . import global_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
+from .block_format_bubble import (
+    BubbleShape,
+    BubbleStyle,
+    BubbleTail,
+    bubble_payload_from,
+    bubble_region,
+    load_bubble_shape,
+    normalize_bubble_payload,
+)
+from .block_format_effects import (
+    effect_to_dict,
+    filter_definitions,
+    move_effect,
+    new_effect,
+    parse_color as parse_effect_color,
+    with_effect_param,
+)
+from .block_text_renderer import paint_block_text_image
+from .inpaint_bridge import InpaintBridge
+from .project_styles_mixin import ProjectStylesMixin
+from .region_redetect_bridge import RegionRedetectBridge
+from .tcy_html import auto_tcy_plain_text, auto_tcy_rich_text
 from .theme_bridge import ThemeBridge
+
+_FONTFORMAT_FIELDS = frozenset(f.name for f in dataclass_fields(FontFormat))
+
+
+def _parse_fontformat(raw: dict) -> FontFormat:
+    allowed = {k: v for k, v in raw.items() if k in _FONTFORMAT_FIELDS}
+    try:
+        return FontFormat(**allowed)
+    except Exception:
+        fallback = {
+            k: raw[k]
+            for k in (
+                "font_family",
+                "font_size",
+                "vertical",
+                "frgb",
+                "srgb",
+                "stroke_width",
+                "alignment",
+                "opacity",
+                "line_spacing",
+                "letter_spacing",
+                "font_weight",
+                "italic",
+                "underline",
+                "strikeout",
+                "shadow_radius",
+                "shadow_strength",
+                "shadow_color",
+                "shadow_offset",
+                "shadow_include_stroke",
+                "gradient_enabled",
+                "gradient_start_color",
+                "gradient_end_color",
+                "gradient_angle",
+                "gradient_size",
+                "line_spacing_type",
+                "standard_vertical_roman_alignment",
+                "glyph_slant_angle",
+            )
+            if k in raw
+        }
+        try:
+            return FontFormat(**fallback)
+        except Exception:
+            return FontFormat()
 
 try:  # natsort is part of the portable env; keep a deterministic fallback.
     from natsort import natsorted as _natsorted
@@ -109,30 +217,965 @@ def _as_rgb(value, default: tuple[int, int, int] = (0, 0, 0)) -> tuple[int, int,
     return default
 
 
-@dataclass
-class BlockRecord:
-    """Minimal TextBlock view shared with the QML overlay and list model."""
+_CJK_PATTERN = re.compile(r"[\uac00-\ud7a3\u3040-\u30ff\u4e00-\u9FFF]")
 
-    bid: int
-    xyxy: list[float]
-    angle: float = 0.0
-    source_lines: list[str] = field(default_factory=list)
-    translation: str = ""
-    rich_text: str = ""
-    font_family: str = "Microsoft YaHei UI"
-    font_size: float = 24.0
-    vertical: bool = False
-    alignment: int = 0
-    frgb: tuple[int, int, int] = (0, 0, 0)
-    srgb: tuple[int, int, int] = (0, 0, 0)
-    stroke_width: float = 0.0
-    opacity: float = 1.0
-    selected: bool = False
-    dirty: bool = False
+
+def _source_text_from_lines(lines: list[str]) -> str:
+    """Join source lines the same way legacy ``TextBlock.get_text`` does."""
+    text = ""
+    for line in lines or []:
+        part = str(line)
+        if (
+            text
+            and part
+            and text[-1].isalpha()
+            and part[0].isalpha()
+            and _CJK_PATTERN.search(text[-1]) is None
+            and _CJK_PATTERN.search(part[0]) is None
+        ):
+            text += " "
+        text += part
+    return text.strip()
+
+
+def _json_number(value) -> int | float:
+    number = float(value)
+    if abs(number - round(number)) < 1e-9:
+        return int(round(number))
+    return number
+
+
+def _rgb_hex(rgb: tuple[int, int, int]) -> str:
+    r, g, b = (max(0, min(255, int(v))) for v in list(rgb)[:3])
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _parse_color_value(value) -> tuple[int, int, int] | None:
+    if isinstance(value, QColor):
+        if not value.isValid():
+            return None
+        return (value.red(), value.green(), value.blue())
+    if isinstance(value, (list, tuple)) and len(value) >= 3:
+        try:
+            return tuple(max(0, min(255, int(round(float(v))))) for v in value[:3])  # type: ignore[return-value]
+        except (TypeError, ValueError):
+            return None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    color = QColor(text)
+    if color.isValid():
+        return (color.red(), color.green(), color.blue())
+    return None
+
+
+def _format_number(value: float) -> str:
+    number = float(value)
+    if abs(number - round(number)) < 1e-9:
+        return str(int(round(number)))
+    return f"{number:g}"
+
+
+def _json_safe(value):
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    try:
+        return _json_safe(value.to_serializable_dict())
+    except Exception:
+        return str(value)
+
+
+def _command_label(command) -> str:
+    if isinstance(command, _MaskCommand):
+        return str(command.label or "Mask Paint")
+    if isinstance(command, _TextCommand):
+        return "Text Edit"
+    if isinstance(command, _GeometryCommand):
+        kind = str(getattr(command, "kind", ""))
+        return "Move Blocks" if kind == "move" else "Resize Block"
+    if isinstance(command, _BlocksCommand):
+        if str(getattr(command, "kind", "")) == "redetect":
+            return QCoreApplication.translate("UndoCommand", "Region Re-detect")
+        return "Merge Blocks"
+    if isinstance(command, _OrderCommand):
+        return "Path Reorder"
+    if isinstance(command, _InpaintCommand):
+        label = str(getattr(command, "label", "") or "")
+        if label:
+            return label
+        if str(getattr(command, "kind", "")) == "photoshop":
+            return QCoreApplication.translate("DrawingPanel", "Refresh from Photoshop")
+        return "Background Fill"
+    return str(getattr(command, "kind", "Edit") or "Edit")
+
+
+def _command_page_name(command) -> str:
+    if isinstance(command, _MaskCommand):
+        return str(command.page_name or "")
+    if isinstance(command, (_GeometryCommand, _OrderCommand)):
+        return str(getattr(command, "page_name", "") or "")
+    if isinstance(command, _BlocksCommand):
+        pages = getattr(command, "pages", None) or []
+        return str(pages[0][0]) if pages else ""
+    if isinstance(command, _TextCommand):
+        entries = getattr(command, "entries", None) or []
+        if entries:
+            return str(entries[0][0])
+        geometry = getattr(command, "geometry", None) or []
+        if geometry:
+            return str(geometry[0][0])
+        return ""
+    if isinstance(command, _InpaintCommand):
+        entries = getattr(command, "entries", None) or []
+        if entries:
+            return str(entries[0][0])
+        return str(getattr(command, "mask_page_name", "") or "")
+    return ""
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+
+
+_TXT_PAGE_START_PATTERN = re.compile(r"^###\s+", re.MULTILINE)
+_TXT_BLK_ID_PATTERN = re.compile(r"^\d+\.", re.MULTILINE)
+
+
+def _parse_txt_translation(file_path: str) -> list[dict]:
+    """Parse the legacy ``dump_txt`` format into ``[{page_name, blk_list}]``."""
+    with open(file_path, "r", encoding="utf8") as handle:
+        content = handle.read()
+    page_start = None
+    page_list: list[dict] = []
+    for matched in _TXT_PAGE_START_PATTERN.finditer(content):
+        start = matched.start()
+        if page_start is not None:
+            page_list.append({"page_content": content[page_start:start]})
+        page_start = start
+    if page_start is not None:
+        page_list.append({"page_content": content[page_start:]})
+
+    for page_dict in page_list:
+        page_content = page_dict["page_content"]
+        page_dict["page_name"] = _TXT_PAGE_START_PATTERN.sub(
+            "", page_content.split("\n")[0]
+        ).strip()
+        blkid_start = blkid_end = None
+        blk_list: list[str] = []
+        for matched in _TXT_BLK_ID_PATTERN.finditer(page_content):
+            start, end = matched.span()
+            if blkid_start is not None:
+                blk_list.append(page_content[blkid_end:start].strip())
+            blkid_start = start
+            blkid_end = end
+        if blkid_start is not None:
+            blk_list.append(page_content[blkid_end:].strip())
+        page_dict["blk_list"] = blk_list
+    return page_list
+
+
+def _coerce_effect_stack(value) -> TextEffectStack:
+    if isinstance(value, TextEffectStack):
+        return value
+    try:
+        return coerce_text_effect_stack(value)
+    except Exception:
+        return TextEffectStack()
+
+
+def _coerce_transform_stack(value) -> TextTransformStack:
+    if isinstance(value, TextTransformStack):
+        return value
+    if isinstance(value, TextTransform):
+        return TextTransformStack((value,))
+    try:
+        return coerce_text_transform_stack(value)
+    except Exception:
+        try:
+            transforms = [
+                coerce_text_transform_stack([item])[0] for item in list(value or [])
+            ]
+            return TextTransformStack(tuple(transforms))
+        except Exception:
+            return TextTransformStack()
+
+
+class BlockRecord:
+    """TextBlock-compatible view backed by a real legacy ``FontFormat``.
+
+    Legacy callers may still pass/read flat fields (``font_size``, ``frgb``,
+    ``stroke_width``, ``shadow_*``, ``gradient_*`` ...).  They are views over
+    ``font_format`` and its immutable ``TextEffectStack`` /
+    ``TextTransformStack`` so the QML process shares legacy load/save semantics
+    without importing QtWidgets.
+    """
+
+    def __init__(
+        self,
+        bid: int,
+        xyxy: Sequence[float],
+        angle: float = 0.0,
+        source_lines: list[str] | None = None,
+        translation: str = "",
+        rich_text: str = "",
+        font_format: FontFormat | dict | None = None,
+        fontformat: FontFormat | dict | None = None,
+        src_is_vertical: bool | None = None,
+        lines: list | None = None,
+        tags: dict | None = None,
+        merged: bool = False,
+        selected: bool = False,
+        dirty: bool = False,
+        bubble: dict | BubbleStyle | None = None,
+        bubble_shape: object | None = None,
+        bubble_layout: bool = False,
+        bubble_group: str | None = None,
+        **legacy,
+    ) -> None:
+        self.bid = int(bid)
+        self.xyxy = [float(v) for v in list(xyxy)[:4]]
+        self.angle = float(angle or 0.0)
+        self.source_lines = list(source_lines or [])
+        self.translation = str(translation or "")
+        self.rich_text = str(rich_text or "")
+        self.lines = lines if isinstance(lines, list) else []
+        self.tags = tags if isinstance(tags, dict) else {}
+        self.merged = bool(merged)
+        self.selected = bool(selected)
+        self.dirty = bool(dirty)
+        raw_ff = font_format if font_format is not None else fontformat
+        if isinstance(raw_ff, FontFormat):
+            ff = raw_ff
+        elif isinstance(raw_ff, dict):
+            ff = _parse_fontformat(raw_ff)
+        else:
+            ff = FontFormat()
+        if not str(ff.font_family or "").strip():
+            ff.font_family = "Microsoft YaHei UI"
+        self._font_format = ff
+        if "font_format" in legacy:
+            legacy.pop("font_format", None)
+        if "fontformat" in legacy:
+            legacy.pop("fontformat", None)
+        self._apply_legacy_format_kwargs(legacy)
+        self._bubble = None
+        self._bubble_shape = None
+        self._bubble_layout = bool(bubble_layout)
+        self._bubble_group = None
+        self.bubble = bubble
+        self.bubble_shape = bubble_shape
+        if isinstance(bubble_layout, bool):
+            self._bubble_layout = bubble_layout
+        self.bubble_group = bubble_group
+        self.src_is_vertical = bool(self.vertical) if src_is_vertical is None else bool(src_is_vertical)
+
+    @property
+    def font_format(self) -> FontFormat:
+        return self._font_format
+
+    @font_format.setter
+    def font_format(self, value) -> None:
+        if isinstance(value, FontFormat):
+            self._font_format = value
+        elif isinstance(value, dict):
+            self._font_format = _parse_fontformat(value)
+        else:
+            raise TypeError("font_format requires FontFormat or dict")
+
+    @property
+    def fontformat(self) -> FontFormat:
+        return self._font_format
+
+    @fontformat.setter
+    def fontformat(self, value) -> None:
+        self.font_format = value
+
+    def _apply_legacy_format_kwargs(self, legacy: dict) -> None:
+        if not legacy:
+            return
+        aliases = {
+            "shadow_rgb": "shadow_color",
+            "bold": "bold",
+        }
+        ordered = [
+            "font_family", "font_size", "vertical", "alignment", "frgb",
+            "stroke_width", "srgb", "stroke_color_custom", "opacity",
+            "line_spacing", "letter_spacing", "font_weight", "italic",
+            "underline", "strikeout", "line_spacing_type",
+            "standard_vertical_roman_alignment", "vertical_alignment",
+            "ligature_common", "ligature_discretionary",
+            "ligature_contextual", "oldstyle_nums", "_style_name",
+            "shadow_radius", "shadow_strength", "shadow_color",
+            "shadow_offset", "shadow_include_stroke",
+            "gradient_enabled", "gradient_start_color",
+            "gradient_end_color", "gradient_angle", "gradient_size",
+        ]
+        rest = dict(legacy)
+        effects = rest.pop("text_effects", None)
+        transforms = rest.pop("text_transform", None)
+        slant = rest.pop("glyph_slant_angle", None)
+        keys = ordered + [k for k in rest if k not in ordered]
+        for key in keys:
+            if key not in rest:
+                continue
+            target = aliases.get(key, key)
+            value = rest[key]
+            try:
+                if target == "bold":
+                    if bool(value):
+                        self._font_format.font_weight = 700
+                    continue
+                if target == "font_weight":
+                    self._font_format.font_weight = (
+                        None if value is None else int(value)
+                    )
+                    continue
+                if target in ("frgb", "srgb", "shadow_color", "gradient_start_color", "gradient_end_color"):
+                    setattr(self._font_format, target, [int(v) for v in _as_rgb(value)])
+                    continue
+                if target == "shadow_offset":
+                    parts = list(value) if isinstance(value, (list, tuple)) else [0.0, 0.0]
+                    x = _as_float(parts[0] if len(parts) > 0 else 0.0)
+                    y = _as_float(parts[1] if len(parts) > 1 else 0.0)
+                    self._font_format.shadow_offset = [x, y]
+                    continue
+                if target in _FONTFORMAT_FIELDS:
+                    setattr(self._font_format, target, value)
+            except Exception:
+                continue
+        if effects is not None:
+            self._font_format.text_effects = _coerce_effect_stack(effects)
+        if transforms is not None:
+            self._font_format.text_transform = _coerce_transform_stack(transforms)
+        if slant is not None:
+            self.glyph_slant_angle = slant
+
+    # ── legacy FontFormat flat views ─────────────────────────
+
+    @property
+    def text_effects(self) -> TextEffectStack:
+        return self._font_format.text_effects
+
+    @text_effects.setter
+    def text_effects(self, value) -> None:
+        self._font_format.text_effects = _coerce_effect_stack(value)
+
+    @property
+    def text_transform(self) -> TextTransformStack:
+        return self._font_format.text_transform
+
+    @text_transform.setter
+    def text_transform(self, value) -> None:
+        self._font_format.text_transform = _coerce_transform_stack(value)
+
+    @property
+    def glyph_slant_angle(self) -> float:
+        return float(getattr(self._font_format, "glyph_slant_angle", 0.0) or 0.0)
+
+    @glyph_slant_angle.setter
+    def glyph_slant_angle(self, value) -> None:
+        try:
+            normalized = normalize_text_transform_value(
+                float(value),
+                TEXT_TRANSFORM_GLYPH_SLANT_MIN,
+                TEXT_TRANSFORM_GLYPH_SLANT_MAX,
+            )
+        except (TypeError, ValueError):
+            normalized = 0.0
+        self._font_format.glyph_slant_angle = normalized
+
+    @property
+    def font_family(self) -> str:
+        return str(self._font_format.font_family or "Microsoft YaHei UI")
+
+    @font_family.setter
+    def font_family(self, value) -> None:
+        self._font_format.font_family = str(value or "Microsoft YaHei UI")
+
+    @property
+    def font_size(self) -> float:
+        try:
+            return max(1.0, float(self._font_format.font_size))
+        except (TypeError, ValueError):
+            return 24.0
+
+    @font_size.setter
+    def font_size(self, value) -> None:
+        try:
+            self._font_format.font_size = max(1.0, float(value))
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def vertical(self) -> bool:
+        return bool(self._font_format.vertical)
+
+    @vertical.setter
+    def vertical(self, value) -> None:
+        self._font_format.vertical = bool(value)
+
+    @property
+    def alignment(self) -> int:
+        return _as_int(self._font_format.alignment, 0)
+
+    @alignment.setter
+    def alignment(self, value) -> None:
+        self._font_format.alignment = _as_int(value, 0)
+
+    @property
+    def frgb(self) -> tuple[int, int, int]:
+        return _as_rgb(self._font_format.frgb)
+
+    @frgb.setter
+    def frgb(self, value) -> None:
+        self._font_format.frgb = [int(v) for v in _as_rgb(value)]
+
+    @property
+    def srgb(self) -> tuple[int, int, int]:
+        try:
+            return _as_rgb(self._font_format.srgb)
+        except Exception:
+            return (0, 0, 0)
+
+    @srgb.setter
+    def srgb(self, value) -> None:
+        self._font_format.srgb = [int(v) for v in _as_rgb(value)]
+
+    @property
+    def stroke_width(self) -> float:
+        try:
+            return max(0.0, float(self._font_format.stroke_width))
+        except (TypeError, ValueError):
+            return 0.0
+
+    @stroke_width.setter
+    def stroke_width(self, value) -> None:
+        try:
+            self._font_format.stroke_width = max(0.0, float(value))
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def stroke_color_custom(self) -> bool:
+        return bool(getattr(self._font_format, "stroke_color_custom", False))
+
+    @stroke_color_custom.setter
+    def stroke_color_custom(self, value) -> None:
+        self._font_format.stroke_color_custom = bool(value)
+
+    @property
+    def stroke_rgb(self) -> tuple[int, int, int]:
+        try:
+            return _as_rgb(
+                self._font_format.effective_stroke_color(
+                    auto_follow=bool(getattr(pcfg, "stroke_auto_follow", True))
+                )
+            )
+        except Exception:
+            return (255, 255, 255)
+
+    @stroke_rgb.setter
+    def stroke_rgb(self, value) -> None:
+        rgb = _as_rgb(value, (255, 255, 255))
+        stroke = primary_stroke(self._font_format.text_effects)
+        if stroke is not None:
+            self._font_format.text_effects = with_primary_stroke(
+                self._font_format.text_effects, paint=SolidPaint(rgb)
+            )
+        else:
+            self._font_format.srgb = list(rgb)
+
+    @property
+    def opacity(self) -> float:
+        try:
+            return max(0.0, min(1.0, float(self._font_format.opacity)))
+        except (TypeError, ValueError):
+            return 1.0
+
+    @opacity.setter
+    def opacity(self, value) -> None:
+        try:
+            clamped = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            clamped = 1.0
+        self._font_format.opacity = clamped
+
+    @property
+    def line_spacing(self) -> float:
+        return _as_float(getattr(self._font_format, "line_spacing", 1.2), 1.2)
+
+    @line_spacing.setter
+    def line_spacing(self, value) -> None:
+        self._font_format.line_spacing = _as_float(value, 1.2)
+
+    @property
+    def letter_spacing(self) -> float:
+        return _as_float(getattr(self._font_format, "letter_spacing", 1.0), 1.0)
+
+    @letter_spacing.setter
+    def letter_spacing(self, value) -> None:
+        self._font_format.letter_spacing = _as_float(value, 1.0)
+
+    @property
+    def font_weight(self) -> int:
+        value = getattr(self._font_format, "font_weight", None)
+        try:
+            return int(value) if value is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    @font_weight.setter
+    def font_weight(self, value) -> None:
+        self._font_format.font_weight = None if value is None else int(value)
+
+    @property
+    def bold(self) -> bool:
+        return self.font_weight >= 600
+
+    @bold.setter
+    def bold(self, value) -> None:
+        self.font_weight = 700 if bool(value) else 400
+
+    @property
+    def italic(self) -> bool:
+        return bool(self._font_format.italic)
+
+    @italic.setter
+    def italic(self, value) -> None:
+        self._font_format.italic = bool(value)
+
+    @property
+    def underline(self) -> bool:
+        return bool(self._font_format.underline)
+
+    @underline.setter
+    def underline(self, value) -> None:
+        self._font_format.underline = bool(value)
+
+    @property
+    def strikeout(self) -> bool:
+        return bool(getattr(self._font_format, "strikeout", False))
+
+    @strikeout.setter
+    def strikeout(self, value) -> None:
+        self._font_format.strikeout = bool(value)
+
+    @property
+    def shadow_radius(self) -> float:
+        try:
+            return max(0.0, float(self._font_format.shadow_radius))
+        except (TypeError, ValueError):
+            return 0.0
+
+    @shadow_radius.setter
+    def shadow_radius(self, value) -> None:
+        try:
+            self._font_format.shadow_radius = max(0.0, float(value))
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def shadow_strength(self) -> float:
+        try:
+            return max(0.0, float(self._font_format.shadow_strength))
+        except (TypeError, ValueError):
+            return 1.0
+
+    @shadow_strength.setter
+    def shadow_strength(self, value) -> None:
+        try:
+            self._font_format.shadow_strength = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def shadow_rgb(self) -> tuple[int, int, int]:
+        try:
+            return _as_rgb(self._font_format.shadow_color)
+        except Exception:
+            return (0, 0, 0)
+
+    @shadow_rgb.setter
+    def shadow_rgb(self, value) -> None:
+        self._font_format.shadow_color = [int(v) for v in _as_rgb(value)]
+
+    @property
+    def shadow_color(self) -> tuple[int, int, int]:
+        return self.shadow_rgb
+
+    @shadow_color.setter
+    def shadow_color(self, value) -> None:
+        self.shadow_rgb = value
+
+    @property
+    def shadow_offset(self) -> tuple[float, float]:
+        try:
+            raw = list(self._font_format.shadow_offset)
+            return (
+                _as_float(raw[0] if len(raw) > 0 else 0.0),
+                _as_float(raw[1] if len(raw) > 1 else 0.0),
+            )
+        except Exception:
+            return (0.0, 0.0)
+
+    @shadow_offset.setter
+    def shadow_offset(self, value) -> None:
+        try:
+            raw = list(value)
+            self._font_format.shadow_offset = [
+                _as_float(raw[0] if len(raw) > 0 else 0.0),
+                _as_float(raw[1] if len(raw) > 1 else 0.0),
+            ]
+        except Exception:
+            pass
+
+    @property
+    def shadow_include_stroke(self) -> bool:
+        try:
+            return bool(self._font_format.shadow_include_stroke)
+        except Exception:
+            return False
+
+    @shadow_include_stroke.setter
+    def shadow_include_stroke(self, value) -> None:
+        try:
+            self._font_format.shadow_include_stroke = bool(value)
+        except Exception:
+            pass
+
+    @property
+    def gradient_enabled(self) -> bool:
+        try:
+            return bool(self._font_format.gradient_enabled)
+        except Exception:
+            return False
+
+    @gradient_enabled.setter
+    def gradient_enabled(self, value) -> None:
+        self._font_format.gradient_enabled = bool(value)
+
+    @property
+    def gradient_start_color(self) -> tuple[int, int, int]:
+        try:
+            return _as_rgb(self._font_format.gradient_start_color)
+        except Exception:
+            return (0, 0, 0)
+
+    @gradient_start_color.setter
+    def gradient_start_color(self, value) -> None:
+        self._font_format.gradient_start_color = [int(v) for v in _as_rgb(value)]
+
+    @property
+    def gradient_end_color(self) -> tuple[int, int, int]:
+        try:
+            return _as_rgb(self._font_format.gradient_end_color)
+        except Exception:
+            return (255, 255, 255)
+
+    @gradient_end_color.setter
+    def gradient_end_color(self, value) -> None:
+        self._font_format.gradient_end_color = [int(v) for v in _as_rgb(value)]
+
+    @property
+    def gradient_angle(self) -> float:
+        try:
+            return float(self._font_format.gradient_angle)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @gradient_angle.setter
+    def gradient_angle(self, value) -> None:
+        try:
+            self._font_format.gradient_angle = float(value)
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def gradient_size(self) -> float:
+        try:
+            return float(self._font_format.gradient_size)
+        except (TypeError, ValueError):
+            return 1.0
+
+    @gradient_size.setter
+    def gradient_size(self, value) -> None:
+        try:
+            self._font_format.gradient_size = float(value)
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def line_spacing_type(self) -> int:
+        return _as_int(getattr(self._font_format, "line_spacing_type", 0), 0)
+
+    @line_spacing_type.setter
+    def line_spacing_type(self, value) -> None:
+        self._font_format.line_spacing_type = _as_int(value, 0)
+
+    @property
+    def standard_vertical_roman_alignment(self) -> bool:
+        return bool(
+            getattr(self._font_format, "standard_vertical_roman_alignment", True)
+        )
+
+    @standard_vertical_roman_alignment.setter
+    def standard_vertical_roman_alignment(self, value) -> None:
+        self._font_format.standard_vertical_roman_alignment = bool(value)
+
+    @property
+    def vertical_alignment(self) -> int:
+        try:
+            return max(
+                0,
+                min(2, int(getattr(self._font_format, "vertical_alignment", 1))),
+            )
+        except (TypeError, ValueError):
+            return 1
+
+    @vertical_alignment.setter
+    def vertical_alignment(self, value) -> None:
+        try:
+            self._font_format.vertical_alignment = VerticalAlignment(
+                max(0, min(2, int(value)))
+            )
+        except (TypeError, ValueError):
+            self._font_format.vertical_alignment = VerticalAlignment.Center
+
+    @property
+    def ligature_common(self) -> str:
+        value = str(getattr(self._font_format, "ligature_common", "default"))
+        return value if value in ("default", "enabled", "disabled") else "default"
+
+    @ligature_common.setter
+    def ligature_common(self, value) -> None:
+        text = str(value or "default").strip().lower()
+        self._font_format.ligature_common = (
+            text if text in ("default", "enabled", "disabled") else "default"
+        )
+
+    @property
+    def ligature_discretionary(self) -> str:
+        value = str(
+            getattr(self._font_format, "ligature_discretionary", "enabled")
+        )
+        return value if value in ("default", "enabled", "disabled") else "enabled"
+
+    @ligature_discretionary.setter
+    def ligature_discretionary(self, value) -> None:
+        text = str(value or "enabled").strip().lower()
+        self._font_format.ligature_discretionary = (
+            text if text in ("default", "enabled", "disabled") else "enabled"
+        )
+
+    @property
+    def ligature_contextual(self) -> str:
+        value = str(getattr(self._font_format, "ligature_contextual", "default"))
+        return value if value in ("default", "enabled", "disabled") else "default"
+
+    @ligature_contextual.setter
+    def ligature_contextual(self, value) -> None:
+        text = str(value or "default").strip().lower()
+        self._font_format.ligature_contextual = (
+            text if text in ("default", "enabled", "disabled") else "default"
+        )
+
+    @property
+    def oldstyle_nums(self) -> str:
+        value = str(getattr(self._font_format, "oldstyle_nums", "default"))
+        return value if value in ("default", "enabled", "disabled") else "default"
+
+    @oldstyle_nums.setter
+    def oldstyle_nums(self, value) -> None:
+        text = str(value or "default").strip().lower()
+        self._font_format.oldstyle_nums = (
+            text if text in ("default", "enabled", "disabled") else "default"
+        )
+
+    def effective_stroke_color(self, auto_follow: bool = True) -> list[int]:
+        try:
+            return list(
+                self._font_format.effective_stroke_color(auto_follow=auto_follow)
+            )
+        except Exception:
+            return [255, 255, 255]
+
+    # ── block bubble / flow shape data ──────────────────────
+
+    @property
+    def bubble(self) -> dict | None:
+        return self._bubble
+
+    @bubble.setter
+    def bubble(self, value) -> None:
+        if value is None:
+            self._bubble = None
+            return
+        self._bubble = normalize_bubble_payload(value)
+
+    @property
+    def bubble_shape(self) -> BubbleShape | None:
+        return self._bubble_shape
+
+    @bubble_shape.setter
+    def bubble_shape(self, value) -> None:
+        shape = load_bubble_shape(value)
+        self._bubble_shape = shape
+        if shape is None:
+            self._bubble_group = None
+
+    @property
+    def bubble_layout(self) -> bool:
+        return bool(self._bubble_layout and self._bubble_shape is not None)
+
+    @bubble_layout.setter
+    def bubble_layout(self, value) -> None:
+        self._bubble_layout = bool(value)
+
+    @property
+    def bubble_group(self) -> str | None:
+        return self._bubble_group
+
+    @bubble_group.setter
+    def bubble_group(self, value) -> None:
+        if (
+            value is not None
+            and self._bubble_shape is not None
+            and isinstance(value, str)
+            and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+        ):
+            self._bubble_group = value
+        else:
+            self._bubble_group = None
 
     def rect(self) -> QRectF:
         x1, y1, x2, y2 = self.xyxy
         return QRectF(x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1))
+
+
+@dataclass
+class _GeometryCommand:
+    """One undoable canvas geometry transaction (single or multi-page)."""
+
+    kind: str
+    page_name: str
+    entries: list[tuple[int, list[float], list[float]]]
+    other_pages: list[tuple[str, list[tuple[int, list[float], list[float]]]]] = field(default_factory=list)
+
+
+@dataclass
+class _TextCommand:
+    """One undoable source/translation/style transaction (multi-block/page)."""
+
+    kind: str
+    entries: list[tuple[str, int, dict, dict]]
+    geometry: list[tuple[str, int, list[float], list[float]]] = field(default_factory=list)
+
+
+@dataclass
+class _MaskCommand:
+    """One undoable mask transaction storing before/after page masks."""
+
+    kind: str
+    page_name: str
+    before: QImage
+    after: QImage
+    label: str = "Mask Paint"
+
+
+@dataclass
+class _BlocksCommand:
+    """One undoable page block-list replacement (merge workbench)."""
+
+    kind: str
+    pages: list[tuple[str, list, list, list, list]]
+
+
+@dataclass
+class _OrderCommand:
+    """One undoable in-page block order transaction (path reorder)."""
+
+    kind: str
+    page_name: str
+    before_ids: list[int]
+    after_ids: list[int]
+
+
+@dataclass
+class _InpaintCommand:
+    """One undoable inpainted-layer pixel transaction."""
+
+    kind: str
+    entries: list[tuple]
+    label: str = ""
+    mask_page_name: str = ""
+    mask_before: QImage | None = None
+    mask_after: QImage | None = None
+
+
+_TEXT_SNAPSHOT_FIELDS = (
+    "source_lines",
+    "translation",
+    "rich_text",
+    "font_format",
+    "src_is_vertical",
+    "bubble",
+    "bubble_shape",
+    "bubble_layout",
+    "bubble_group",
+)
+
+
+def _snapshot_block(blk: BlockRecord) -> dict:
+    snap: dict = {}
+    for name in _TEXT_SNAPSHOT_FIELDS:
+        value = getattr(blk, name)
+        if name == "font_format":
+            snap[name] = copy.deepcopy(value)
+        elif name == "bubble" and isinstance(value, dict):
+            snap[name] = copy.deepcopy(value)
+        elif isinstance(value, list):
+            snap[name] = list(value)
+        elif isinstance(value, tuple):
+            snap[name] = tuple(value)
+        else:
+            snap[name] = value
+    return snap
+
+
+def _restore_block_snapshot(blk: BlockRecord, snap: dict) -> None:
+    for name in _TEXT_SNAPSHOT_FIELDS:
+        if name not in snap:
+            continue
+        value = snap[name]
+        if name == "font_format":
+            blk.font_format = copy.deepcopy(value)
+        elif name == "bubble" and isinstance(value, dict):
+            blk.bubble = copy.deepcopy(value)
+        elif name == "bubble_shape":
+            blk.bubble_shape = value
+        elif isinstance(value, list):
+            setattr(blk, name, list(value))
+        elif isinstance(value, tuple):
+            setattr(blk, name, tuple(value))
+        else:
+            setattr(blk, name, value)
 
 
 @dataclass
@@ -143,6 +1186,8 @@ class PageData:
     width: int = 0
     height: int = 0
     blocks: list[BlockRecord] = field(default_factory=list)
+    raw_blocks: list = field(default_factory=list)
+    mask_image: QImage | None = None
 
 
 def _parse_block(raw: dict, bid: int) -> BlockRecord:
@@ -172,24 +1217,21 @@ def _parse_block(raw: dict, bid: int) -> BlockRecord:
     if y2 < y1:
         y1, y2 = y2, y1
 
-    font_family = fontformat.get("font_family") or raw.get("font_family") or "Microsoft YaHei UI"
-    font_size = _as_float(fontformat.get("font_size", raw.get("font_size", 24.0)), 24.0)
-    if font_size <= 0:
-        font_size = 24.0
-    vertical = bool(fontformat.get("vertical", raw.get("vertical", False)))
-    alignment = _as_int(fontformat.get("alignment", raw.get("_alignment", 0)), 0)
-    frgb = fontformat.get("frgb")
-    if not isinstance(frgb, (list, tuple)):
-        if any(k in raw for k in ("fg_r", "fg_g", "fg_b")):
-            frgb = [raw.get("fg_r", 0), raw.get("fg_g", 0), raw.get("fg_b", 0)]
-        else:
-            frgb = [0, 0, 0]
-    srgb = fontformat.get("srgb")
-    if not isinstance(srgb, (list, tuple)):
-        if any(k in raw for k in ("bg_r", "bg_g", "bg_b")):
-            srgb = [raw.get("bg_r", 0), raw.get("bg_g", 0), raw.get("bg_b", 0)]
-        else:
-            srgb = [0, 0, 0]
+    flat = {k: raw[k] for k in _FONTFORMAT_FIELDS if k in raw}
+    if "alignment" not in flat and "_alignment" in raw:
+        flat["alignment"] = raw["_alignment"]
+    if "frgb" not in flat and any(k in raw for k in ("fg_r", "fg_g", "fg_b")):
+        flat["frgb"] = [raw.get("fg_r", 0), raw.get("fg_g", 0), raw.get("fg_b", 0)]
+    if "srgb" not in flat and any(k in raw for k in ("bg_r", "bg_g", "bg_b")):
+        flat["srgb"] = [raw.get("bg_r", 0), raw.get("bg_g", 0), raw.get("bg_b", 0)]
+    ff = _parse_fontformat({**flat, **fontformat})
+    if not str(ff.font_family or "").strip():
+        ff.font_family = "Microsoft YaHei UI"
+
+    raw_lines = raw.get("lines")
+    lines = copy.deepcopy(raw_lines) if isinstance(raw_lines, list) else []
+    raw_tags = raw.get("tags")
+    tags = copy.deepcopy(raw_tags) if isinstance(raw_tags, dict) else {}
 
     return BlockRecord(
         bid=bid,
@@ -198,14 +1240,15 @@ def _parse_block(raw: dict, bid: int) -> BlockRecord:
         source_lines=_as_str_list(raw.get("text")),
         translation=str(raw.get("translation") or ""),
         rich_text=str(raw.get("rich_text") or ""),
-        font_family=str(font_family),
-        font_size=font_size,
-        vertical=vertical,
-        alignment=alignment,
-        frgb=_as_rgb(frgb),
-        srgb=_as_rgb(srgb),
-        stroke_width=_as_float(fontformat.get("stroke_width", raw.get("default_stroke_width", 0.0)), 0.0),
-        opacity=max(0.0, min(1.0, _as_float(fontformat.get("opacity", 1.0), 1.0))),
+        font_format=ff,
+        src_is_vertical=raw.get("src_is_vertical"),
+        lines=lines,
+        tags=tags,
+        merged=bool(raw.get("merged", False)),
+        bubble=raw.get("bubble") if isinstance(raw.get("bubble"), dict) else None,
+        bubble_shape=raw.get("bubble_shape"),
+        bubble_layout=bool(raw.get("bubble_layout", False)),
+        bubble_group=raw.get("bubble_group") if isinstance(raw.get("bubble_group"), str) else None,
     )
 
 
@@ -296,6 +1339,9 @@ class TextBlockModel(QAbstractListModel):
     HRole = int(Qt.ItemDataRole.UserRole) + 10
     AngleRole = int(Qt.ItemDataRole.UserRole) + 11
     TextUrlRole = int(Qt.ItemDataRole.UserRole) + 12
+    TextOverflowRole = int(Qt.ItemDataRole.UserRole) + 13
+    RenderWRole = int(Qt.ItemDataRole.UserRole) + 14
+    RenderHRole = int(Qt.ItemDataRole.UserRole) + 15
 
     def __init__(self, controller: "MainWindowController"):
         super().__init__(controller)
@@ -316,6 +1362,9 @@ class TextBlockModel(QAbstractListModel):
             self.HRole,
             self.AngleRole,
             self.TextUrlRole,
+            self.TextOverflowRole,
+            self.RenderWRole,
+            self.RenderHRole,
         ]
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -335,6 +1384,9 @@ class TextBlockModel(QAbstractListModel):
             self.HRole: b"blockH",
             self.AngleRole: b"blockAngle",
             self.TextUrlRole: b"textImageUrl",
+            self.TextOverflowRole: b"textOverflows",
+            self.RenderWRole: b"textRenderW",
+            self.RenderHRole: b"textRenderH",
         }
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
@@ -369,6 +1421,15 @@ class TextBlockModel(QAbstractListModel):
             page = self._controller.currentPageIndex
             rev = self._controller.textRevision
             return f"image://blocktext/{page}/{row}/{rev}"
+        if role in (self.TextOverflowRole, self.RenderWRole, self.RenderHRole):
+            overflow, render_w, render_h = self._controller.block_render_metrics(
+                self._controller.currentPageIndex, row
+            )
+            if role == self.TextOverflowRole:
+                return bool(overflow)
+            if role == self.RenderWRole:
+                return float(render_w)
+            return float(render_h)
         return None
 
     def set_blocks(self, blocks: list[BlockRecord]) -> None:
@@ -431,10 +1492,15 @@ class ProjectImageProvider(QQuickImageProvider):
         if kind not in ("base", "orig"):
             return QImage()
         image = self._controller.cached_page_image(kind, index)
-        if image is not None and size is not None:
+        if image is None:
+            # Return a transparent placeholder while the worker thread decodes
+            # the page; QQuickImage warns on a null provider image.
+            image = QImage(1, 1, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+        if size is not None:
             size.setWidth(image.width())
             size.setHeight(image.height())
-        return image if image is not None else QImage()
+        return image
 
 
 class _LoadSignals(QObject):
@@ -469,88 +1535,30 @@ class BlockTextProvider(QQuickImageProvider):
         return image if image is not None else QImage()
 
 
-def _block_alignment(blk: BlockRecord) -> int:
-    return 0 if blk.alignment == 0 else 2 if blk.alignment == 2 else 1
 
 
-def _paint_block_text_image(image: QImage, blk: BlockRecord) -> None:
-    text = blk.translation
-    if not text:
-        return
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-    painter.setOpacity(max(0.0, min(1.0, blk.opacity)))
-    rect = QRectF(0, 0, image.width(), image.height())
-    color = QColor(*blk.frgb)
-    base_px = max(6.0, blk.font_size)
-    if blk.vertical:
-        _paint_vertical_text(painter, text, rect, base_px, color)
-    else:
-        _paint_horizontal_text(painter, blk, text, rect, base_px, color)
-    painter.end()
+
+class MaskImageProvider(QQuickImageProvider):
+    """Tinted ARGB preview of the current page's grayscale mask."""
+
+    def __init__(self, controller: "MainWindowController"):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self._controller = controller
+
+    def requestImage(self, id: str, size: QSize, requestedSize: QSize) -> QImage:  # noqa: N802
+        parts = str(id).split("/")
+        try:
+            page_index = int(parts[0]) if parts and parts[0] else -1
+        except ValueError:
+            page_index = -1
+        image = self._controller.mask_preview_image(page_index)
+        if image is not None and size is not None:
+            size.setWidth(image.width())
+            size.setHeight(image.height())
+        return image if image is not None else QImage()
 
 
-def _paint_horizontal_text(painter: QPainter, blk: BlockRecord, text: str, rect: QRectF, base_px: float, color: QColor) -> None:
-    lines = [line for line in text.split("\n")] or [text]
-    font = QFont(blk.font_family or "Microsoft YaHei UI")
-    font.setPixelSize(max(6, int(round(base_px))))
-    for _ in range(16):
-        metrics = QFontMetricsF(font)
-        widest = max((metrics.horizontalAdvance(line) for line in lines), default=0.0)
-        line_h = metrics.lineSpacing()
-        total_h = line_h * len(lines)
-        if widest <= max(rect.width(), 1.0) and total_h <= max(rect.height(), 1.0):
-            break
-        if font.pixelSize() <= 6:
-            break
-        font.setPixelSize(max(6, int(font.pixelSize() * 0.9)))
-    painter.setFont(font)
-    painter.setPen(QPen(color))
-    metrics = QFontMetricsF(font)
-    line_h = metrics.lineSpacing()
-    total_h = line_h * len(lines)
-    y = rect.center().y() - total_h / 2.0
-    alignment = _block_alignment(blk)
-    for line in lines:
-        line_w = metrics.horizontalAdvance(line)
-        if alignment == 0:
-            x = rect.left()
-        elif alignment == 2:
-            x = rect.right() - line_w
-        else:
-            x = rect.center().x() - line_w / 2.0
-        painter.drawText(QRectF(x, y, max(line_w, 1.0), line_h), Qt.AlignmentFlag.AlignVCenter, line)
-        y += line_h
-
-
-def _paint_vertical_text(painter: QPainter, text: str, rect: QRectF, base_px: float, color: QColor) -> None:
-    font = QFont("Microsoft YaHei UI")
-    font.setPixelSize(max(6, int(round(base_px))))
-    columns = [col for col in text.split("\n") if col] or [text]
-    max_chars = max((len(col) for col in columns), default=1)
-    for _ in range(16):
-        metrics = QFontMetricsF(font)
-        cell = max(metrics.height(), font.pixelSize() * 1.02)
-        if cell * max_chars <= max(rect.height(), 1.0) or font.pixelSize() <= 6:
-            break
-        font.setPixelSize(max(6, int(font.pixelSize() * 0.9)))
-    painter.setFont(font)
-    painter.setPen(QPen(color))
-    metrics = QFontMetricsF(font)
-    cell = max(metrics.height(), font.pixelSize() * 1.02)
-    col_w = max(metrics.horizontalAdvance("\u56fd"), font.pixelSize() * 0.92)
-    total_w = col_w * len(columns)
-    x_right = rect.center().x() + total_w / 2.0
-    for col_index, column in enumerate(columns):
-        cx = x_right - col_w * (col_index + 0.5)
-        y = rect.center().y() - (cell * len(column)) / 2.0
-        for char in column:
-            painter.drawText(QRectF(cx - col_w / 2.0, y, col_w, cell), Qt.AlignmentFlag.AlignCenter, char)
-            y += cell
-
-
-class MainWindowController(QObject):
+class MainWindowController(ProjectStylesMixin, QObject):
     projectOpenChanged = Signal()
     projectPathChanged = Signal()
     projectNameChanged = Signal()
@@ -581,13 +1589,42 @@ class MainWindowController(QObject):
     zoomOutRequested = Signal()
     repaintRequested = Signal()
     actionRequested = Signal(str)
-    geometryCommitted = Signal(str)  # future undo-stack commit hook
+    geometryCommitted = Signal(str)
+    undoStateChanged = Signal()
+    textPanelChanged = Signal()
+    drawingStateChanged = Signal()
+    maskChanged = Signal()
+    searchChanged = Signal()
+    searchFocusChanged = Signal()
+    paletteChanged = Signal()
+    colorSampleChanged = Signal()
+    translationPrepChanged = Signal()
+    globalStylesChanged = Signal()
+    projectStylesChanged = Signal()
+    workbenchChanged = Signal()
+    noTextChanged = Signal()
+    pathReorderChanged = Signal()
+    aboutInfoChanged = Signal()
+    redetectStateChanged = Signal()
+    inpaintHistoryChanged = Signal()
+    inpaintStateChanged = Signal()
 
-    def __init__(self, theme: ThemeBridge | None = None, parent: QObject | None = None):
+    def __init__(
+        self,
+        theme: ThemeBridge | None = None,
+        parent: QObject | None = None,
+        persist: bool = False,
+        global_styles_path: str | None = None,
+    ):
         super().__init__(parent)
         self._theme = theme or ThemeBridge()
+        self._persist = bool(persist)
         self._directory: str | None = None
         self._project_name = ""
+        self._project_json: dict = {}
+        self._project_styles: list[dict] = []
+        self._project_styles_message = ""
+        self._project_json_path: str | None = None
         self._pages: list[PageData] = []
         self._page_index = -1
         self._page_serial = 0
@@ -598,6 +1635,7 @@ class MainWindowController(QObject):
         self._image_cache: OrderedDict[tuple[str, int], QImage] = OrderedDict()
         self._thumb_cache: OrderedDict[tuple[int, int], QImage] = OrderedDict()
         self._block_text_cache: OrderedDict[tuple[int, int, int], QImage] = OrderedDict()
+        self._block_metric_cache: dict[tuple, tuple[bool, float, float]] = {}
         self._text_revision = 0
         self._load_signals = _LoadSignals(self)
         self._load_signals.loaded.connect(self._on_image_loaded, Qt.ConnectionType.QueuedConnection)
@@ -606,6 +1644,12 @@ class MainWindowController(QObject):
         self._project_serial = 0
         self._save_state = ""
         self._error = ""
+        self._undo_stack: list[_GeometryCommand] = []
+        self._redo_stack: list[_GeometryCommand] = []
+        self._saved_history_index = 0
+        # Image providers with asynchronous Images are called off the GUI
+        # thread; guard the shared caches/mask buffers against concurrent clears.
+        self._cache_lock = threading.RLock()
 
         self._original_compare = int(round(float(getattr(pcfg, "original_transparency", 0.0)) * 100))
         self._text_layer_opacity = 100
@@ -618,11 +1662,89 @@ class MainWindowController(QObject):
             self._paint_mode = bool(getattr(pcfg, "imgtrans_paintmode", False))
         self._text_block_mode = bool(getattr(pcfg, "imgtrans_textblock", True))
         self._redetect_mode = False
+        self._redetect_running = False
+        self._redetect_job_serial = 0
+        self._redetect_last_mask_written = False
+        self._inpaint_history_visible = False
+        self._redetect_bridge = RegionRedetectBridge(self)
+        self._redetect_bridge.runningChanged.connect(self._on_redetect_running_changed)
+        self._redetect_bridge.finished.connect(self._on_redetect_finished)
+        self._inpaint_busy = False
+        self._auto_inpaint_enabled = True
+        self._inpaint_bridge = InpaintBridge(self)
+        self._inpaint_bridge_connected = False
+        self._bind_inpaint_bridge(self._inpaint_bridge)
+        self._last_mask_paint: dict | None = None
+        self._pending_inpaint: dict | None = None
         self._page_list_visible = False
         self._search_panel_visible = False
         self._overflow_mode = bool(getattr(pcfg, "overflow_mode", False))
-        self._soft_keyboard_enabled = False
+        self._soft_keyboard_enabled = bool(
+            getattr(pcfg, "symbol_keyboard_enabled", False)
+        )
         self._config_panel_open = False
+        drawpanel = getattr(pcfg, "drawpanel", None)
+        tool_mode = _as_int(getattr(drawpanel, "current_tool", 0), 0)
+        self._drawing_tool = {
+            0: "hand",
+            1: "inpaint",
+            2: "ai",
+            3: "rect",
+        }.get(tool_mode, "hand")
+        self._mask_opacity = max(
+            0, min(100, int(round(_as_float(getattr(pcfg, "mask_transparency", 0.0), 0.0) * 100)))
+        )
+        self._mask_revision = 0
+        self._mask_color = "#7f007f"  # legacy INPAINT_BRUSH_COLOR (magenta preview)
+        self._brush_size = max(
+            1.0, min(1000.0, _as_float(getattr(drawpanel, "inpainter_width", 30.0), 30.0))
+        )
+        self._brush_shape = (
+            "rect"
+            if _as_int(getattr(drawpanel, "inpainter_shape", 0), 0) == 1
+            else "circle"
+        )
+        self._rect_auto = bool(getattr(drawpanel, "rectool_auto", False))
+        self._last_import_message = ""
+        self._search_query = ""
+        self._search_results: list[dict] = []
+        self._search_revision = 0
+        self._search_scope = "global"
+        self._search_focus_revision = 0
+        # Palette (project JSON fg_palette/fg_palette_seq) & sampling state.
+        self._fg_palette: list[dict] = []
+        self._fg_palette_seq = 0
+        self._palette_message = ""
+        self._color_sample_mode = False
+        self._color_sample_message = ""
+        # Translation preparation drafts (glossary + story context).
+        self._translation_prep_loaded = False
+        self._glossary_rows: list[dict] = []
+        self._glossary_path = ""
+        self._glossary_message = ""
+        self._prep_message = ""
+        self._story_synopsis = ""
+        self._story_page_summaries: dict[str, str] = {}
+        # Global style library (template store only; never applied to blocks).
+        self._global_styles: list[dict] = []
+        self._global_styles_loaded = False
+        self._global_styles_path = (
+            str(global_styles_path) if global_styles_path else ""
+        )
+        self._global_styles_message = ""
+        self._workbench_merge_rows: list[dict] = []
+        self._workbench_simple_rows: list[dict] = []
+        self._workbench_merge_summary = ""
+        self._workbench_merge_detail = ""
+        self._workbench_simple_summary = ""
+        self._workbench_simple_detail = ""
+        self._no_text_pairs: list[dict] = []
+        self._no_text_folder = ""
+        self._no_text_message = ""
+        self._path_reorder_order: list[int] = []
+        self._path_reorder_points: list[tuple[float, float]] = []
+        self._path_reorder_message = ""
+        self._app_info: tuple[str, str, str] | None = None
 
         self._detector_name = str(getattr(pcfg.module, "textdetector", "ysgyolo"))
         self._ocr_name = str(getattr(pcfg.module, "ocr", "paddleocr_v6_onnx"))
@@ -654,6 +1776,31 @@ class MainWindowController(QObject):
         if text.startswith("file:"):
             return QUrl(text).toLocalFile()
         return text
+
+    @staticmethod
+    def _inpainted_base_path(directory: Path, page_name: str) -> Path | None:
+        """Resolve the inpainted layer shown for a page.
+
+        Legacy projects store the canonical intermediate as
+        ``inpainted/<stem>.png``; the QML simple-fill path writes
+        ``inpainted/<page.name>``.  Accept both and prefer the newer file.
+        """
+        candidates = [directory / "inpainted" / page_name]
+        stem_png = directory / "inpainted" / f"{Path(page_name).stem}.png"
+        if stem_png != candidates[0]:
+            candidates.append(stem_png)
+        existing = []
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    existing.append(candidate)
+            except OSError:
+                continue
+        if not existing:
+            return None
+        if len(existing) == 1:
+            return existing[0]
+        return max(existing, key=lambda p: p.stat().st_mtime_ns)
 
     @Slot(str, result=bool)
     def loadProject(self, path: str) -> bool:
@@ -714,14 +1861,15 @@ class MainWindowController(QObject):
         pages: list[PageData] = []
         for name in page_names:
             original_path = directory / name
-            inpainted_path = directory / "inpainted" / name
-            base_path = inpainted_path if inpainted_path.exists() else original_path
+            inpainted_path = MainWindowController._inpainted_base_path(directory, name)
+            base_path = inpainted_path if inpainted_path is not None else original_path
             reader = QImageReader(str(original_path))
             reader.setAutoTransform(True)
             size = reader.size()
             width = size.width() if size.isValid() else 0
             height = size.height() if size.isValid() else 0
             raw_blocks = pages_json.get(name) if isinstance(pages_json, dict) else None
+            raw_blocks_list = copy.deepcopy(raw_blocks) if isinstance(raw_blocks, list) else []
             blocks: list[BlockRecord] = []
             if isinstance(raw_blocks, list):
                 for raw_blk in raw_blocks:
@@ -735,6 +1883,7 @@ class MainWindowController(QObject):
                     width=width,
                     height=height,
                     blocks=blocks,
+                    raw_blocks=raw_blocks_list,
                 )
             )
 
@@ -748,16 +1897,55 @@ class MainWindowController(QObject):
 
         self._directory = str(directory)
         self._project_name = directory.name
+        self._project_json = copy.deepcopy(data) if isinstance(data, dict) else {}
+        self._project_json_path = str(json_path) if json_path is not None else None
+        self.init_project_styles(self._project_json.get("base_styles"))
         self._pages = pages
         self._page_index = -1
         self._selected.clear()
         self._save_state = ""
-        self._image_cache.clear()
-        self._thumb_cache.clear()
-        self._block_text_cache.clear()
+        self._search_query = ""
+        self._search_results = []
+        self._search_revision += 1
+        self._fg_palette, self._fg_palette_seq = (
+            workbench_extra.parse_palette_from_project(self._project_json)
+        )
+        self._palette_message = ""
+        self._color_sample_mode = False
+        self._color_sample_message = ""
+        self._translation_prep_loaded = False
+        self._glossary_rows = []
+        self._glossary_path = ""
+        self._glossary_message = ""
+        self._prep_message = ""
+        self._story_synopsis = ""
+        self._story_page_summaries = {}
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._saved_history_index = 0
+        self.undoStateChanged.emit()
+        with self._cache_lock:
+            self._image_cache.clear()
+            self._thumb_cache.clear()
+            self._block_text_cache.clear()
+        self._block_metric_cache.clear()
         self._project_serial += 1
         self._text_revision += 1
         self._image_revision += 1
+        self._mask_revision += 1
+        self._last_import_message = ""
+        self._workbench_merge_rows = []
+        self._workbench_simple_rows = []
+        self._workbench_merge_summary = ""
+        self._workbench_merge_detail = ""
+        self._workbench_simple_summary = ""
+        self._workbench_simple_detail = ""
+        self._no_text_pairs = []
+        self._no_text_folder = ""
+        self._no_text_message = ""
+        self._path_reorder_order = []
+        self._path_reorder_points = []
+        self._path_reorder_message = ""
         self._request_token += 1
         self._pending_images.clear()
         self._error = ""
@@ -771,6 +1959,15 @@ class MainWindowController(QObject):
         self.projectPathChanged.emit()
         self.projectNameChanged.emit()
         self.pageCountChanged.emit()
+        self.maskChanged.emit()
+        self.searchChanged.emit()
+        self.paletteChanged.emit()
+        self.colorSampleChanged.emit()
+        self.translationPrepChanged.emit()
+        self.projectStylesChanged.emit()
+        self.workbenchChanged.emit()
+        self.noTextChanged.emit()
+        self.pathReorderChanged.emit()
         self._select_page(current_index, force=True)
         return True
 
@@ -785,32 +1982,950 @@ class MainWindowController(QObject):
         candidates = sorted(p for p in directory.glob("*.json") if p.is_file())
         return candidates[0] if candidates else None
 
+    # ── project save / export ────────────────────────────────
+
+    def _sync_block_payload(self, raw_blk: dict, blk: BlockRecord) -> None:
+        raw_blk["xyxy"] = [_json_number(v) for v in blk.xyxy]
+        raw_blk["text"] = list(blk.source_lines)
+        raw_blk["translation"] = blk.translation
+        raw_blk["rich_text"] = blk.rich_text
+        raw_blk["angle"] = _json_number(blk.angle)
+        if isinstance(blk.lines, list) and (blk.lines or "lines" in raw_blk):
+            raw_blk["lines"] = copy.deepcopy(blk.lines)
+        if isinstance(blk.tags, dict) and (blk.tags or "tags" in raw_blk):
+            raw_blk["tags"] = copy.deepcopy(blk.tags)
+        if blk.merged or "merged" in raw_blk:
+            raw_blk["merged"] = bool(blk.merged)
+        if blk.src_is_vertical is not None and (
+            "src_is_vertical" in raw_blk
+            or bool(blk.src_is_vertical) != bool(blk.vertical)
+        ):
+            raw_blk["src_is_vertical"] = bool(blk.src_is_vertical)
+
+        ff = raw_blk.get("fontformat")
+        if not isinstance(ff, dict):
+            ff = {}
+        serialized = copy.deepcopy(blk.font_format.to_serializable_dict())
+        # Keep fork-only default values pruned like legacy FontFormat.
+        for key in ("strikeout", "shadow_include_stroke", "stroke_color_custom"):
+            if not serialized.get(key):
+                serialized.pop(key, None)
+        serialized.pop("punctuation_alignment", None)
+        ff.update(serialized)
+        raw_blk["fontformat"] = ff
+        # Keep deprecated flat keys coherent when a legacy block carries them.
+        for key in list(raw_blk.keys()):
+            if key in serialized and key not in ("fontformat", "text_effects", "text_transform"):
+                raw_blk[key] = copy.deepcopy(serialized[key])
+        if "bold" in raw_blk:
+            raw_blk["bold"] = bool(blk.font_weight >= 600)
+        if "_alignment" in raw_blk:
+            raw_blk["_alignment"] = int(blk.alignment)
+        if any(k in raw_blk for k in ("fg_r", "fg_g", "fg_b")):
+            raw_blk["fg_r"], raw_blk["fg_g"], raw_blk["fg_b"] = [int(v) for v in blk.frgb]
+        if any(k in raw_blk for k in ("bg_r", "bg_g", "bg_b")):
+            raw_blk["bg_r"], raw_blk["bg_g"], raw_blk["bg_b"] = [int(v) for v in blk.srgb]
+
+        # Block bubble / flow-shape keys follow legacy TextBlock.to_dict:
+        # absent when unset, present (even {}) for a default-style bubble.
+        if blk.bubble is None:
+            raw_blk.pop("bubble", None)
+        else:
+            raw_blk["bubble"] = copy.deepcopy(blk.bubble)
+        if blk.bubble_shape is None:
+            raw_blk.pop("bubble_shape", None)
+        else:
+            raw_blk["bubble_shape"] = blk.bubble_shape.to_serializable_dict()
+        if blk.bubble_layout:
+            raw_blk["bubble_layout"] = True
+        else:
+            raw_blk.pop("bubble_layout", None)
+        if blk.bubble_group is None:
+            raw_blk.pop("bubble_group", None)
+        else:
+            raw_blk["bubble_group"] = str(blk.bubble_group)
+
+    def _build_project_payload(self) -> dict:
+        payload = copy.deepcopy(self._project_json) if isinstance(self._project_json, dict) else {}
+        pages_out = payload.get("pages")
+        if not isinstance(pages_out, dict):
+            pages_out = {}
+            payload["pages"] = pages_out
+        for page in self._pages:
+            raw_blocks = page.raw_blocks if isinstance(page.raw_blocks, list) else []
+            new_blocks: list = []
+            for index, blk in enumerate(page.blocks):
+                raw_blk = (
+                    copy.deepcopy(raw_blocks[index])
+                    if index < len(raw_blocks) and isinstance(raw_blocks[index], dict)
+                    else {}
+                )
+                self._sync_block_payload(raw_blk, blk)
+                new_blocks.append(raw_blk)
+            for extra in raw_blocks[len(page.blocks):]:
+                new_blocks.append(copy.deepcopy(extra))
+            pages_out[page.name] = new_blocks
+        if self._directory:
+            payload["directory"] = self._directory
+        current_name = self._current_page_name()
+        if current_name:
+            payload["current_img"] = current_name
+        workbench_extra.sync_palette_to_project(
+            payload, self._fg_palette, self._fg_palette_seq
+        )
+        self.sync_project_styles_to_payload(payload)
+        return payload
+
+    def _resolve_save_target(self, path: str | None) -> tuple[Path, bool] | None:
+        """Return ``(json_path, is_directory_target)`` for a save request."""
+        raw_target = self._local_path(path) if path else ""
+        if raw_target:
+            target = Path(raw_target)
+            is_dir = target.is_dir() or target.suffix.lower() != ".json"
+            if is_dir:
+                return (target, True)
+            return (target, False)
+        if self._project_json_path:
+            return (Path(self._project_json_path), False)
+        if self._directory:
+            directory = Path(self._directory)
+            return (directory / f"imgtrans_{directory.name}.json", False)
+        return None
+
+    def _prepare_save_directory(self, dest_dir: Path) -> bool:
+        current = Path(self._directory) if self._directory else None
+        same = current is not None and os.path.normcase(
+            os.path.abspath(str(current))
+        ) == os.path.normcase(os.path.abspath(str(dest_dir)))
+        if not same:
+            if current is None:
+                return False
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(current, dest_dir, dirs_exist_ok=True)
+            except Exception as exc:
+                self._error = str(exc)
+                self._set_status(f"Failed to copy project directory: {exc}")
+                return False
+            old_json_name = (
+                Path(self._project_json_path).name if self._project_json_path else ""
+            )
+            target_json_name = f"imgtrans_{dest_dir.name}.json"
+            if old_json_name and old_json_name != target_json_name:
+                stale = dest_dir / old_json_name
+                try:
+                    if stale.is_file():
+                        stale.unlink()
+                except OSError:
+                    pass
+            self._directory = str(dest_dir)
+            self._project_name = dest_dir.name
+            self._project_json_path = str(dest_dir / target_json_name)
+            for page in self._pages:
+                original = dest_dir / page.name
+                inpainted = MainWindowController._inpainted_base_path(dest_dir, page.name)
+                page.original_path = str(original)
+                page.base_path = str(inpainted if inpainted is not None else original)
+            self.projectPathChanged.emit()
+            self.projectNameChanged.emit()
+            self.titleTextChanged.emit()
+        return True
+
+    # ── mask persistence / rendering ─────────────────────────
+
+    def _mask_dir_for(self, page: PageData) -> Path:
+        if self._directory:
+            base = Path(self._directory)
+        else:
+            base = Path(page.original_path).parent
+        return base / "mask"
+
+    def _mask_path_for(self, page: PageData) -> Path:
+        # Legacy ProjImgTrans.get_mask_path: <project>/mask/<stem><ext>.
+        return self._mask_dir_for(page) / f"{Path(page.name).stem}.png"
+
+    def _ensure_page_mask(self, page: PageData) -> QImage | None:
+        with self._cache_lock:
+            return self._ensure_page_mask_locked(page)
+
+    def _ensure_page_mask_locked(self, page: PageData) -> QImage | None:
+        if page.mask_image is not None:
+            return page.mask_image
+        width = int(page.width or 0)
+        height = int(page.height or 0)
+        if width <= 0 or height <= 0:
+            return None
+        image: QImage | None = None
+        mask_dir = self._mask_dir_for(page)
+        stem = Path(page.name).stem
+        candidates = [mask_dir / f"{stem}.png"]
+        try:
+            ext = str(getattr(pcfg, "intermediate_imgsave_ext", ".png") or ".png")
+        except Exception:
+            ext = ".png"
+        if ext and ext != ".png":
+            candidates.append(mask_dir / f"{stem}{ext}")
+        candidates.append(mask_dir / f"{stem}.jxl")
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            loaded = QImage(str(candidate))
+            if not loaded.isNull():
+                image = loaded
+                break
+        if image is None:
+            image = QImage(width, height, QImage.Format.Format_Grayscale8)
+            image.fill(0)
+        else:
+            if image.width() != width or image.height() != height:
+                image = image.scaled(
+                    width,
+                    height,
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.FastTransformation,
+                )
+            image = image.convertToFormat(QImage.Format.Format_Grayscale8)
+        page.mask_image = image
+        return image
+
+    def _persist_page_mask(self, page: PageData) -> bool:
+        if page.mask_image is None:
+            return False
+        path = self._mask_path_for(page)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            gray = page.mask_image.convertToFormat(QImage.Format.Format_Grayscale8)
+            if not gray.save(str(tmp_path), "PNG"):
+                raise OSError(f"QImage could not write {tmp_path}")
+            os.replace(tmp_path, path)
+            return True
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(f"Failed to save mask: {exc}")
+            return False
+
+    @staticmethod
+    def _qimage_bytes(image: QImage) -> bytes:
+        gray = image.convertToFormat(QImage.Format.Format_Grayscale8)
+        bits = gray.constBits()
+        try:
+            return bytes(bits)
+        except Exception:
+            return gray.bits().tobytes()
+
+    def mask_preview_image(self, page_index: int = -1) -> QImage:
+        with self._cache_lock:
+            return self._mask_preview_image_locked(page_index)
+
+    def _mask_preview_image_locked(self, page_index: int = -1) -> QImage:
+        index = self._page_index if page_index < 0 else int(page_index)
+        if not (0 <= index < len(self._pages)):
+            return QImage()
+        page = self._pages[index]
+        mask = self._ensure_page_mask_locked(page)
+        if mask is None:
+            return QImage()
+        gray = mask.convertToFormat(QImage.Format.Format_Grayscale8)
+        width, height = gray.width(), gray.height()
+        if width <= 0 or height <= 0:
+            return QImage()
+        try:
+            import numpy as np
+
+            bpl = gray.bytesPerLine()
+            buf = np.frombuffer(
+                gray.constBits(), dtype=np.uint8, count=bpl * height
+            ).reshape(height, bpl)[:, :width]
+            rgb = _parse_color_value(self._mask_color) or (127, 0, 127)
+            out = np.empty((height, width, 4), dtype=np.uint8)
+            out[..., 0] = rgb[2]
+            out[..., 1] = rgb[1]
+            out[..., 2] = rgb[0]
+            out[..., 3] = buf
+            return QImage(
+                out.tobytes(), width, height, width * 4, QImage.Format.Format_ARGB32
+            ).copy()
+        except Exception:
+            return QImage()
+
+    def mask_pixel_value(self, x: int, y: int) -> int:
+        if not (0 <= self._page_index < len(self._pages)):
+            return 0
+        page = self._pages[self._page_index]
+        mask = self._ensure_page_mask(page)
+        if mask is None:
+            return 0
+        x, y = int(x), int(y)
+        if not (0 <= x < mask.width() and 0 <= y < mask.height()):
+            return 0
+        return int(mask.pixelColor(x, y).red())
+
+    def _set_page_mask_image(
+        self, page: PageData, image: QImage, *, persist: bool = True
+    ) -> None:
+        page.mask_image = image.convertToFormat(QImage.Format.Format_Grayscale8)
+        self._mask_revision += 1
+        if persist and self._directory:
+            self._persist_page_mask(page)
+        self.maskChanged.emit()
+        self.repaintRequested.emit()
+
+    def _apply_mask_operation(
+        self,
+        page: PageData,
+        draw_fn,
+        *,
+        label: str,
+        erase: bool = False,
+    ) -> bool:
+        self._last_mask_paint = None
+        before = self._ensure_page_mask(page)
+        if before is None:
+            return False
+        before_copy = before.copy()
+        working = before.copy()
+        painter = QPainter(working)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            draw_fn(painter, working)
+        finally:
+            painter.end()
+        working = working.convertToFormat(QImage.Format.Format_Grayscale8)
+        if self._qimage_bytes(before) == self._qimage_bytes(working):
+            return False
+        after_copy = working.copy()
+        self._set_page_mask_image(page, working)
+        command = _MaskCommand("mask", page.name, before_copy, after_copy, label)
+        self._push_undo_command(command)
+        self._last_mask_paint = self._capture_mask_paint(
+            page,
+            command,
+            before_copy,
+            after_copy,
+            draw_fn,
+            erase=erase,
+        )
+        self._mark_unsaved()
+        self._set_status(label)
+        return True
+
+    def _capture_mask_paint(
+        self,
+        page: PageData,
+        command: _MaskCommand,
+        before: QImage,
+        after: QImage,
+        draw_fn,
+        *,
+        erase: bool,
+    ) -> dict:
+        """Record the just-painted region for optional auto-inpaint dispatch."""
+        record = {
+            "page_name": page.name,
+            "command": command,
+            "before": before,
+            "after": after,
+            "erase": bool(erase),
+            "stroke_mask": None,
+            "rect": None,
+        }
+        if erase:
+            return record
+        stroke = QImage(before.width(), before.height(), QImage.Format.Format_Grayscale8)
+        stroke.fill(0)
+        painter = QPainter(stroke)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            draw_fn(painter, stroke)
+        finally:
+            painter.end()
+        stroke_arr = self._qimage_gray_array(stroke)
+        if stroke_arr is None:
+            return record
+        try:
+            import numpy as np
+
+            ys, xs = np.nonzero(stroke_arr > 127)
+            if xs.size == 0:
+                return record
+            x1 = int(xs.min())
+            y1 = int(ys.min())
+            x2 = int(xs.max()) + 1
+            y2 = int(ys.max()) + 1
+            record["rect"] = [x1, y1, x2, y2]
+            record["stroke_mask"] = np.ascontiguousarray(
+                stroke_arr[y1:y2, x1:x2]
+            )
+        except Exception:
+            return record
+        return record
+
+    def paint_mask_stroke(
+        self,
+        points,
+        size: float | None = None,
+        erase: bool = False,
+        shape: str = "",
+    ) -> bool:
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        page = self._pages[self._page_index]
+        if self._ensure_page_mask(page) is None:
+            return False
+        parsed: list[tuple[float, float]] = []
+        if isinstance(points, (list, tuple)):
+            for point in points:
+                if isinstance(point, (list, tuple)) and len(point) >= 2:
+                    parsed.append((_as_float(point[0]), _as_float(point[1])))
+                elif isinstance(point, dict) and "x" in point and "y" in point:
+                    parsed.append((_as_float(point["x"]), _as_float(point["y"])))
+        if not parsed:
+            return False
+        width = max(1.0, min(1000.0, _as_float(size, self._brush_size)))
+        shape_name = str(shape or self._brush_shape).lower()
+        if shape_name in ("rectangle", "rect", "square"):
+            shape_name = "rect"
+        else:
+            shape_name = "circle"
+        color = QColor(0, 0, 0) if erase else QColor(255, 255, 255)
+        pen = QPen(color, width)
+        if shape_name == "rect":
+            pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        else:
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+        def _draw(painter: QPainter, image: QImage) -> None:
+            painter.setClipRect(0, 0, image.width(), image.height())
+            painter.setPen(pen)
+            if shape_name == "rect":
+                painter.setBrush(color)
+                half = width / 2.0
+                for px, py in parsed:
+                    painter.drawRect(QRectF(px - half, py - half, width, width))
+            else:
+                if len(parsed) == 1:
+                    px, py = parsed[0]
+                    half = width / 2.0
+                    painter.setBrush(color)
+                    painter.drawEllipse(QRectF(px - half, py - half, width, width))
+                else:
+                    for index in range(len(parsed) - 1):
+                        x1, y1 = parsed[index]
+                        x2, y2 = parsed[index + 1]
+                        painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+
+        label = "Eraser" if erase else "Brush Stroke"
+        return self._apply_mask_operation(page, _draw, label=label, erase=erase)
+
+    def paint_mask_rect(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        erase: bool = False,
+    ) -> bool:
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        page = self._pages[self._page_index]
+        if self._ensure_page_mask(page) is None:
+            return False
+        left, right = sorted((float(x1), float(x2)))
+        top, bottom = sorted((float(y1), float(y2)))
+        if right - left < 1.0 or bottom - top < 1.0:
+            return False
+        color = QColor(0, 0, 0) if erase else QColor(255, 255, 255)
+
+        def _draw(painter: QPainter, image: QImage) -> None:
+            painter.setClipRect(0, 0, image.width(), image.height())
+            painter.fillRect(
+                QRectF(left, top, right - left, bottom - top), color
+            )
+
+        label = "Rect Erase" if erase else "Rectangle Mask"
+        return self._apply_mask_operation(page, _draw, label=label, erase=erase)
+
+    def clear_mask(self) -> bool:
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        page = self._pages[self._page_index]
+        before = self._ensure_page_mask(page)
+        if before is None:
+            return False
+        before_copy = before.copy()
+        working = QImage(before.width(), before.height(), QImage.Format.Format_Grayscale8)
+        working.fill(0)
+        if self._qimage_bytes(before) == self._qimage_bytes(working):
+            return False
+        after_copy = working.copy()
+        self._set_page_mask_image(page, working)
+        self._push_undo_command(
+            _MaskCommand("mask", page.name, before_copy, after_copy, "Clear Mask")
+        )
+        self._last_mask_paint = None
+        self._mark_unsaved()
+        self._set_status("Clear Mask")
+        return True
+
+    def save_mask(self) -> bool:
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        page = self._pages[self._page_index]
+        self._ensure_page_mask(page)
+        ok = self._persist_page_mask(page)
+        if ok:
+            self._set_status(f"Saved mask: {self._mask_path_for(page)}")
+        return ok
+
+    @Slot(float, float, result=int)
+    def maskPixelValue(self, x: int, y: int) -> int:
+        return self.mask_pixel_value(int(x), int(y))
+
+    @Slot(int, result=str)
+    def maskPathForPage(self, page_index: int) -> str:
+        index = int(page_index)
+        if not (0 <= index < len(self._pages)):
+            return ""
+        return str(self._mask_path_for(self._pages[index]))
+
+    @Slot(result=bool)
+    def saveMask(self) -> bool:
+        return self.save_mask()
+
+    @Slot(result=bool)
+    def clearMask(self) -> bool:
+        return self.clear_mask()
+
+    @Slot("QVariantList", float, bool, str, result=bool)
+    def paintMaskStroke(
+        self, points, size: float, erase: bool, shape: str
+    ) -> bool:
+        return self.paint_mask_stroke(points, size, erase, shape)
+
+    @Slot(float, float, float, float, bool, result=bool)
+    def paintMaskRect(
+        self, x1: float, y1: float, x2: float, y2: float, erase: bool
+    ) -> bool:
+        return self.paint_mask_rect(x1, y1, x2, y2, erase)
+
+    def save_project(self, path: str | None = None) -> bool:
+        if not self._pages or not self._directory:
+            self._set_status("No project to save")
+            return False
+        resolved = self._resolve_save_target(path)
+        if resolved is None:
+            self._set_status("No save target")
+            return False
+        target, is_directory = resolved
+        if is_directory:
+            if not self._prepare_save_directory(target):
+                return False
+            target = Path(self._project_json_path or (target / f"imgtrans_{target.name}.json"))
+            self._project_json_path = str(target)
+        else:
+            self._project_json_path = str(target)
+        for page in self._pages:
+            if page.mask_image is not None:
+                self._persist_page_mask(page)
+        payload = self._build_project_payload()
+        try:
+            _atomic_write_text(
+                target, json.dumps(payload, ensure_ascii=False, indent=2)
+            )
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(f"Failed to save project: {exc}")
+            return False
+        self._project_json = copy.deepcopy(payload)
+        self._save_state = ""
+        self._saved_history_index = len(self._undo_stack)
+        for page in self._pages:
+            for blk in page.blocks:
+                blk.dirty = False
+        self._pages_model.set_dirty(set())
+        self._blocks_model.notify_all()
+        self.titleTextChanged.emit()
+        self.undoStateChanged.emit()
+        self._set_status(f"Saved: {target}")
+        return True
+
+    @Slot(result=bool)
+    def saveProject(self) -> bool:
+        return self.save_project()
+
+    @Slot(str, result=bool)
+    def saveProjectAs(self, path: str) -> bool:
+        local = self._local_path(path)
+        if not local:
+            return False
+        return self.save_project(local)
+
+    def _default_txt_path(self, dump_target: str) -> Path | None:
+        if not self._directory:
+            return None
+        directory = Path(self._directory)
+        return directory / f"imgtrans_{directory.name}_{dump_target}.txt"
+
+    def _export_txt_content(self, dump_target: str) -> str:
+        if dump_target not in ("source", "translation"):
+            raise ValueError(f"Unsupported export target: {dump_target}")
+        pages_text: list[str] = []
+        for page in self._pages:
+            lines = ["### " + page.name]
+            for index, blk in enumerate(page.blocks):
+                if dump_target == "translation":
+                    text = (
+                        (blk.translation or "")
+                        .strip()
+                        .replace("\r\n", " ")
+                        .replace("\n", " ")
+                        .replace("\r", " ")
+                    )
+                else:
+                    text = _source_text_from_lines(blk.source_lines).strip()
+                lines.append(f"{index + 1}. {text}")
+            pages_text.append("\n\n".join(lines))
+        return "\n\n\n".join(pages_text)
+
+    def export_txt(self, dump_target: str, path: str = "") -> bool:
+        target = str(dump_target)
+        if target not in ("source", "translation"):
+            self._set_status(f"Unsupported export target: {target}")
+            return False
+        if not self._pages:
+            self._set_status("No project to export")
+            return False
+        local = self._local_path(path) if path else ""
+        out_path = Path(local) if local else self._default_txt_path(target)
+        if out_path is None:
+            self._set_status("No export target")
+            return False
+        try:
+            content = self._export_txt_content(target)
+            _atomic_write_text(out_path, content)
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(f"Failed to export TXT: {exc}")
+            return False
+        self._set_status(f"Exported: {out_path}")
+        return True
+
+    @Slot(str, str, result=bool)
+    def exportTxt(self, dump_target: str, path: str) -> bool:
+        return self.export_txt(dump_target, path)
+
+    @Slot(result=bool)
+    def exportSourceTxt(self) -> bool:
+        return self.export_txt("source")
+
+    @Slot(str, result=bool)
+    def exportSourceTxtTo(self, path: str) -> bool:
+        return self.export_txt("source", path)
+
+    @Slot(result=bool)
+    def exportTranslationTxt(self) -> bool:
+        return self.export_txt("translation")
+
+    @Slot(str, result=bool)
+    def exportTranslationTxtTo(self, path: str) -> bool:
+        return self.export_txt("translation", path)
+
+    @Slot(str, result=str)
+    def defaultExportPath(self, dump_target: str) -> str:
+        target = str(dump_target)
+        if target not in ("source", "translation"):
+            return ""
+        path = self._default_txt_path(target)
+        return str(path) if path is not None else ""
+
+    def import_translation_txt(self, path: str) -> bool:
+        local = self._local_path(path)
+        if not local or not os.path.isfile(local):
+            self._last_import_message = f"TXT file not found: {local}"
+            self._set_status(self._last_import_message)
+            return False
+        if not self._pages:
+            self._last_import_message = "No project to import into"
+            self._set_status(self._last_import_message)
+            return False
+        try:
+            page_list = _parse_txt_translation(local)
+        except Exception as exc:
+            self._last_import_message = f"Failed to parse TXT: {exc}"
+            self._set_status(self._last_import_message)
+            return False
+
+        pages_by_name = {page.name: page for page in self._pages}
+        missing_pages: list[str] = []
+        unmatched_pages: list[str] = []
+        unexpected_pages: list[str] = []
+        matched_pages: list[str] = []
+        changed_by_page: dict[str, list[BlockRecord]] = {}
+        for page_dict in page_list:
+            page_name = str(page_dict.get("page_name", ""))
+            page = pages_by_name.get(page_name)
+            if page is None:
+                unexpected_pages.append(page_name)
+                continue
+            matched_pages.append(page_name)
+            src_blk_list = list(page_dict.get("blk_list", []))
+            n_blk = len(page.blocks)
+            n_src = len(src_blk_list)
+            if n_src != n_blk:
+                unmatched_pages.append(page_name)
+            changed: list[BlockRecord] = []
+            for index in range(min(n_blk, n_src)):
+                blk = page.blocks[index]
+                new_text = str(src_blk_list[index])
+                if blk.rich_text != "" or blk.translation != new_text:
+                    blk.rich_text = ""
+                    blk.translation = new_text
+                    blk.dirty = True
+                    changed.append(blk)
+            if changed:
+                changed_by_page[page_name] = changed
+        matched_set = set(matched_pages)
+        for page in self._pages:
+            if page.name not in matched_set:
+                missing_pages.append(page.name)
+
+        all_matched = not missing_pages and not unmatched_pages and not unexpected_pages
+        if all_matched:
+            message = "Translation imported and matched successfully."
+        else:
+            message = (
+                'Imported txt file not fully matched with current project, '
+                'please make sure source txt file structured like results from '
+                '"export TXT"'
+            )
+            if missing_pages:
+                message += "\nMissing pages:\n" + "\n".join(missing_pages)
+            if unexpected_pages:
+                message += "\nUnexpected pages:\n" + "\n".join(unexpected_pages)
+            if unmatched_pages:
+                message += "\nUnmatched pages:\n" + "\n".join(unmatched_pages)
+            message = message.strip()
+        self._last_import_message = message
+
+        # Whole-page translation rewrite invalidates the unified history, like
+        # the legacy importer's page barrier.
+        if matched_pages:
+            self._undo_stack.clear()
+            self._redo_stack.clear()
+            self.undoStateChanged.emit()
+        if changed_by_page:
+            for page_name, blocks in changed_by_page.items():
+                page = pages_by_name.get(page_name)
+                if page is not None and page is self._pages[self._page_index]:
+                    for blk in blocks:
+                        self._blocks_model.notify_block(blk)
+            self._invalidate_text_texture()
+            self._mark_unsaved()
+            self._refresh_page_dirty()
+            self.blocksChanged.emit()
+            self.repaintRequested.emit()
+            self.textPanelChanged.emit()
+            self._refresh_search_after_edit()
+        if matched_pages and self._directory:
+            self.save_project()
+        self._set_status(message)
+        self.statusChanged.emit()
+        return bool(matched_pages)
+
+    @Slot(str, result=bool)
+    def importTranslationTxt(self, path: str) -> bool:
+        return self.import_translation_txt(path)
+
+    def open_image_files(self, paths: list[str]) -> bool:
+        valid = [
+            Path(self._local_path(str(item)))
+            for item in (paths or [])
+            if str(item or "").strip()
+        ]
+        valid = [p for p in valid if p.is_file() and p.suffix.lower() in _IMG_EXTS]
+        if not valid:
+            self._set_status("No image files selected")
+            return False
+        base = valid[0].stem
+        temp_root = str(getattr(pcfg, "temp_project_dir", "") or "").strip()
+        if temp_root:
+            root = Path(temp_root)
+        else:
+            root = Path(tempfile.gettempdir()) / "ballontranslator_qml_images"
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            work_dir = Path(tempfile.mkdtemp(prefix=f"{base}_", dir=str(root)))
+            for source in valid:
+                shutil.copy2(source, work_dir / source.name)
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(f"Failed to prepare image project: {exc}")
+            return False
+        ok = self.load_project(str(work_dir))
+        if ok:
+            self._set_status(f"Opened image: {valid[0].name}")
+        return ok
+
+    @Slot(str, result=bool)
+    def openImageFile(self, path: str) -> bool:
+        return self.open_image_files([path])
+
+    @Slot("QVariantList", result=bool)
+    def openImages(self, paths) -> bool:
+        if isinstance(paths, str):
+            return self.open_image_files([paths])
+        return self.open_image_files(list(paths or []))
+
     @Property(int, notify=projectOpenChanged)
     def textRevision(self) -> int:
         return self._text_revision
 
-    def block_text_image(self, page_index: int, row: int) -> QImage | None:
+    def block_render_metrics(
+        self, page_index: int, row: int
+    ) -> tuple[bool, float, float]:
+        """Return ``(overflows, needed_width, needed_height)`` for a block.
+
+        Used both by overflow-clip rendering (yellow warning border) and by
+        the non-clipping auto-grow preview.  Geometry is estimated from the
+        block's font metrics so the QML process never needs the legacy text
+        engine; caches are invalidated with the text textures.
+        """
         if not (0 <= page_index < len(self._pages)):
-            return None
+            return False, 0.0, 0.0
         blocks = self._pages[page_index].blocks
         if not (0 <= row < len(blocks)):
-            return None
-        key = (self._project_serial, page_index, row)
-        cached = self._block_text_cache.get(key)
-        if cached is not None:
-            self._block_text_cache.move_to_end(key)
-            return cached
+            return False, 0.0, 0.0
         blk = blocks[row]
-        width = max(1, int(round(blk.xyxy[2] - blk.xyxy[0])))
-        height = max(1, int(round(blk.xyxy[3] - blk.xyxy[1])))
-        image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(Qt.GlobalColor.transparent)
-        _paint_block_text_image(image, blk)
-        self._block_text_cache[key] = image
-        self._block_text_cache.move_to_end(key)
-        while len(self._block_text_cache) > 256:
-            self._block_text_cache.popitem(last=False)
-        return image
+        x1, y1, x2, y2 = [float(v) for v in blk.xyxy[:4]]
+        base_w = max(1.0, x2 - x1)
+        base_h = max(1.0, y2 - y1)
+        key = (
+            self._project_serial,
+            page_index,
+            row,
+            id(blk),
+            blk.translation,
+            blk.rich_text,
+            tuple(round(v, 2) for v in blk.xyxy[:4]),
+            round(float(blk.font_size), 2),
+            bool(blk.vertical),
+            round(float(blk.line_spacing), 3),
+            round(float(blk.letter_spacing), 3),
+            str(blk.font_family or ""),
+            blk.font_weight,
+            bool(blk.italic),
+        )
+        cached = self._block_metric_cache.get(key)
+        if cached is not None:
+            return cached
+        text = blk.translation or re.sub(r"<[^>]+>", "", blk.rich_text or "")
+        if not text.strip():
+            result = (False, base_w, base_h)
+            self._block_metric_cache[key] = result
+            return result
+        import math
+
+        font = QFont(str(blk.font_family or "Microsoft YaHei UI"))
+        font.setPixelSize(max(1, int(round(float(blk.font_size)))))
+        font.setItalic(bool(blk.italic))
+        weight = blk.font_weight
+        if isinstance(weight, int) and weight > 0:
+            font.setWeight(QFont.Weight(min(900, max(1, weight))))
+        elif isinstance(weight, str) and weight.strip().isdigit():
+            font.setWeight(QFont.Weight(min(900, max(1, int(weight.strip())))))
+        metrics = QFontMetricsF(font)
+        size = max(1.0, float(blk.font_size))
+        lines = text.split("\n") or [""]
+        needed_w = base_w
+        needed_h = base_h
+        if bool(blk.vertical):
+            letter_step = size * max(0.5, float(blk.letter_spacing))
+            col_step = size * max(0.8, float(blk.line_spacing)) * 1.1 + size * 0.15
+            max_chars = 0
+            for line in lines:
+                count = sum(1 for ch in line if not ch.isspace())
+                max_chars = max(max_chars, count)
+                if count:
+                    text_w = metrics.horizontalAdvance(line)
+                    # Fallback for fonts where whitespace-free advances are tiny.
+                    text_w = max(text_w, size * count * max(0.5, float(blk.letter_spacing)))
+                    needed_h = max(needed_h, text_w + size * 0.4)
+            needed_w = max(needed_w, len(lines) * col_step + size * 0.3)
+            needed_h = max(needed_h, max_chars * letter_step + size * 0.4)
+        else:
+            line_step = size * max(0.5, float(blk.line_spacing)) * 1.15
+            max_line_w = 0.0
+            total_lines = 0
+            content_w = max(1.0, base_w - size * 0.3)
+            for line in lines:
+                line_w = max(
+                    metrics.horizontalAdvance(line) if line else 0.0,
+                    size * sum(1 for ch in line if not ch.isspace()) * 0.35,
+                )
+                if not line:
+                    total_lines += 1
+                    continue
+                max_line_w = max(max_line_w, line_w)
+                total_lines += max(1, int(math.ceil(line_w / content_w)))
+            needed_w = max(needed_w, max_line_w + size * 0.5)
+            needed_h = max(needed_h, total_lines * line_step + size * 0.35)
+        # Keep pathological estimates bounded to avoid giant textures.
+        max_w = max(base_w * 8.0, base_w + 2048.0)
+        max_h = max(base_h * 8.0, base_h + 2048.0)
+        needed_w = min(max(base_w, needed_w), max_w)
+        needed_h = min(max(base_h, needed_h), max_h)
+        overflows = needed_w > base_w + 0.5 or needed_h > base_h + 0.5
+        result = (overflows, needed_w, needed_h)
+        if len(self._block_metric_cache) > 4096:
+            self._block_metric_cache.clear()
+        self._block_metric_cache[key] = result
+        return result
+
+    @Slot()
+    def onClipTextOverflowChanged(self) -> None:
+        """Re-render text textures after the Overflow Clip setting toggles."""
+        with self._cache_lock:
+            self._block_text_cache.clear()
+        self._block_metric_cache.clear()
+        self._text_revision += 1
+        self._blocks_model.notify_all()
+        self.blocksChanged.emit()
+
+    def block_text_image(self, page_index: int, row: int) -> QImage | None:
+        with self._cache_lock:
+            if not (0 <= page_index < len(self._pages)):
+                return None
+            blocks = self._pages[page_index].blocks
+            if not (0 <= row < len(blocks)):
+                return None
+            key = (self._project_serial, page_index, row)
+            cached = self._block_text_cache.get(key)
+            if cached is not None:
+                self._block_text_cache.move_to_end(key)
+                return cached
+            blk = blocks[row]
+            width = max(1, int(round(blk.xyxy[2] - blk.xyxy[0])))
+            height = max(1, int(round(blk.xyxy[3] - blk.xyxy[1])))
+            if not bool(getattr(pcfg, "clip_text_overflow", True)):
+                overflow, render_w, render_h = self.block_render_metrics(
+                    page_index, row
+                )
+                if overflow:
+                    width = max(width, int(render_w + 0.999))
+                    height = max(height, int(render_h + 0.999))
+            image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+            paint_block_text_image(
+                image, blk, asset_dir=self.projectPath or None
+            )
+            self._block_text_cache[key] = image
+            self._block_text_cache.move_to_end(key)
+            while len(self._block_text_cache) > 256:
+                self._block_text_cache.popitem(last=False)
+            return image
 
     def _select_page(self, index: int, force: bool = False) -> None:
         if not self._pages:
@@ -824,6 +2939,13 @@ class MainWindowController(QObject):
         self._selected.clear()
         self._page_width = page.width
         self._page_height = page.height
+        self._mask_revision += 1
+        self._ensure_page_mask(page)
+        if self._path_reorder_order or self._path_reorder_points or self._path_reorder_message:
+            self._path_reorder_order = []
+            self._path_reorder_points = []
+            self._path_reorder_message = ""
+            self.pathReorderChanged.emit()
         self._blocks_model.set_blocks(page.blocks)
         self._pages_model.set_current_index(index)
         self._request_page_images(index)
@@ -836,6 +2958,12 @@ class MainWindowController(QObject):
         self.blocksChanged.emit()
         self.selectionChanged.emit()
         self.selectedBlockCountChanged.emit()
+        self.textPanelChanged.emit()
+        self.maskChanged.emit()
+        if self._search_query and self._search_scope == "page":
+            self._search_results = self._compute_search(self._search_query)
+            self._search_revision += 1
+            self.searchChanged.emit()
         self.repaintRequested.emit()
 
     @Slot(int)
@@ -904,6 +3032,12 @@ class MainWindowController(QObject):
                     self._page_width = page.width
                     self._page_height = page.height
                     self.pageSizeChanged.emit()
+        if 0 <= index < len(self._pages) and index == self._page_index:
+            page = self._pages[index]
+            if page.mask_image is None and page.width > 0 and page.height > 0:
+                self._ensure_page_mask(page)
+                self._mask_revision += 1
+                self.maskChanged.emit()
         if not self._pending_images:
             self._bump_images()
 
@@ -912,32 +3046,35 @@ class MainWindowController(QObject):
         self.imagesChanged.emit()
 
     def _cache_image(self, key: tuple[str, int], image: QImage) -> None:
-        self._image_cache[key] = image
-        self._image_cache.move_to_end(key)
-        current_keys = {("base", self._page_index), ("orig", self._page_index)}
-        while len(self._image_cache) > _IMAGE_CACHE_LIMIT:
-            oldest_key = next(iter(self._image_cache))
-            if oldest_key in current_keys and len(self._image_cache) > 2:
-                self._image_cache.move_to_end(oldest_key)
+        with self._cache_lock:
+            self._image_cache[key] = image
+            self._image_cache.move_to_end(key)
+            current_keys = {("base", self._page_index), ("orig", self._page_index)}
+            while len(self._image_cache) > _IMAGE_CACHE_LIMIT:
                 oldest_key = next(iter(self._image_cache))
-            self._image_cache.pop(oldest_key, None)
+                if oldest_key in current_keys and len(self._image_cache) > 2:
+                    self._image_cache.move_to_end(oldest_key)
+                    oldest_key = next(iter(self._image_cache))
+                self._image_cache.pop(oldest_key, None)
 
     def cached_page_image(self, kind: str, index: int) -> QImage | None:
         key = (kind, int(index))
-        image = self._image_cache.get(key)
-        if image is not None:
-            self._image_cache.move_to_end(key)
-            return image
+        with self._cache_lock:
+            image = self._image_cache.get(key)
+            if image is not None:
+                self._image_cache.move_to_end(key)
+                return image
         return None
 
     def thumbnail_for_row(self, row: int, edge: int = _THUMB_PX) -> QImage | None:
         if not (0 <= row < len(self._pages)):
             return None
         key = (row, edge)
-        cached = self._thumb_cache.get(key)
-        if cached is not None:
-            self._thumb_cache.move_to_end(key)
-            return cached
+        with self._cache_lock:
+            cached = self._thumb_cache.get(key)
+            if cached is not None:
+                self._thumb_cache.move_to_end(key)
+                return cached
         reader = QImageReader(self._pages[row].original_path)
         reader.setAutoTransform(True)
         reader.setScaledSize(QSize(edge, edge))
@@ -946,10 +3083,11 @@ class MainWindowController(QObject):
             return QImage()
         if image.width() > edge or image.height() > edge:
             image = image.scaled(edge, edge, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self._thumb_cache[key] = image
-        self._thumb_cache.move_to_end(key)
-        while len(self._thumb_cache) > 256:
-            self._thumb_cache.popitem(last=False)
+        with self._cache_lock:
+            self._thumb_cache[key] = image
+            self._thumb_cache.move_to_end(key)
+            while len(self._thumb_cache) > 256:
+                self._thumb_cache.popitem(last=False)
         return image
 
     # ── read-only properties ──────────────────────────────────
@@ -1052,6 +3190,9 @@ class MainWindowController(QObject):
             self._redetect_mode = False
         else:
             self._paint_mode = False
+            if self._inpaint_history_visible:
+                self._inpaint_history_visible = False
+                self.inpaintHistoryChanged.emit()
         self.modeChanged.emit()
         self.repaintRequested.emit()
 
@@ -1065,9 +3206,15 @@ class MainWindowController(QObject):
         if enabled:
             self._text_edit_mode = True
             self._paint_mode = False
+            if self._inpaint_history_visible:
+                self._inpaint_history_visible = False
+                self.inpaintHistoryChanged.emit()
         else:
             self._text_edit_mode = False
             self._redetect_mode = False
+            if self._inpaint_history_visible:
+                self._inpaint_history_visible = False
+                self.inpaintHistoryChanged.emit()
         self.modeChanged.emit()
         self.repaintRequested.emit()
 
@@ -1098,6 +3245,312 @@ class MainWindowController(QObject):
         self._redetect_mode = enabled
         self.modeChanged.emit()
 
+    @Property(bool, notify=redetectStateChanged)
+    def redetectRunning(self) -> bool:
+        return self._redetect_running
+
+    @Property(bool, notify=inpaintHistoryChanged)
+    def inpaintHistoryVisible(self) -> bool:
+        return self._inpaint_history_visible
+
+    @Slot(bool)
+    def setInpaintHistoryVisible(self, visible: bool) -> None:
+        visible = bool(visible)
+        if visible == self._inpaint_history_visible:
+            return
+        self._inpaint_history_visible = visible
+        self.inpaintHistoryChanged.emit()
+
+    @Slot()
+    def toggleInpaintHistory(self) -> None:
+        self.setInpaintHistoryVisible(not self._inpaint_history_visible)
+
+    def _set_redetect_running(self, running: bool) -> None:
+        running = bool(running)
+        if running == self._redetect_running:
+            return
+        self._redetect_running = running
+        self.redetectStateChanged.emit()
+
+    @Slot(bool)
+    def _on_redetect_running_changed(self, running: bool) -> None:
+        self._set_redetect_running(bool(running))
+
+    def _build_redetect_job(self, page: PageData, rect: list[int]) -> dict:
+        raw_blocks: list[dict] = []
+        raw_list = page.raw_blocks if isinstance(page.raw_blocks, list) else []
+        for index, blk in enumerate(page.blocks):
+            raw = (
+                copy.deepcopy(raw_list[index])
+                if index < len(raw_list) and isinstance(raw_list[index], dict)
+                else {}
+            )
+            self._sync_block_payload(raw, blk)
+            raw_blocks.append(raw)
+        detector_name = str(
+            getattr(pcfg, "region_redetect_detector", "ppocrv6_onnx")
+            or "ppocrv6_onnx"
+        )
+        detector_params = {}
+        try:
+            detector_params = _json_safe(
+                pcfg.module.get_params("textdetector") or {}
+            )
+        except Exception:
+            detector_params = {}
+        return {
+            "project_dir": str(self._directory or ""),
+            "page_key": page.name,
+            "image_path": str(page.original_path),
+            "rect": [int(v) for v in rect],
+            "blocks": raw_blocks,
+            "detector_name": detector_name,
+            "device": str(getattr(pcfg, "region_redetect_device", "cpu") or "cpu"),
+            "detector_params": detector_params,
+            "ocr_module": str(self._ocr_name or ""),
+        }
+
+    @Slot(float, float, float, float, result=bool)
+    def requestRegionRedetect(self, x1: float, y1: float, x2: float, y2: float) -> bool:
+        """Run region re-detect for a canvas drag rectangle (page pixels)."""
+        left, right = sorted((float(x1), float(x2)))
+        top, bottom = sorted((float(y1), float(y2)))
+        rect = [
+            int(round(left)),
+            int(round(top)),
+            int(round(right)),
+            int(round(bottom)),
+        ]
+        if (
+            not self._pages
+            or not (0 <= self._page_index < len(self._pages))
+            or not self._directory
+        ):
+            self._set_status(
+                QCoreApplication.translate(
+                    "RegionRedetectTool", "Region re-detect needs the page image to run"
+                )
+            )
+            return False
+        if self._redetect_running:
+            self._set_status(
+                QCoreApplication.translate(
+                    "RegionRedetectTool", "Region re-detect is already running"
+                )
+            )
+            return False
+        side = min(rect[2] - rect[0], rect[3] - rect[1])
+        if side < region_redetect_logic.RedetectConfig().min_side:
+            self._set_status(
+                QCoreApplication.translate("RegionRedetectTool", "The box is too small")
+            )
+            return False
+        page = self._pages[self._page_index]
+        if not page.original_path or not Path(page.original_path).is_file():
+            self._set_status(
+                QCoreApplication.translate(
+                    "RegionRedetectTool", "Region re-detect needs the page image to run"
+                )
+            )
+            return False
+        job = self._build_redetect_job(page, rect)
+        self._redetect_job_serial = self._project_serial
+        self._set_redetect_running(True)
+        self._set_status(
+            QCoreApplication.translate("RegionRedetectTool", "Region re-detect: detecting …")
+        )
+        bridge = self._redetect_bridge
+        if bridge is None or not bridge.run(job):
+            self._set_redetect_running(False)
+            error = getattr(bridge, "last_error", "") if bridge is not None else "bridge-missing"
+            message = QCoreApplication.translate(
+                "RegionRedetectTool", "Region re-detect failed, see the log for details"
+            )
+            self._error = str(error or "")
+            self._set_status(f"{message}: {error}" if error else message)
+            return False
+        return True
+
+    @Slot(object)
+    def _on_redetect_finished(self, payload) -> None:
+        self._set_redetect_running(False)
+        data = payload if isinstance(payload, dict) else {}
+        if not data.get("ok"):
+            message = QCoreApplication.translate(
+                "RegionRedetectTool", "Region re-detect failed, see the log for details"
+            )
+            error = str(data.get("error") or "")
+            if error:
+                self._error = error
+                message = f"{message}: {error}"
+            self._set_status(message)
+            return
+        result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        page_key = str(result.get("page_key") or "")
+        if (
+            self._redetect_job_serial != self._project_serial
+            or not (0 <= self._page_index < len(self._pages))
+            or self._current_page_name() != page_key
+        ):
+            self._set_status(
+                QCoreApplication.translate(
+                    "RegionRedetectTool", "Page changed — region re-detect cancelled"
+                )
+            )
+            return
+        skip = result.get("skip")
+        if skip:
+            self._set_status(self._redetect_skip_message(str(skip)))
+            return
+        new_payloads = result.get("new_blocks")
+        if not isinstance(new_payloads, list) or not new_payloads:
+            self._set_status(
+                QCoreApplication.translate(
+                    "RegionRedetectTool", "No text detected in the region"
+                )
+            )
+            return
+        page = self._pages[self._page_index]
+        before_blocks = copy.deepcopy(page.blocks)
+        before_raw = copy.deepcopy(page.raw_blocks)
+        next_bid = max((blk.bid for blk in page.blocks), default=-1) + 1
+        new_records: list[BlockRecord] = []
+        new_raws: list[dict] = []
+        for raw in new_payloads:
+            if not isinstance(raw, dict):
+                continue
+            raw_copy = copy.deepcopy(raw)
+            rec = _parse_block(raw_copy, next_bid)
+            rec.dirty = True
+            next_bid += 1
+            new_records.append(rec)
+            new_raws.append(raw_copy)
+        if not new_records:
+            self._set_status(
+                QCoreApplication.translate(
+                    "RegionRedetectTool", "No text detected in the region"
+                )
+            )
+            return
+        replaced = result.get("replaced_indices")
+        replaced = replaced if isinstance(replaced, list) else []
+        report = region_redetect_logic.build_page(
+            page.blocks, new_records, replaced
+        )
+        after_blocks = report["blocks"]
+        raw_by_bid: dict[int, dict] = {}
+        for index, blk in enumerate(page.blocks):
+            raw = (
+                copy.deepcopy(before_raw[index])
+                if index < len(before_raw) and isinstance(before_raw[index], dict)
+                else {}
+            )
+            raw_by_bid[blk.bid] = raw
+        for rec, raw in zip(new_records, new_raws):
+            raw_by_bid[rec.bid] = copy.deepcopy(raw)
+        after_raw = [
+            copy.deepcopy(raw_by_bid.get(blk.bid, {})) for blk in after_blocks
+        ]
+        command = _BlocksCommand(
+            "redetect",
+            [
+                (
+                    page.name,
+                    before_blocks,
+                    before_raw,
+                    after_blocks,
+                    after_raw,
+                )
+            ],
+        )
+        self._push_undo_command(command)
+        self._apply_blocks_command(command, use_before=False)
+        mask_written = self._apply_redetect_mask(
+            page,
+            result.get("crop_rect") or [],
+            str(result.get("mask_png_b64") or ""),
+        )
+        self._redetect_last_mask_written = mask_written
+        ocr_error = str(result.get("ocr_error") or "")
+        if ocr_error:
+            self._error = ocr_error
+            message = QCoreApplication.translate(
+                "RegionRedetectTool",
+                "Region re-detect OCR failed; blocks were added without source text",
+            )
+        else:
+            message = QCoreApplication.translate(
+                "RegionRedetectTool", "Region re-detect: added %1, replaced %2"
+            ).replace("%1", str(len(new_records))).replace(
+                "%2", str(len(report.get("replaced") or []))
+            )
+        self._set_status(message)
+
+    @staticmethod
+    def _redetect_skip_message(skip: str) -> str:
+        if skip == region_redetect_logic.SKIP_TOO_SMALL:
+            return QCoreApplication.translate("RegionRedetectTool", "The box is too small")
+        if skip == region_redetect_logic.SKIP_NO_IMAGE:
+            return QCoreApplication.translate(
+                "RegionRedetectTool", "Region re-detect needs the page image to run"
+            )
+        if skip == region_redetect_logic.SKIP_NO_DETECTION:
+            return QCoreApplication.translate(
+                "RegionRedetectTool", "No text detected in the region"
+            )
+        return QCoreApplication.translate(
+            "RegionRedetectTool", "Region re-detect found nothing to do"
+        )
+
+    def _apply_redetect_mask(self, page: PageData, crop_rect, mask_png_b64: str) -> bool:
+        """OR the detected crop mask into the page mask (outside undo scope)."""
+        if not mask_png_b64:
+            return False
+        try:
+            import base64
+
+            import numpy as np
+
+            raw = base64.b64decode(mask_png_b64.encode("ascii"))
+            mask_image = QImage()
+            if not mask_image.loadFromData(raw):
+                return False
+            mask_image = mask_image.convertToFormat(QImage.Format.Format_Grayscale8)
+            mask_array = self._qimage_gray_array(mask_image)
+            existing = self._ensure_page_mask(page)
+            if existing is None:
+                return False
+            existing_array = self._qimage_gray_array(existing).copy()
+            try:
+                x1, y1, x2, y2 = (int(round(float(v))) for v in list(crop_rect)[:4])
+            except (TypeError, ValueError):
+                return False
+            height = min(
+                mask_array.shape[0],
+                existing_array.shape[0] - y1,
+                y2 - y1,
+            )
+            width = min(
+                mask_array.shape[1],
+                existing_array.shape[1] - x1,
+                x2 - x1,
+            )
+            if height <= 0 or width <= 0:
+                return False
+            region = existing_array[y1 : y1 + height, x1 : x1 + width]
+            np.bitwise_or(region, mask_array[:height, :width], out=region)
+            page.mask_image = self._array_to_gray_qimage(existing_array)
+            self._mask_revision += 1
+            if self._directory:
+                self._persist_page_mask(page)
+            self._mark_unsaved()
+            self.maskChanged.emit()
+            self.repaintRequested.emit()
+            return True
+        except Exception as exc:
+            self._error = str(exc)
+            return False
+
     @Property(bool, notify=modeChanged)
     def rightPanelVisible(self) -> bool:
         return self._paint_mode or self._text_edit_mode
@@ -1120,6 +3573,12 @@ class MainWindowController(QObject):
         if enabled == self._overflow_mode:
             return
         self._overflow_mode = enabled
+        pcfg.overflow_mode = enabled
+        if self._persist:
+            try:
+                save_config()
+            except Exception:
+                pass
         self.overflowModeChanged.emit()
 
     @Property(bool, notify=softKeyboardChanged)
@@ -1132,6 +3591,33 @@ class MainWindowController(QObject):
         if enabled == self._soft_keyboard_enabled:
             return
         self._soft_keyboard_enabled = enabled
+        pcfg.symbol_keyboard_enabled = enabled
+        if self._persist:
+            try:
+                save_config()
+            except Exception:
+                pass
+        self.softKeyboardChanged.emit()
+
+    @Property(bool, notify=softKeyboardChanged)
+    def softKeyboardSourceOnly(self) -> bool:
+        return bool(getattr(pcfg, "symbol_keyboard_source_only", True))
+
+    @Property(str, notify=softKeyboardChanged)
+    def quickSymbolCustomChars(self) -> str:
+        return str(getattr(pcfg, "quick_insert_characters", "") or "")
+
+    @Slot(str)
+    def setQuickSymbolCustomChars(self, text: str) -> None:
+        value = str(text or "")
+        if value == str(getattr(pcfg, "quick_insert_characters", "") or ""):
+            return
+        pcfg.quick_insert_characters = value
+        if self._persist:
+            try:
+                save_config()
+            except Exception:
+                pass
         self.softKeyboardChanged.emit()
 
     @Property(bool, notify=configPanelOpenChanged)
@@ -1171,11 +3657,11 @@ class MainWindowController(QObject):
 
     @Slot()
     def toggleSearchPanel(self) -> None:
-        show = not self._search_panel_visible
-        self._search_panel_visible = show
-        if show:
-            self._page_list_visible = False
-        self.leftPanelChanged.emit()
+        if self._search_panel_visible:
+            self._search_panel_visible = False
+            self.leftPanelChanged.emit()
+            return
+        self._open_search_panel("global")
 
     @Slot(bool)
     def setPageListVisible(self, visible: bool) -> None:
@@ -1215,17 +3701,24 @@ class MainWindowController(QObject):
     def translatorName(self) -> str:
         return self._translator_name
 
-    _MODULE_OPTIONS = {
-        "textdetector": ["ysgyolo", "ctd", "none"],
-        "ocr": ["paddleocr_v6_onnx", "mit48px", "none"],
-        "inpainter": ["lama_large_512px", "none"],
-        "translator": ["None", "LLM", "Google"],
-    }
+    def _registry_module_options(self, kind: str) -> list[str]:
+        try:
+            from .settings_common import module_registry
+
+            registry = module_registry(kind)
+            if registry is None:
+                return []
+            return [str(key) for key in registry.module_dict.keys()]
+        except Exception:
+            return []
 
     @Slot(str, result="QVariantList")
     def moduleOptions(self, kind: str) -> list[str]:
-        options = list(self._MODULE_OPTIONS.get(str(kind), []))
-        current = self._module_value(str(kind))
+        kind = str(kind)
+        options = self._registry_module_options(kind)
+        current = self._module_value(kind)
+        if not options and current:
+            options = [current]
         if current and current not in options:
             options.insert(0, current)
         return options
@@ -1258,12 +3751,23 @@ class MainWindowController(QObject):
             self._translator_name = value
             changed = True
         if changed:
+            if kind in ("textdetector", "ocr", "inpainter", "translator"):
+                try:
+                    setattr(pcfg.module, kind, value)
+                    if self._persist:
+                        save_config()
+                except Exception as exc:
+                    self._error = str(exc)
             self.modulesChanged.emit()
             self._set_status(f"{kind}: {value}")
 
     @Property(str, notify=statusChanged)
     def statusMessage(self) -> str:
         return self._status_message
+
+    @Slot(str)
+    def setStatus(self, message: str) -> None:
+        self._set_status(message)
 
     @Property(str, notify=statusChanged)
     def lastAction(self) -> str:
@@ -1276,6 +3780,26 @@ class MainWindowController(QObject):
     @Slot(str)
     def triggerAction(self, action_id: str) -> None:
         self._last_action = str(action_id)
+        if self._last_action == "undo":
+            self.undo()
+        elif self._last_action == "redo":
+            self.redo()
+        elif self._last_action == "save_project":
+            self.saveProject()
+        elif self._last_action == "export_src_txt":
+            self.exportSourceTxt()
+        elif self._last_action == "export_trans_txt":
+            self.exportTranslationTxt()
+        elif self._last_action == "page_search":
+            self._open_search_panel("page")
+        elif self._last_action == "global_search":
+            self._open_search_panel("global")
+        elif self._last_action == "edit_in_photoshop":
+            self.edit_in_photoshop()
+        elif self._last_action == "refresh_from_photoshop":
+            self.refresh_from_photoshop()
+        elif self._last_action == "inpaint_history":
+            self.toggleInpaintHistory()
         self.statusChanged.emit()
         self.actionRequested.emit(self._last_action)
 
@@ -1288,6 +3812,11 @@ class MainWindowController(QObject):
         if len(self._selected) == 1:
             return next(iter(self._selected))
         return -1
+
+    @Property(int, notify=selectionChanged)
+    def selectedBlockId(self) -> int:
+        blk = self._primary_block()
+        return blk.bid if blk is not None else -1
 
     @Property(str, notify=displayLangChanged)
     def displayLang(self) -> str:
@@ -1304,6 +3833,2598 @@ class MainWindowController(QObject):
     @Slot(result="QVariantList")
     def recentProjects(self) -> list[str]:
         return list(self._recent)
+
+    # ── selected block text / format panel ────────────────────
+
+    def _selected_blocks(self) -> list[BlockRecord]:
+        if not self._selected:
+            return []
+        return [blk for blk in self.current_blocks() if blk.bid in self._selected]
+
+    def _primary_block(self) -> BlockRecord | None:
+        blocks = self._selected_blocks()
+        return blocks[0] if blocks else None
+
+    def _invalidate_text_texture(self) -> None:
+        with self._cache_lock:
+            self._block_text_cache.clear()
+        self._block_metric_cache.clear()
+        self._text_revision += 1
+
+    def _refresh_page_dirty(self) -> None:
+        dirty_rows = {
+            row
+            for row, page in enumerate(self._pages)
+            if any(blk.dirty for blk in page.blocks)
+        }
+        self._pages_model.set_dirty(dirty_rows)
+
+    def _refresh_search_after_edit(self) -> None:
+        if self._search_query:
+            self._search_results = self._compute_search(self._search_query)
+            self._search_revision += 1
+            self.searchChanged.emit()
+
+    def _after_blocks_edited(self, blocks: list[BlockRecord]) -> None:
+        for blk in blocks:
+            blk.dirty = True
+            self._blocks_model.notify_block(blk)
+        self._invalidate_text_texture()
+        self._mark_unsaved()
+        self._refresh_page_dirty()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        self.textPanelChanged.emit()
+        self._refresh_search_after_edit()
+
+    def _apply_selected(self, mutator) -> bool:
+        blocks = self._selected_blocks()
+        if not blocks:
+            return False
+        page_name = self._current_page_name()
+        changed_blocks: list[BlockRecord] = []
+        entries: list[tuple[str, int, dict, dict]] = []
+        for blk in blocks:
+            before = _snapshot_block(blk)
+            if mutator(blk):
+                after = _snapshot_block(blk)
+                if before != after:
+                    changed_blocks.append(blk)
+                    entries.append((page_name, blk.bid, before, after))
+        if not changed_blocks:
+            return False
+        if entries:
+            self._push_undo_command(_TextCommand("text", entries))
+        self._after_blocks_edited(changed_blocks)
+        return True
+
+    @Slot(result=int)
+    def applyAutoTateChuYoko(self) -> int:
+        """Apply automatic tate-chu-yoko across the project's blocks.
+
+        Mirrors legacy ``apply_auto_tate_chu_yoko``: vertical blocks without
+        rich text get qualified runs wrapped; blocks with rich text (vertical
+        or horizontal) have old TCY spans replaced while preserving every
+        other span/attribute/ruby markup.
+        """
+        settings = getattr(pcfg, "auto_tate_chu_yoko", None)
+        if settings is None or not bool(getattr(settings, "enabled", False)):
+            return 0
+        allowed = frozenset(settings.allowed_characters())
+        max_length = max(1, int(getattr(settings, "max_length", 4)))
+        no_chars: frozenset[str] = frozenset()
+
+        changed_blocks: list[BlockRecord] = []
+        entries: list[tuple[str, int, dict, dict]] = []
+        for page in self._pages:
+            for blk in page.blocks:
+                if not blk.rich_text and not blk.translation:
+                    continue
+                if not blk.rich_text:
+                    if (
+                        not blk.vertical
+                        or not allowed
+                        or not any(char in allowed for char in blk.translation)
+                    ):
+                        continue
+                    new_html, changed = auto_tcy_plain_text(
+                        blk.translation, allowed, max_length
+                    )
+                    if not changed or new_html == blk.rich_text:
+                        continue
+                else:
+                    block_allowed = allowed if blk.vertical else no_chars
+                    new_html = auto_tcy_rich_text(
+                        blk.rich_text, block_allowed, max_length
+                    )
+                    if new_html == blk.rich_text:
+                        continue
+                before = _snapshot_block(blk)
+                blk.rich_text = new_html
+                changed_blocks.append(blk)
+                entries.append((page.name, blk.bid, before, _snapshot_block(blk)))
+        if changed_blocks:
+            if entries:
+                self._push_undo_command(_TextCommand("text", entries))
+            self._after_blocks_edited(changed_blocks)
+        return len(changed_blocks)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedSourceText(self) -> str:
+        blk = self._primary_block()
+        return "\n".join(blk.source_lines) if blk is not None else ""
+
+    @Slot(str)
+    def setSelectedSourceText(self, text: str) -> None:
+        value = str(text)
+
+        def mutate(blk: BlockRecord) -> bool:
+            lines = value.split("\n")
+            if lines == blk.source_lines:
+                return False
+            blk.source_lines = lines
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedTranslationText(self) -> str:
+        blk = self._primary_block()
+        return blk.translation if blk is not None else ""
+
+    @Slot(str)
+    def setSelectedTranslationText(self, text: str) -> None:
+        value = str(text)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.translation == value:
+                return False
+            # Plain-text edits replace any rich-text overlay so the canvas does
+            # not keep rendering stale inline spans.
+            blk.translation = value
+            blk.rich_text = ""
+            return True
+
+        self._apply_selected(mutate)
+
+    @Slot("QVariantList", result=bool)
+    def setSelectedTranslationTextList(self, texts) -> bool:
+        blocks = self._selected_blocks()
+        if not blocks:
+            return False
+        values = list(texts or [])
+        page_name = self._current_page_name()
+        changed_blocks: list[BlockRecord] = []
+        entries: list[tuple[str, int, dict, dict]] = []
+        for index, blk in enumerate(blocks):
+            if index >= len(values):
+                break
+            raw = values[index]
+            value = "" if raw is None else str(raw)
+            if blk.translation == value and blk.rich_text == "":
+                continue
+            before = _snapshot_block(blk)
+            blk.translation = value
+            blk.rich_text = ""
+            changed_blocks.append(blk)
+            entries.append((page_name, blk.bid, before, _snapshot_block(blk)))
+        if not changed_blocks:
+            return False
+        if entries:
+            self._push_undo_command(_TextCommand("text", entries))
+        self._after_blocks_edited(changed_blocks)
+        return True
+
+    @Property(str, notify=textPanelChanged)
+    def selectedRichText(self) -> str:
+        blk = self._primary_block()
+        return blk.rich_text if blk is not None else ""
+
+    @staticmethod
+    def _rich_text_has_tcy(markup: str) -> bool:
+        return (
+            re.search(
+                r"text-combine-upright\s*:\s*all",
+                str(markup or ""),
+                re.IGNORECASE,
+            )
+            is not None
+        )
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedTcyEnabled(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk is not None and self._rich_text_has_tcy(blk.rich_text))
+
+    @Slot(str)
+    def setSelectedRichText(self, markup: str) -> None:
+        value = str(markup)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.rich_text == value:
+                return False
+            blk.rich_text = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedFontFamily(self) -> str:
+        blk = self._primary_block()
+        return blk.font_family if blk is not None else "Microsoft YaHei UI"
+
+    @Slot(result="QVariantList")
+    def fontFamilyOptions(self) -> list[str]:
+        families = [
+            "Microsoft YaHei UI",
+            "Microsoft YaHei",
+            "SimSun",
+            "SimHei",
+            "KaiTi",
+            "Arial",
+            "Times New Roman",
+        ]
+        current = self.selectedFontFamily
+        if current and current not in families:
+            families.insert(0, current)
+        return families
+
+    @Slot(str)
+    def setSelectedFontFamily(self, family: str) -> None:
+        value = str(family or "").strip()
+        if not value:
+            return
+        self._apply_selected(
+            lambda blk: False if blk.font_family == value else (setattr(blk, "font_family", value) or True)
+        )
+
+    @Property(float, notify=textPanelChanged)
+    def selectedFontSize(self) -> float:
+        blk = self._primary_block()
+        return float(blk.font_size) if blk is not None else 24.0
+
+    @Slot(float)
+    def setSelectedFontSize(self, size: float) -> None:
+        value = max(1.0, float(size))
+
+        def mutate(blk: BlockRecord) -> bool:
+            if abs(blk.font_size - value) < 1e-6:
+                return False
+            blk.font_size = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBold(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk is not None and blk.font_weight >= 600)
+
+    @Slot(bool)
+    def setSelectedBold(self, enabled: bool) -> None:
+        bold = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if bold:
+                if blk.font_weight >= 600:
+                    return False
+                blk.font_weight = 700
+                return True
+            if blk.font_weight < 600:
+                return False
+            blk.font_weight = 400
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedItalic(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk.italic) if blk is not None else False
+
+    @Slot(bool)
+    def setSelectedItalic(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.italic == value:
+                return False
+            blk.italic = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedUnderline(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk.underline) if blk is not None else False
+
+    @Slot(bool)
+    def setSelectedUnderline(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.underline == value:
+                return False
+            blk.underline = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedStrikeout(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk.strikeout) if blk is not None else False
+
+    @Slot(bool)
+    def setSelectedStrikeout(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.strikeout == value:
+                return False
+            blk.strikeout = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedVertical(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk.vertical) if blk is not None else False
+
+    @Slot(bool)
+    def setSelectedVertical(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.vertical == value:
+                return False
+            blk.vertical = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedRomanAlignment(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk.standard_vertical_roman_alignment) if blk is not None else True
+
+    @Slot(bool)
+    def setSelectedRomanAlignment(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.standard_vertical_roman_alignment == value:
+                return False
+            blk.standard_vertical_roman_alignment = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(int, notify=textPanelChanged)
+    def selectedVerticalAlignment(self) -> int:
+        blk = self._primary_block()
+        return int(blk.vertical_alignment) if blk is not None else 1
+
+    @Slot(int)
+    def setSelectedVerticalAlignment(self, alignment: int) -> None:
+        try:
+            value = max(0, min(2, int(alignment)))
+        except (TypeError, ValueError):
+            return
+
+        def mutate(blk: BlockRecord) -> bool:
+            if int(blk.vertical_alignment) == value:
+                return False
+            blk.vertical_alignment = value
+            return True
+
+        self._apply_selected(mutate)
+
+    def _set_selected_typography(self, name: str, value: str) -> bool:
+        text = str(value or "").strip().lower()
+        if text not in ("default", "enabled", "disabled"):
+            return False
+
+        def mutate(blk: BlockRecord) -> bool:
+            if str(getattr(blk, name)) == text:
+                return False
+            setattr(blk, name, text)
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedLigatureCommon(self) -> str:
+        blk = self._primary_block()
+        return blk.ligature_common if blk is not None else "default"
+
+    @Slot(str, result=bool)
+    def setSelectedLigatureCommon(self, value: str) -> bool:
+        return self._set_selected_typography("ligature_common", value)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedLigatureDiscretionary(self) -> str:
+        blk = self._primary_block()
+        return blk.ligature_discretionary if blk is not None else "enabled"
+
+    @Slot(str, result=bool)
+    def setSelectedLigatureDiscretionary(self, value: str) -> bool:
+        return self._set_selected_typography("ligature_discretionary", value)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedLigatureContextual(self) -> str:
+        blk = self._primary_block()
+        return blk.ligature_contextual if blk is not None else "default"
+
+    @Slot(str, result=bool)
+    def setSelectedLigatureContextual(self, value: str) -> bool:
+        return self._set_selected_typography("ligature_contextual", value)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedOldstyleNums(self) -> str:
+        blk = self._primary_block()
+        return blk.oldstyle_nums if blk is not None else "default"
+
+    @Slot(str, result=bool)
+    def setSelectedOldstyleNums(self, value: str) -> bool:
+        return self._set_selected_typography("oldstyle_nums", value)
+
+    @Property(int, notify=textPanelChanged)
+    def selectedAlignment(self) -> int:
+        blk = self._primary_block()
+        return max(0, min(2, int(blk.alignment))) if blk is not None else 0
+
+    @Slot(int)
+    def setSelectedAlignment(self, alignment: int) -> None:
+        value = max(0, min(2, int(alignment)))
+
+        def mutate(blk: BlockRecord) -> bool:
+            if int(blk.alignment) == value:
+                return False
+            blk.alignment = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedLineSpacing(self) -> float:
+        blk = self._primary_block()
+        return float(blk.line_spacing) if blk is not None else 1.2
+
+    @Slot(float)
+    def setSelectedLineSpacing(self, spacing: float) -> None:
+        value = max(0.1, float(spacing))
+
+        def mutate(blk: BlockRecord) -> bool:
+            if abs(blk.line_spacing - value) < 1e-6:
+                return False
+            blk.line_spacing = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedLetterSpacing(self) -> float:
+        blk = self._primary_block()
+        return float(blk.letter_spacing) if blk is not None else 1.0
+
+    @Slot(float)
+    def setSelectedLetterSpacing(self, spacing: float) -> None:
+        value = max(0.1, float(spacing))
+
+        def mutate(blk: BlockRecord) -> bool:
+            if abs(blk.letter_spacing - value) < 1e-6:
+                return False
+            blk.letter_spacing = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(int, notify=textPanelChanged)
+    def selectedLineSpacingType(self) -> int:
+        blk = self._primary_block()
+        return int(blk.line_spacing_type) if blk is not None else 0
+
+    @Slot(int)
+    def setSelectedLineSpacingType(self, spacing_type: int) -> None:
+        value = 1 if int(spacing_type) else 0
+
+        def mutate(blk: BlockRecord) -> bool:
+            if int(blk.line_spacing_type) == value:
+                return False
+            blk.line_spacing_type = value
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedTextColor(self) -> str:
+        blk = self._primary_block()
+        return _rgb_hex(blk.frgb) if blk is not None else "#000000"
+
+    @Slot("QVariant")
+    def setSelectedTextColor(self, color) -> None:
+        rgb = _parse_color_value(color)
+        if rgb is None:
+            return
+
+        def mutate(blk: BlockRecord) -> bool:
+            if tuple(blk.frgb) == rgb:
+                return False
+            blk.frgb = rgb
+            return True
+
+        self._apply_selected(mutate)
+
+    # ── per-block rich text for multi-selection panels ───────
+
+    @Slot(result="QVariantList")
+    def selectedBlockRichTexts(self) -> list[dict]:
+        blocks = self._selected_blocks()
+        return [
+            {
+                "id": blk.bid,
+                "richText": blk.rich_text,
+                "translation": blk.translation,
+                "primary": index == 0,
+            }
+            for index, blk in enumerate(blocks)
+        ]
+
+    @Slot("QVariantList", result=bool)
+    def setSelectedRichTextList(self, markups) -> bool:
+        blocks = self._selected_blocks()
+        if not blocks:
+            return False
+        values = list(markups or [])
+        page_name = self._current_page_name()
+        changed_blocks: list[BlockRecord] = []
+        entries: list[tuple[str, int, dict, dict]] = []
+        for index, blk in enumerate(blocks):
+            if index >= len(values):
+                break
+            raw = values[index]
+            value = "" if raw is None else str(raw)
+            if blk.rich_text == value:
+                continue
+            before = _snapshot_block(blk)
+            blk.rich_text = value
+            changed_blocks.append(blk)
+            entries.append((page_name, blk.bid, before, _snapshot_block(blk)))
+        if not changed_blocks:
+            return False
+        if entries:
+            self._push_undo_command(_TextCommand("text", entries))
+        self._after_blocks_edited(changed_blocks)
+        return True
+
+    @Slot(int, str, result=bool)
+    def setBlockRichText(self, bid: int, markup: str) -> bool:
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return False
+        value = str(markup or "")
+        if blk.rich_text == value:
+            return False
+        before = _snapshot_block(blk)
+        blk.rich_text = value
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                [(self._current_page_name(), blk.bid, before, _snapshot_block(blk))],
+            )
+        )
+        self._after_blocks_edited([blk])
+        return True
+
+    # ── text effect stack ────────────────────────────────────
+
+    def _apply_stack_mutator(self, mutator) -> bool:
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_effects
+            new_stack = mutator(stack)
+            if new_stack is None or new_stack == stack:
+                return False
+            blk.text_effects = new_stack
+            return True
+
+        return self._apply_selected(mutate)
+
+    def _with_stack(self, stack: TextEffectStack, effects) -> TextEffectStack:
+        return TextEffectStack(stack.overall_opacity, tuple(effects))
+
+    @Property(float, notify=textPanelChanged)
+    def selectedOverallOpacity(self) -> float:
+        blk = self._primary_block()
+        return float(blk.opacity) if blk is not None else 1.0
+
+    @Slot(float)
+    def setSelectedOverallOpacity(self, value: float) -> None:
+        try:
+            opacity = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            return
+
+        def mutate(blk: BlockRecord) -> bool:
+            if abs(blk.opacity - opacity) < 1e-9:
+                return False
+            blk.opacity = opacity
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def selectedEffects(self) -> list[dict]:
+        blk = self._primary_block()
+        if blk is None:
+            return []
+        stack = blk.text_effects
+        return [
+            effect_to_dict(effect, index)
+            for index, effect in enumerate(stack.effects)
+        ]
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def filterDefinitions(self) -> list[dict]:
+        return filter_definitions()
+
+    @Slot(str, result=bool)
+    def addSelectedEffect(self, effect_type: str) -> bool:
+        effect = new_effect(str(effect_type or ""))
+        if effect is None:
+            return False
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            if isinstance(effect, HollowEffect) and any(
+                isinstance(item, HollowEffect) for item in stack.effects
+            ):
+                return stack
+            return self._with_stack(stack, (effect,) + stack.effects)
+
+        return self._apply_stack_mutator(mutate)
+
+    @Slot(int, str, "QVariant", result=bool)
+    def setSelectedEffectParam(self, index: int, param: str, value) -> bool:
+        idx = int(index)
+        name = str(param or "")
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            effects = list(stack.effects)
+            if not (0 <= idx < len(effects)):
+                return stack
+            old = effects[idx]
+            new = with_effect_param(old, name, value)
+            if new is old or new == old:
+                return stack
+            effects[idx] = new
+            return self._with_stack(stack, effects)
+
+        return self._apply_stack_mutator(mutate)
+
+    @Slot(int, bool, result=bool)
+    def setSelectedEffectEnabled(self, index: int, enabled: bool) -> bool:
+        return self.setSelectedEffectParam(index, "enabled", bool(enabled))
+
+    @Slot(int, result=bool)
+    def removeSelectedEffect(self, index: int) -> bool:
+        idx = int(index)
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            effects = list(stack.effects)
+            if not (0 <= idx < len(effects)):
+                return stack
+            effects.pop(idx)
+            return self._with_stack(stack, effects)
+
+        return self._apply_stack_mutator(mutate)
+
+    @Slot(int, int, result=bool)
+    def moveSelectedEffect(self, index: int, direction: int) -> bool:
+        idx = int(index)
+        delta = int(direction)
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            return move_effect(stack, idx, delta)
+
+        return self._apply_stack_mutator(mutate)
+
+    # Legacy convenience views over the primary stroke / shadow / gradient.
+
+    def _primary_stroke_effect(self, blk: BlockRecord):
+        return primary_stroke(blk.text_effects)
+
+    def _shadow_effect(self, blk: BlockRecord):
+        return next(
+            (e for e in blk.text_effects.effects if isinstance(e, ShadowEffect)),
+            None,
+        )
+
+    def _glow_effect(self, blk: BlockRecord):
+        return next(
+            (e for e in blk.text_effects.effects if isinstance(e, GlowEffect)),
+            None,
+        )
+
+    def _gradient_fill(self, blk: BlockRecord):
+        return next(
+            (
+                e
+                for e in blk.text_effects.effects
+                if isinstance(e, TextFillEffect)
+                and isinstance(e.paint, LinearGradientPaint)
+            ),
+            None,
+        )
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedStrokeEnabled(self) -> bool:
+        blk = self._primary_block()
+        if blk is None:
+            return False
+        stroke = self._primary_stroke_effect(blk)
+        return bool(stroke is not None and not stroke.is_neutral())
+
+    @Slot(bool)
+    def setSelectedStrokeEnabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_effects
+            stroke = primary_stroke(stack)
+            if value:
+                if stroke is None:
+                    stack = with_primary_stroke(
+                        stack, width=0.1, enabled=True
+                    )
+                else:
+                    params = {"enabled": True}
+                    if stroke.width <= 0.0:
+                        params["width"] = 0.1
+                    stack = with_primary_stroke(stack, **params)
+            elif stroke is None:
+                return False
+            else:
+                stack = with_primary_stroke(stack, enabled=False)
+            if stack == blk.text_effects:
+                return False
+            blk.text_effects = stack
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedStrokeWidth(self) -> float:
+        blk = self._primary_block()
+        return float(blk.stroke_width) if blk is not None else 0.0
+
+    @Slot(float)
+    def setSelectedStrokeWidth(self, value: float) -> None:
+        try:
+            width = max(0.0, float(value))
+        except (TypeError, ValueError):
+            return
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_effects
+            stroke = primary_stroke(stack)
+            if width <= 0.0:
+                if stroke is None:
+                    return False
+                stack = with_primary_stroke(stack, width=0.0, enabled=False)
+            elif stroke is None:
+                stack = with_primary_stroke(stack, width=width, enabled=True)
+            else:
+                stack = with_primary_stroke(
+                    stack, width=width, enabled=bool(stroke.enabled or width > 0.0)
+                )
+            if stack == blk.text_effects:
+                return False
+            blk.text_effects = stack
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedStrokeColor(self) -> str:
+        blk = self._primary_block()
+        if blk is None:
+            return "#000000"
+        stroke = self._primary_stroke_effect(blk)
+        if stroke is not None:
+            try:
+                return _rgb_hex(effect_paint_fallback_color(stroke.paint))
+            except Exception:
+                pass
+        return _rgb_hex(blk.stroke_rgb)
+
+    @Slot("QVariant")
+    def setSelectedStrokeColor(self, color) -> None:
+        rgb = parse_effect_color(color)
+        if rgb is None:
+            return
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_effects
+            stroke = primary_stroke(stack)
+            if stroke is None:
+                stack = with_primary_stroke(
+                    stack, width=0.1, enabled=True, paint=SolidPaint(rgb)
+                )
+            else:
+                updated = with_effect_param(stroke, "color", rgb)
+                if updated == stroke:
+                    return False
+                stack = with_primary_stroke(stack, paint=updated.paint)
+            if stack == blk.text_effects:
+                return False
+            blk.text_effects = stack
+            blk.font_format.stroke_color_custom = True
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedStrokePosition(self) -> str:
+        blk = self._primary_block()
+        if blk is None:
+            return "outside"
+        stroke = self._primary_stroke_effect(blk)
+        return stroke.position if stroke is not None else "outside"
+
+    @Slot(str)
+    def setSelectedStrokePosition(self, position: str) -> None:
+        value = str(position or "outside").strip().lower()
+        if value not in ("inside", "center", "outside"):
+            return
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_effects
+            stroke = primary_stroke(stack)
+            if stroke is None:
+                return False
+            stack = with_primary_stroke(stack, position=value)
+            if stack == blk.text_effects:
+                return False
+            blk.text_effects = stack
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedShadowEnabled(self) -> bool:
+        blk = self._primary_block()
+        if blk is None:
+            return False
+        shadow = self._shadow_effect(blk)
+        return bool(shadow is not None and not shadow.is_neutral())
+
+    @Slot(bool)
+    def setSelectedShadowEnabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_effects
+            shadow = next(
+                (e for e in stack.effects if isinstance(e, ShadowEffect)), None
+            )
+            if value:
+                if shadow is None:
+                    shadow = ShadowEffect(
+                        enabled=True,
+                        opacity=1.0,
+                        distance=0.1,
+                        blur=0.15,
+                        paint=SolidPaint((0, 0, 0)),
+                    )
+                    stack = self._with_stack(stack, (shadow,) + stack.effects)
+                else:
+                    effects = tuple(
+                        dataclass_replace(e, enabled=True) if e is shadow else e
+                        for e in stack.effects
+                    )
+                    stack = self._with_stack(stack, effects)
+            elif shadow is None:
+                return False
+            else:
+                effects = tuple(
+                    dataclass_replace(e, enabled=False) if e is shadow else e
+                    for e in stack.effects
+                )
+                stack = self._with_stack(stack, effects)
+            if stack == blk.text_effects:
+                return False
+            blk.text_effects = stack
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedShadowBlur(self) -> float:
+        blk = self._primary_block()
+        return float(blk.shadow_radius) if blk is not None else 0.0
+
+    @Slot(float)
+    def setSelectedShadowBlur(self, value: float) -> None:
+        try:
+            blur = max(0.0, float(value))
+        except (TypeError, ValueError):
+            return
+        self._apply_selected(
+            lambda blk: False
+            if abs(blk.shadow_radius - blur) < 1e-9
+            else (setattr(blk, "shadow_radius", blur) or True)
+        )
+
+    @Property(float, notify=textPanelChanged)
+    def selectedShadowOpacity(self) -> float:
+        blk = self._primary_block()
+        return float(blk.shadow_strength) if blk is not None else 1.0
+
+    @Slot(float)
+    def setSelectedShadowOpacity(self, value: float) -> None:
+        try:
+            strength = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            return
+        self._apply_selected(
+            lambda blk: False
+            if abs(blk.shadow_strength - strength) < 1e-9
+            else (setattr(blk, "shadow_strength", strength) or True)
+        )
+
+    @Property(str, notify=textPanelChanged)
+    def selectedShadowColor(self) -> str:
+        blk = self._primary_block()
+        return _rgb_hex(blk.shadow_rgb) if blk is not None else "#000000"
+
+    @Slot("QVariant")
+    def setSelectedShadowColor(self, color) -> None:
+        rgb = parse_effect_color(color)
+        if rgb is None:
+            return
+        self._apply_selected(
+            lambda blk: False
+            if tuple(blk.shadow_rgb) == rgb
+            else (setattr(blk, "shadow_rgb", rgb) or True)
+        )
+
+    @Property(str, notify=textPanelChanged)
+    def selectedShadowType(self) -> str:
+        blk = self._primary_block()
+        if blk is None:
+            return "drop"
+        shadow = self._shadow_effect(blk)
+        return shadow.shadow_type if shadow is not None else "drop"
+
+    @Slot(str)
+    def setSelectedShadowType(self, shadow_type: str) -> None:
+        value = str(shadow_type or "drop").strip().lower()
+        if value not in ("drop", "inner", "long"):
+            return
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            shadow = next(
+                (e for e in stack.effects if isinstance(e, ShadowEffect)), None
+            )
+            if shadow is None:
+                new_shadow = ShadowEffect(
+                    enabled=True, shadow_type=value, paint=SolidPaint((0, 0, 0))
+                )
+                return self._with_stack(stack, (new_shadow,) + stack.effects)
+            updated = dataclass_replace(shadow, shadow_type=value)
+            if updated == shadow:
+                return stack
+            effects = tuple(updated if e is shadow else e for e in stack.effects)
+            return self._with_stack(stack, effects)
+
+        self._apply_stack_mutator(mutate)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedShadowDistance(self) -> float:
+        blk = self._primary_block()
+        shadow = self._shadow_effect(blk) if blk is not None else None
+        return float(shadow.distance) if shadow is not None else 0.0
+
+    @Slot(float)
+    def setSelectedShadowDistance(self, value: float) -> None:
+        try:
+            distance = max(0.0, min(10.0, float(value)))
+        except (TypeError, ValueError):
+            return
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            shadow = next(
+                (e for e in stack.effects if isinstance(e, ShadowEffect)), None
+            )
+            if shadow is None:
+                shadow = ShadowEffect(enabled=True, paint=SolidPaint((0, 0, 0)))
+                return self._with_stack(
+                    stack,
+                    (dataclass_replace(shadow, distance=distance),) + stack.effects,
+                )
+            updated = dataclass_replace(shadow, distance=distance)
+            if updated == shadow:
+                return stack
+            effects = tuple(updated if e is shadow else e for e in stack.effects)
+            return self._with_stack(stack, effects)
+
+        self._apply_stack_mutator(mutate)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedShadowAngle(self) -> float:
+        blk = self._primary_block()
+        shadow = self._shadow_effect(blk) if blk is not None else None
+        return float(shadow.angle) if shadow is not None else 0.0
+
+    @Slot(float)
+    def setSelectedShadowAngle(self, value: float) -> None:
+        try:
+            angle = float(value) % 360.0
+        except (TypeError, ValueError):
+            return
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            shadow = next(
+                (e for e in stack.effects if isinstance(e, ShadowEffect)), None
+            )
+            if shadow is None:
+                shadow = ShadowEffect(enabled=True, paint=SolidPaint((0, 0, 0)))
+                return self._with_stack(
+                    stack,
+                    (dataclass_replace(shadow, angle=angle),) + stack.effects,
+                )
+            updated = dataclass_replace(shadow, angle=angle)
+            if updated == shadow:
+                return stack
+            effects = tuple(updated if e is shadow else e for e in stack.effects)
+            return self._with_stack(stack, effects)
+
+        self._apply_stack_mutator(mutate)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedShadowIncludeStroke(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk.shadow_include_stroke) if blk is not None else False
+
+    @Slot(bool)
+    def setSelectedShadowIncludeStroke(self, enabled: bool) -> None:
+        value = bool(enabled)
+        self._apply_selected(
+            lambda blk: False
+            if blk.shadow_include_stroke == value
+            else (setattr(blk, "shadow_include_stroke", value) or True)
+        )
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedGradientEnabled(self) -> bool:
+        blk = self._primary_block()
+        if blk is None:
+            return False
+        fill = self._gradient_fill(blk)
+        return bool(fill is not None and not fill.is_neutral())
+
+    @Slot(bool)
+    def setSelectedGradientEnabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+        self._apply_selected(
+            lambda blk: False
+            if blk.gradient_enabled == value
+            else (setattr(blk, "gradient_enabled", value) or True)
+        )
+
+    def _with_gradient_paint(self, mutator) -> bool:
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            fill = next(
+                (
+                    e
+                    for e in stack.effects
+                    if isinstance(e, TextFillEffect)
+                    and isinstance(e.paint, LinearGradientPaint)
+                ),
+                None,
+            )
+            if fill is None:
+                fill = TextFillEffect(paint=LinearGradientPaint())
+                stack = self._with_stack(stack, (fill,) + stack.effects)
+                fill = next(
+                    e
+                    for e in stack.effects
+                    if isinstance(e, TextFillEffect)
+                    and isinstance(e.paint, LinearGradientPaint)
+                )
+            new_paint = mutator(fill.paint)
+            if new_paint is None or new_paint == fill.paint:
+                return stack
+            updated = dataclass_replace(fill, paint=new_paint)
+            effects = tuple(updated if e is fill else e for e in stack.effects)
+            return self._with_stack(stack, effects)
+
+        return self._apply_stack_mutator(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedGradientStart(self) -> str:
+        blk = self._primary_block()
+        return _rgb_hex(blk.gradient_start_color) if blk is not None else "#000000"
+
+    @Slot("QVariant")
+    def setSelectedGradientStart(self, color) -> None:
+        rgb = parse_effect_color(color)
+        if rgb is None:
+            return
+
+        def update(paint: LinearGradientPaint) -> LinearGradientPaint:
+            stops = list(paint.stops)
+            stops[0] = dataclass_replace(
+                stops[0], color=rgb, opacity=max(stops[0].opacity, 1.0)
+            )
+            return LinearGradientPaint(
+                stops=tuple(stops), angle=paint.angle, scale=paint.scale
+            )
+
+        self._with_gradient_paint(update)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedGradientEnd(self) -> str:
+        blk = self._primary_block()
+        return _rgb_hex(blk.gradient_end_color) if blk is not None else "#ffffff"
+
+    @Slot("QVariant")
+    def setSelectedGradientEnd(self, color) -> None:
+        rgb = parse_effect_color(color)
+        if rgb is None:
+            return
+
+        def update(paint: LinearGradientPaint) -> LinearGradientPaint:
+            stops = list(paint.stops)
+            stops[-1] = dataclass_replace(
+                stops[-1], color=rgb, opacity=max(stops[-1].opacity, 1.0)
+            )
+            return LinearGradientPaint(
+                stops=tuple(stops), angle=paint.angle, scale=paint.scale
+            )
+
+        self._with_gradient_paint(update)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedGradientAngle(self) -> float:
+        blk = self._primary_block()
+        return float(blk.gradient_angle) if blk is not None else 0.0
+
+    @Slot(float)
+    def setSelectedGradientAngle(self, value: float) -> None:
+        try:
+            angle = float(value)
+        except (TypeError, ValueError):
+            return
+
+        def update(paint: LinearGradientPaint) -> LinearGradientPaint:
+            if abs(paint.angle - (angle % 360.0)) < 1e-9:
+                return paint
+            return LinearGradientPaint(
+                stops=paint.stops, angle=angle, scale=paint.scale
+            )
+
+        self._with_gradient_paint(update)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedGradientSize(self) -> float:
+        blk = self._primary_block()
+        return float(blk.gradient_size) if blk is not None else 1.0
+
+    @Slot(float)
+    def setSelectedGradientSize(self, value: float) -> None:
+        try:
+            size = max(0.1, min(2.0, float(value)))
+        except (TypeError, ValueError):
+            return
+        scale = max(0.1, min(4.0, 2.0 * size))
+
+        def update(paint: LinearGradientPaint) -> LinearGradientPaint:
+            if abs(paint.scale - scale) < 1e-9:
+                return paint
+            return LinearGradientPaint(
+                stops=paint.stops, angle=paint.angle, scale=scale
+            )
+
+        self._with_gradient_paint(update)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedHollowEnabled(self) -> bool:
+        blk = self._primary_block()
+        if blk is None:
+            return False
+        hollow = next(
+            (e for e in blk.text_effects.effects if isinstance(e, HollowEffect)),
+            None,
+        )
+        return bool(hollow is not None and hollow.enabled)
+
+    @Slot(bool)
+    def setSelectedHollowEnabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(stack: TextEffectStack) -> TextEffectStack:
+            hollow = next(
+                (e for e in stack.effects if isinstance(e, HollowEffect)), None
+            )
+            if hollow is None:
+                if not value:
+                    return stack
+                return self._with_stack(stack, (HollowEffect(True),) + stack.effects)
+            updated = dataclass_replace(hollow, enabled=value)
+            if updated == hollow:
+                return stack
+            effects = tuple(updated if e is hollow else e for e in stack.effects)
+            return self._with_stack(stack, effects)
+
+        self._apply_stack_mutator(mutate)
+
+    # ── text transform stack ─────────────────────────────────
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def selectedTransforms(self) -> list[dict]:
+        blk = self._primary_block()
+        if blk is None:
+            return []
+        result = []
+        for index, transform in enumerate(blk.text_transform):
+            payload = _json_safe(asdict(transform))
+            payload["index"] = index
+            payload["type"] = transform.transform_type
+            payload["transformType"] = transform.transform_type
+            result.append(payload)
+        return result
+
+    @Property(float, notify=textPanelChanged)
+    def selectedGlyphSlant(self) -> float:
+        blk = self._primary_block()
+        return float(blk.glyph_slant_angle) if blk is not None else 0.0
+
+    @Slot(float)
+    def setSelectedGlyphSlant(self, value: float) -> None:
+        try:
+            slant = normalize_text_transform_value(
+                float(value),
+                TEXT_TRANSFORM_GLYPH_SLANT_MIN,
+                TEXT_TRANSFORM_GLYPH_SLANT_MAX,
+            )
+        except (TypeError, ValueError):
+            return
+        self._apply_selected(
+            lambda blk: False
+            if abs(blk.glyph_slant_angle - slant) < 1e-9
+            else (setattr(blk, "glyph_slant_angle", slant) or True)
+        )
+
+    @Slot(str, result=bool)
+    def addSelectedTransform(self, transform_type: str) -> bool:
+        kind = str(transform_type or "").strip().lower()
+        aliases = {
+            "scale": "projective",
+            "affine": "projective",
+            "projective": "projective",
+            "slant": "projective",
+            "3d": "projective",
+            "bend": "bend",
+            "sine": "sine",
+            "sine_wave": "sine",
+            "grid": "grid",
+        }
+        kind = aliases.get(kind, kind)
+        if kind not in TEXT_TRANSFORM_TYPES:
+            return False
+        try:
+            transform = create_text_transform(kind)
+        except Exception:
+            return False
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_transform
+            new_stack = TextTransformStack(stack.transforms + (transform,))
+            if new_stack == stack:
+                return False
+            blk.text_transform = new_stack
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Slot(int, result=bool)
+    def removeSelectedTransform(self, index: int) -> bool:
+        idx = int(index)
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_transform
+            transforms = list(stack.transforms)
+            if not (0 <= idx < len(transforms)):
+                return False
+            transforms.pop(idx)
+            blk.text_transform = TextTransformStack(tuple(transforms))
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Slot(int, int, result=bool)
+    def moveSelectedTransform(self, index: int, direction: int) -> bool:
+        idx = int(index)
+        delta = int(direction)
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_transform
+            transforms = list(stack.transforms)
+            target = idx + delta
+            if not (0 <= idx < len(transforms)) or not (
+                0 <= target < len(transforms)
+            ):
+                return False
+            if idx == target:
+                return False
+            transforms[idx], transforms[target] = transforms[target], transforms[idx]
+            blk.text_transform = TextTransformStack(tuple(transforms))
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Slot(int, str, "QVariant", result=bool)
+    def setSelectedTransformParam(self, index: int, param: str, value) -> bool:
+        idx = int(index)
+        raw_name = str(param or "")
+        snake = re.sub(r"(?<!^)(?=[A-Z])", "_", raw_name).lower()
+        aliases = {
+            "glyphslant": "glyph_slant_angle",
+            "glyph_slant": "glyph_slant_angle",
+            "glyph_slant_angle": "glyph_slant_angle",
+            "controlpoints": "control_points",
+        }
+        name = aliases.get(snake, snake)
+        if idx == -1 or name == "glyph_slant_angle":
+            self.setSelectedGlyphSlant(value)  # type: ignore[arg-type]
+            return True
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_transform
+            transforms = list(stack.transforms)
+            if not (0 <= idx < len(transforms)):
+                return False
+            transform = transforms[idx]
+            try:
+                if name == "control_points":
+                    updated = transform.with_control_points(value)
+                elif name == "interpolation":
+                    updated = transform.with_value(name, str(value))
+                else:
+                    current = getattr(transform, name)
+                    if isinstance(current, bool):
+                        converted = bool(value)
+                    elif isinstance(current, int):
+                        converted = int(float(value))
+                    elif isinstance(current, float):
+                        converted = float(value)
+                    else:
+                        converted = value
+                    updated = transform.with_value(name, converted)
+            except Exception:
+                return False
+            if updated == transform:
+                return False
+            transforms[idx] = updated
+            blk.text_transform = TextTransformStack(tuple(transforms))
+            return True
+
+        return self._apply_selected(mutate)
+
+    def _selected_grid_index(self, blk: BlockRecord) -> int:
+        for index, transform in enumerate(blk.text_transform):
+            if str(getattr(transform, "transform_type", "")) == "grid":
+                return index
+        return -1
+
+    @Property(int, notify=textPanelChanged)
+    def selectedGridTransformIndex(self) -> int:
+        blk = self._primary_block()
+        return self._selected_grid_index(blk) if blk is not None else -1
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def selectedGridControlPoints(self) -> list[list[float]]:
+        blk = self._primary_block()
+        if blk is None:
+            return []
+        index = self._selected_grid_index(blk)
+        if index < 0:
+            return []
+        transform = blk.text_transform[index]
+        try:
+            normalized = transform.normalized()
+            return [
+                [float(point[0]), float(point[1])]
+                for point in normalized.control_points
+            ]
+        except Exception:
+            return []
+
+    def _parse_grid_points(self, points) -> list[list[float]] | None:
+        try:
+            result = []
+            for point in list(points or []):
+                if not isinstance(point, (list, tuple)) or len(point) < 2:
+                    return None
+                x = float(point[0])
+                y = float(point[1])
+                if not (x == x and y == y) or abs(x) > 1e6 or abs(y) > 1e6:
+                    return None
+                result.append([x, y])
+            return result
+        except (TypeError, ValueError):
+            return None
+
+    @Slot("QVariantList", result=bool)
+    def setSelectedGridControlPoints(self, points) -> bool:
+        parsed = self._parse_grid_points(points)
+        if not parsed:
+            return False
+
+        def mutate(blk: BlockRecord) -> bool:
+            stack = blk.text_transform
+            transforms = list(stack.transforms)
+            index = self._selected_grid_index(blk)
+            if not (0 <= index < len(transforms)):
+                return False
+            transform = transforms[index]
+            try:
+                expected = len(transform.normalized().control_points)
+                if len(parsed) != expected:
+                    return False
+                updated = transform.with_control_points(parsed)
+            except Exception:
+                return False
+            if updated == transform:
+                return False
+            transforms[index] = updated
+            blk.text_transform = TextTransformStack(tuple(transforms))
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Slot(int, float, float, result=bool)
+    def setSelectedGridControlPoint(self, index: int, x: float, y: float) -> bool:
+        point_index = int(index)
+        current = [
+            [float(point[0]), float(point[1])]
+            for point in self.selectedGridControlPoints
+        ]
+        if not (0 <= point_index < len(current)):
+            return False
+        current[point_index] = [float(x), float(y)]
+        return self.setSelectedGridControlPoints(current)
+
+    # ── block bubble / flow shape ────────────────────────────
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBubbleEnabled(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk is not None and blk.bubble is not None)
+
+    @Slot(bool)
+    def setSelectedBubbleEnabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if value:
+                if blk.bubble is not None:
+                    return False
+                blk.bubble = {}
+                return True
+            if blk.bubble is None:
+                return False
+            blk.bubble = None
+            return True
+
+        self._apply_selected(mutate)
+
+    @Property("QVariant", notify=textPanelChanged)
+    def selectedBubblePayload(self):
+        blk = self._primary_block()
+        if blk is None or blk.bubble is None:
+            return None
+        return _json_safe(blk.bubble)
+
+    def _bubble_style(self, blk: BlockRecord) -> BubbleStyle:
+        return BubbleStyle.from_payload(blk.bubble or {})
+
+    def _update_bubble_style(self, mutator) -> bool:
+        def mutate(blk: BlockRecord) -> bool:
+            current = blk.bubble
+            style = BubbleStyle.from_payload(current or {})
+            region = bubble_region(current)
+            new_style, new_region = mutator(style, region)
+            payload = bubble_payload_from(new_style.normalized(), new_region)
+            if payload == current:
+                return False
+            blk.bubble = payload
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Property(str, notify=textPanelChanged)
+    def selectedBubbleShape(self) -> str:
+        blk = self._primary_block()
+        return self._bubble_style(blk).shape if blk is not None else "rect"
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleCorner(self) -> float:
+        blk = self._primary_block()
+        return float(self._bubble_style(blk).corner) if blk is not None else 0.0
+
+    @Property(str, notify=textPanelChanged)
+    def selectedBubbleFill(self) -> str:
+        blk = self._primary_block()
+        return self._bubble_style(blk).fill if blk is not None else "#ffffff"
+
+    @Property(int, notify=textPanelChanged)
+    def selectedBubbleAlpha(self) -> int:
+        blk = self._primary_block()
+        return int(self._bubble_style(blk).alpha) if blk is not None else 255
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBubbleBorder(self) -> bool:
+        blk = self._primary_block()
+        return bool(self._bubble_style(blk).border) if blk is not None else False
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleBorderWidth(self) -> float:
+        blk = self._primary_block()
+        return float(self._bubble_style(blk).border_width) if blk is not None else 4.0
+
+    @Property(str, notify=textPanelChanged)
+    def selectedBubbleBorderColor(self) -> str:
+        blk = self._primary_block()
+        return self._bubble_style(blk).border_color if blk is not None else "#000000"
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBubbleTailEnabled(self) -> bool:
+        blk = self._primary_block()
+        return bool(
+            blk is not None and self._bubble_style(blk).tail is not None
+        )
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleTailAngle(self) -> float:
+        blk = self._primary_block()
+        tail = self._bubble_style(blk).tail if blk is not None else None
+        return float(tail.angle) if tail is not None else 90.0
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleTailLength(self) -> float:
+        blk = self._primary_block()
+        tail = self._bubble_style(blk).tail if blk is not None else None
+        return float(tail.length) if tail is not None else 0.35
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleTailWidth(self) -> float:
+        blk = self._primary_block()
+        tail = self._bubble_style(blk).tail if blk is not None else None
+        return float(tail.width) if tail is not None else 0.32
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBubbleRegionCustom(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk is not None and bubble_region(blk.bubble) is not None)
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleRegionX(self) -> float:
+        blk = self._primary_block()
+        rect = bubble_region(blk.bubble) if blk is not None else None
+        return float(rect.x()) if rect is not None else 0.0
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleRegionY(self) -> float:
+        blk = self._primary_block()
+        rect = bubble_region(blk.bubble) if blk is not None else None
+        return float(rect.y()) if rect is not None else 0.0
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleRegionW(self) -> float:
+        blk = self._primary_block()
+        rect = bubble_region(blk.bubble) if blk is not None else None
+        if rect is not None:
+            return float(rect.width())
+        return float(blk.rect().width()) if blk is not None else 0.0
+
+    @Property(float, notify=textPanelChanged)
+    def selectedBubbleRegionH(self) -> float:
+        blk = self._primary_block()
+        rect = bubble_region(blk.bubble) if blk is not None else None
+        if rect is not None:
+            return float(rect.height())
+        return float(blk.rect().height()) if blk is not None else 0.0
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBubbleHasShape(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk is not None and blk.bubble_shape is not None)
+
+    @Property(bool, notify=textPanelChanged)
+    def selectedBubbleLayout(self) -> bool:
+        blk = self._primary_block()
+        return bool(blk is not None and blk.bubble_layout)
+
+    @Property("QVariant", notify=textPanelChanged)
+    def selectedBubbleShapeData(self):
+        blk = self._primary_block()
+        if blk is None or blk.bubble_shape is None:
+            return None
+        return _json_safe(blk.bubble_shape.to_serializable_dict())
+
+    @Slot(str, "QVariant", result=bool)
+    def setSelectedBubbleParam(self, name: str, value) -> bool:
+        param = re.sub(r"(?<!^)(?=[A-Z])", "_", str(name or "")).lower()
+        aliases = {
+            "tail_enabled": "tail_enabled",
+            "tail_angle": "tail_angle",
+            "tail_length": "tail_length",
+            "tail_width": "tail_width",
+            "border_width": "border_width",
+            "border_color": "border_color",
+        }
+        param = aliases.get(param, param)
+
+        def apply(style: BubbleStyle, region):
+            if param == "shape":
+                shape = str(value or "rect").strip().lower()
+                if shape not in ("rect", "ellipse"):
+                    return style, region
+                return dataclass_replace(style, shape=shape), region
+            if param == "corner":
+                return (
+                    dataclass_replace(
+                        style, corner=max(0.0, _as_float(value, style.corner))
+                    ),
+                    region,
+                )
+            if param == "fill":
+                rgb = parse_effect_color(value)
+                if rgb is None:
+                    return style, region
+                return dataclass_replace(style, fill=_rgb_hex(rgb)), region
+            if param == "alpha":
+                alpha = int(round(_as_float(value, style.alpha)))
+                return (
+                    dataclass_replace(style, alpha=max(0, min(255, alpha))),
+                    region,
+                )
+            if param == "border":
+                return dataclass_replace(style, border=bool(value)), region
+            if param == "border_width":
+                return (
+                    dataclass_replace(
+                        style,
+                        border_width=max(
+                            0.0, _as_float(value, style.border_width)
+                        ),
+                    ),
+                    region,
+                )
+            if param == "border_color":
+                rgb = parse_effect_color(value)
+                if rgb is None:
+                    return style, region
+                return dataclass_replace(style, border_color=_rgb_hex(rgb)), region
+            tail = style.tail
+            if param == "tail_enabled":
+                tail = tail or BubbleTail() if bool(value) else None
+                return dataclass_replace(style, tail=tail), region
+            if param in ("tail_angle", "tail_length", "tail_width"):
+                if tail is None:
+                    tail = BubbleTail()
+                if param == "tail_angle":
+                    tail = dataclass_replace(
+                        tail, angle=_as_float(value, tail.angle) % 360.0
+                    )
+                elif param == "tail_length":
+                    tail = dataclass_replace(
+                        tail,
+                        length=max(0.0, min(2.0, _as_float(value, tail.length))),
+                    )
+                else:
+                    tail = dataclass_replace(
+                        tail,
+                        width=max(0.02, min(1.0, _as_float(value, tail.width))),
+                    )
+                return (
+                    dataclass_replace(style, tail=tail.normalized()),
+                    region,
+                )
+            return style, region
+
+        return self._update_bubble_style(apply)
+
+    @Slot(bool, float, float, float, float, result=bool)
+    def setSelectedBubbleRegion(
+        self, custom: bool, x: float, y: float, width: float, height: float
+    ) -> bool:
+        is_custom = bool(custom)
+        rx = _as_float(x)
+        ry = _as_float(y)
+        rw = _as_float(width)
+        rh = _as_float(height)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.bubble is None:
+                return False
+            payload = copy.deepcopy(blk.bubble)
+            if is_custom:
+                if rw < 1.0 or rh < 1.0:
+                    return False
+                payload["region"] = [
+                    round(rx, 2), round(ry, 2), round(rw, 2), round(rh, 2)
+                ]
+            else:
+                if "region" not in payload:
+                    return False
+                payload.pop("region", None)
+            normalized = normalize_bubble_payload(payload)
+            if normalized == blk.bubble:
+                return False
+            blk.bubble = normalized
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Slot(bool, result=bool)
+    def setSelectedBubbleLayout(self, enabled: bool) -> bool:
+        value = bool(enabled)
+
+        def mutate(blk: BlockRecord) -> bool:
+            if value and blk.bubble_shape is None:
+                return False
+            if blk.bubble_layout == value:
+                return False
+            blk.bubble_layout = value
+            return True
+
+        return self._apply_selected(mutate)
+
+    @Slot(result=bool)
+    def clearSelectedBubbleShape(self) -> bool:
+        def mutate(blk: BlockRecord) -> bool:
+            if blk.bubble_shape is None and not blk.bubble_layout and blk.bubble_group is None:
+                return False
+            blk.bubble_shape = None
+            blk.bubble_layout = False
+            blk.bubble_group = None
+            return True
+
+        return self._apply_selected(mutate)
+
+    # ── drawing panel state ───────────────────────────────────
+
+    @Property(str, notify=drawingStateChanged)
+    def drawingTool(self) -> str:
+        return self._drawing_tool
+
+    @Slot(str)
+    def setDrawingTool(self, tool: str) -> None:
+        value = str(tool or "hand")
+        if value not in ("hand", "inpaint", "rect", "ai", "eraser"):
+            value = "hand"
+        if value == self._drawing_tool:
+            return
+        self._drawing_tool = value
+        try:
+            pcfg.drawpanel.current_tool = {
+                "hand": 0,
+                "inpaint": 1,
+                "eraser": 1,
+                "ai": 2,
+                "rect": 3,
+            }.get(value, 0)
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+        self._set_status(f"drawing tool: {value}")
+
+    @Property(int, notify=drawingStateChanged)
+    def maskOpacity(self) -> int:
+        return self._mask_opacity
+
+    @Slot(int)
+    def setMaskOpacity(self, opacity: int) -> None:
+        value = max(0, min(100, int(opacity)))
+        if value == self._mask_opacity:
+            return
+        self._mask_opacity = value
+        try:
+            pcfg.mask_transparency = value / 100.0
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+        self.repaintRequested.emit()
+
+    @Property(str, notify=drawingStateChanged)
+    def maskColor(self) -> str:
+        return self._mask_color
+
+    @Slot("QVariant")
+    def setMaskColor(self, color) -> None:
+        parsed = _parse_color_value(color)
+        if parsed is None:
+            return
+        value = _rgb_hex(parsed)
+        if value == self._mask_color:
+            return
+        self._mask_color = value
+        self._mask_revision += 1
+        self.drawingStateChanged.emit()
+        self.maskChanged.emit()
+
+    @Property(float, notify=drawingStateChanged)
+    def brushSize(self) -> float:
+        return self._brush_size
+
+    @Slot(float)
+    def setBrushSize(self, size: float) -> None:
+        value = max(1.0, min(1000.0, float(size)))
+        if abs(value - self._brush_size) < 0.01:
+            return
+        self._brush_size = value
+        try:
+            pcfg.drawpanel.inpainter_width = value
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+
+    @Property(str, notify=drawingStateChanged)
+    def brushShape(self) -> str:
+        return self._brush_shape
+
+    @Slot(str)
+    def setBrushShape(self, shape: str) -> None:
+        value = str(shape or "circle").lower()
+        value = "rect" if value in ("rect", "rectangle", "square") else "circle"
+        if value == self._brush_shape:
+            return
+        self._brush_shape = value
+        try:
+            pcfg.drawpanel.inpainter_shape = 1 if value == "rect" else 0
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+
+    @Property(int, notify=maskChanged)
+    def maskRevision(self) -> int:
+        return self._mask_revision
+
+    # ── interactive canvas inpainting ─────────────────────────
+
+    @Property(bool, notify=inpaintStateChanged)
+    def inpaintBusy(self) -> bool:
+        return self._inpaint_busy
+
+    def _set_inpaint_busy(self, busy: bool) -> None:
+        busy = bool(busy)
+        if busy == self._inpaint_busy:
+            return
+        self._inpaint_busy = busy
+        self.inpaintStateChanged.emit()
+
+    @Property(bool, notify=drawingStateChanged)
+    def rectAutoInpaint(self) -> bool:
+        return self._rect_auto
+
+    @Slot(bool)
+    def setRectAutoInpaint(self, enabled: bool) -> None:
+        value = bool(enabled)
+        if value == self._rect_auto:
+            return
+        self._rect_auto = value
+        try:
+            pcfg.drawpanel.rectool_auto = value
+            if self._persist:
+                save_config()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+
+    @Slot(bool)
+    def setAutoInpaintEnabled(self, enabled: bool) -> None:
+        """Test/demo seam; interactive auto-inpaint is enabled by default."""
+        self._auto_inpaint_enabled = bool(enabled)
+
+    def _disconnect_inpaint_bridge(self, bridge) -> None:
+        if bridge is None or not self._inpaint_bridge_connected:
+            return
+        for signal_name, handler in (
+            ("finished", self._on_inpaint_bridge_finished),
+            ("logMessage", self._on_inpaint_bridge_log),
+        ):
+            signal = getattr(bridge, signal_name, None)
+            if signal is None:
+                continue
+            try:
+                signal.disconnect(handler)
+            except Exception:
+                pass
+
+    def _bind_inpaint_bridge(self, bridge) -> None:
+        if bridge is None:
+            return
+        self._inpaint_bridge = bridge
+        self._inpaint_bridge_connected = False
+        for signal_name, handler in (
+            ("finished", self._on_inpaint_bridge_finished),
+            ("logMessage", self._on_inpaint_bridge_log),
+        ):
+            signal = getattr(bridge, signal_name, None)
+            if signal is None:
+                continue
+            try:
+                signal.connect(handler)
+            except Exception:
+                pass
+        self._inpaint_bridge_connected = True
+
+    @Slot(QObject)
+    def setInpaintBridge(self, bridge: QObject | None) -> None:
+        """Replace the repair bridge (tests/demo); None restores the real one."""
+        self._disconnect_inpaint_bridge(getattr(self, "_inpaint_bridge", None))
+        if bridge is None:
+            self._bind_inpaint_bridge(InpaintBridge(self))
+            return
+        self._bind_inpaint_bridge(bridge)
+
+    @Slot(str)
+    def _on_inpaint_bridge_log(self, message: str) -> None:
+        # Worker logs are diagnostic only; never show them in the status toast.
+        return None
+
+    @Slot(object)
+    def _on_inpaint_bridge_finished(self, payload) -> None:
+        data = payload if isinstance(payload, dict) else {}
+        pending = self._pending_inpaint
+        self._pending_inpaint = None
+        self._set_inpaint_busy(False)
+        if pending is None:
+            return
+        if not data.get("ok"):
+            error = str(data.get("error") or "Inpainting failed")
+            self._set_status(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+                + (f": {error}" if error else "")
+            )
+            return
+        result = data.get("result")
+        try:
+            self._apply_inpaint_result(
+                pending, result if isinstance(result, dict) else {}
+            )
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+                + f": {exc}"
+            )
+
+    @Slot(bool, bool, result=bool)
+    def finishMaskPaint(self, erase: bool, _is_rect: bool) -> bool:
+        """Called after the canvas commits a mask stroke/box (auto-inpaint hook)."""
+        if not self._auto_inpaint_enabled or bool(erase):
+            return False
+        if self._inpaint_busy:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "A repair is still in progress. Please wait."
+                )
+            )
+            return False
+        info = self._last_mask_paint
+        if not isinstance(info, dict):
+            return False
+        if info.get("page_name") != self._current_page_name():
+            return False
+        tool = self._drawing_tool
+        if tool == "inpaint":
+            mode = "brush"
+        elif tool == "rect":
+            if not self._rect_auto:
+                return False
+            mode = "rect"
+        elif tool == "ai":
+            mode = "ai"
+        else:
+            return False
+        return self._trigger_mask_inpaint(info, mode)
+
+    @Slot(result=bool)
+    def inpaintCurrentMask(self) -> bool:
+        """Manually repair the bounding box of the current page's mask."""
+        if self._inpaint_busy:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "A repair is still in progress. Please wait."
+                )
+            )
+            return False
+        if not (self._pages and 0 <= self._page_index < len(self._pages)):
+            return False
+        page = self._pages[self._page_index]
+        mask = self._page_mask_numpy(page)
+        if mask is None:
+            self._set_status(
+                QCoreApplication.translate("DrawingPanel", "No mask to inpaint")
+            )
+            return False
+        try:
+            import numpy as np
+
+            ys, xs = np.nonzero(mask > 127)
+        except Exception:
+            return False
+        if xs.size == 0:
+            self._set_status(
+                QCoreApplication.translate("DrawingPanel", "No mask to inpaint")
+            )
+            return False
+        x1, y1 = int(xs.min()), int(ys.min())
+        x2, y2 = int(xs.max()) + 1, int(ys.max()) + 1
+        cursor_mask = np.ascontiguousarray(mask[y1:y2, x1:x2])
+        mode = "ai" if self._drawing_tool == "ai" else (
+            "rect" if self._drawing_tool == "rect" else "brush"
+        )
+        return self._trigger_mask_inpaint(
+            {
+                "page_name": page.name,
+                "stroke_mask": cursor_mask,
+                "rect": [x1, y1, x2, y2],
+                "command": None,
+                "before": None,
+                "after": None,
+                "erase": False,
+            },
+            mode,
+        )
+
+    def _trigger_mask_inpaint(self, info: dict, mode: str) -> bool:
+        if self._inpaint_busy:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "A repair is still in progress. Please wait."
+                )
+            )
+            return False
+        if not self._directory:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "No project or image is open. Open a project first."
+                )
+            )
+            return False
+        page = next(
+            (p for p in self._pages if p.name == str(info.get("page_name") or "")),
+            None,
+        )
+        if page is None:
+            return False
+        rect = info.get("rect")
+        stroke_mask = info.get("stroke_mask")
+        if (
+            not isinstance(rect, (list, tuple))
+            or len(rect) < 4
+            or stroke_mask is None
+        ):
+            return False
+        base_path = Path(page.base_path or page.original_path)
+        if not base_path.is_file():
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "No project or image is open. Open a project first."
+                )
+            )
+            return False
+        x1, y1, x2, y2 = (int(v) for v in list(rect)[:4])
+        if x2 <= x1 or y2 <= y1:
+            return False
+        mask_image = self._array_to_gray_qimage(stroke_mask)
+        mask_bytes = self._qimage_to_png_bytes(mask_image)
+        if not mask_bytes:
+            self._set_status(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+            )
+            return False
+        try:
+            config_snapshot = json.loads(json_dump_program_config(pcfg))
+        except Exception:
+            config_snapshot = {}
+        engine_name = (
+            "LLMInpaint"
+            if mode == "ai"
+            else str(getattr(pcfg.module, "inpainter", "") or "")
+        )
+        job = {
+            "config_data": config_snapshot,
+            "base_image_path": str(base_path),
+            "page_name": page.name,
+            "rect": [x1, y1, x2, y2],
+            "mask_png_b64": base64.b64encode(mask_bytes).decode("ascii"),
+            "mode": mode,
+            "inpainter": engine_name,
+        }
+        before_mask = info.get("before")
+        after_mask = info.get("after")
+        self._pending_inpaint = {
+            "page_name": page.name,
+            "mode": mode,
+            "rect": [x1, y1, x2, y2],
+            "base_path": str(base_path),
+            "mask_command": info.get("command"),
+            "mask_before": before_mask.copy() if isinstance(before_mask, QImage) else None,
+            "mask_after": after_mask.copy() if isinstance(after_mask, QImage) else None,
+        }
+        self._set_inpaint_busy(True)
+        self._set_status(
+            QCoreApplication.translate("DrawingPanel", "Inpainting...")
+        )
+        bridge = self._inpaint_bridge
+        try:
+            started = bool(bridge.run(job))
+        except Exception as exc:
+            started = False
+            self._error = str(exc)
+        if not started:
+            self._pending_inpaint = None
+            self._set_inpaint_busy(False)
+            self._set_status(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+            )
+            return False
+        return True
+
+    def _apply_inpaint_result(self, pending: dict, result: dict) -> None:
+        rect_raw = result.get("rect")
+        if not isinstance(rect_raw, (list, tuple)) or len(rect_raw) < 4:
+            raise ValueError("Inpaint worker returned no rect")
+        x1, y1, x2, y2 = (int(round(float(v))) for v in list(rect_raw)[:4])
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("Inpaint worker returned an empty rect")
+        crop_b64 = str(result.get("crop_png_b64") or "")
+        crop_bytes = base64.b64decode(crop_b64)
+        crop = QImage()
+        if not crop.loadFromData(crop_bytes, "PNG"):
+            raise ValueError("Inpaint worker returned an unreadable crop")
+        page = next(
+            (p for p in self._pages if p.name == str(pending.get("page_name") or "")),
+            None,
+        )
+        if page is None or not self._directory:
+            raise ValueError("Project page is no longer available")
+        base_path = Path(page.base_path or page.original_path)
+        base_image = QImage(str(base_path))
+        if base_image.isNull():
+            cached = self.cached_page_image(
+                "base", self._page_index_by_name(page.name)
+            )
+            if cached is not None:
+                base_image = cached
+        if base_image.isNull():
+            raise ValueError("Failed to read the current page image")
+
+        target_rel = f"inpainted/{Path(page.name).stem}.png"
+        target = Path(self._directory) / target_rel
+        before_bytes = target.read_bytes() if target.is_file() else None
+        before_base = str(page.base_path or page.original_path)
+
+        composed = base_image.convertToFormat(QImage.Format.Format_ARGB32)
+        painter = QPainter(composed)
+        try:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.drawImage(
+                QRectF(x1, y1, x2 - x1, y2 - y1),
+                crop.convertToFormat(QImage.Format.Format_ARGB32),
+                QRectF(0, 0, crop.width(), crop.height()),
+            )
+        finally:
+            painter.end()
+        after_bytes = self._qimage_to_png_bytes(composed)
+        if not after_bytes:
+            raise ValueError("Failed to encode the repaired image")
+
+        mask_command = pending.get("mask_command")
+        combine_mask = (
+            mask_command is not None
+            and bool(self._undo_stack)
+            and self._undo_stack[-1] is mask_command
+        )
+        if combine_mask:
+            self._undo_stack.pop()
+        command = _InpaintCommand(
+            "inpaint",
+            [(page.name, before_bytes, after_bytes, before_base, str(target), target_rel)],
+            label=QCoreApplication.translate("UndoCommand", "Inpaint"),
+            mask_page_name=str(pending.get("page_name") or "") if combine_mask else "",
+            mask_before=pending.get("mask_before") if combine_mask else None,
+            mask_after=pending.get("mask_after") if combine_mask else None,
+        )
+        self._push_undo_command(command)
+        self._apply_inpaint_command(command, use_before=False)
+        self._last_mask_paint = None
+        self._set_status(
+            QCoreApplication.translate("DrawingPanel", "Inpainting finished")
+        )
+
+    # ── Photoshop external editing ─────────────────────────────
+
+    @staticmethod
+    def _find_photoshop_path_registry() -> str | None:
+        try:
+            import winreg
+        except ImportError:
+            return None
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Photoshop.exe",
+            ) as key:
+                path = winreg.QueryValue(key, None)
+                if path and Path(path).exists():
+                    return str(Path(path))
+        except OSError:
+            pass
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Adobe\Photoshop") as key:
+                versions = []
+                index = 0
+                while True:
+                    try:
+                        versions.append(winreg.EnumKey(key, index))
+                        index += 1
+                    except OSError:
+                        break
+                versions.sort(reverse=True)
+                for version in versions:
+                    try:
+                        with winreg.OpenKey(key, f"{version}\\ApplicationPath") as vkey:
+                            path = winreg.QueryValue(vkey, None)
+                            if path and Path(path).exists():
+                                return str(Path(path))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return None
+
+    def _launch_detached_program(self, program: str, args: list[str]) -> bool:
+        return bool(QProcess.startDetached(program, list(args)))
+
+    @staticmethod
+    def _qimage_to_png_bytes(image: QImage) -> bytes:
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        ok = image.save(buffer, "PNG")
+        data = bytes(buffer.data()) if ok else b""
+        buffer.close()
+        return data
+
+    def _cached_base_png_bytes(self, page_index: int) -> bytes | None:
+        image = self.cached_page_image("base", page_index)
+        if image is None or image.isNull():
+            return None
+        data = self._qimage_to_png_bytes(image)
+        return data or None
+
+    @Slot(result=bool)
+    def editInPhotoshop(self) -> bool:
+        return self.edit_in_photoshop()
+
+    def edit_in_photoshop(self) -> bool:
+        proj_ok = (
+            self._pages
+            and 0 <= self._page_index < len(self._pages)
+            and self._directory
+            and bool(self._pages[self._page_index].original_path)
+        )
+        if not proj_ok:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "No project or image is open. Open a project first."
+                )
+            )
+            return False
+        page = self._pages[self._page_index]
+        photoshop_path = str(getattr(pcfg.drawpanel, "photoshop_path", "") or "")
+        if not photoshop_path or not Path(photoshop_path).exists():
+            found = self._find_photoshop_path_registry()
+            if found:
+                photoshop_path = found
+                pcfg.drawpanel.photoshop_path = found
+                if self._persist:
+                    try:
+                        save_config()
+                    except Exception:
+                        pass
+            else:
+                self._set_status(
+                    QCoreApplication.translate(
+                        "DrawingPanel",
+                        "Photoshop was not found.\n\nPlease set the path in:\nSettings → App → Photoshop Path",
+                    )
+                )
+                return False
+        source_path = Path(page.base_path) if page.base_path else Path(page.original_path)
+        if not source_path.is_file():
+            source_path = Path(page.original_path)
+        image = QImage(str(source_path))
+        if image.isNull():
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "Failed to read the edited image file."
+                )
+            )
+            return False
+        inpainted_dir = Path(self._directory) / "inpainted"
+        try:
+            inpainted_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(f"Failed to prepare Photoshop image: {exc}")
+            return False
+        png_path = inpainted_dir / f"{Path(page.name).stem}.png"
+        if not image.save(str(png_path), "PNG"):
+            self._set_status(f"Failed to write Photoshop image: {png_path}")
+            return False
+        if not self._launch_detached_program(photoshop_path, [str(png_path)]):
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel",
+                    "Failed to launch Photoshop. Please check the path in Settings.",
+                )
+            )
+            return False
+        self._set_status(
+            QCoreApplication.translate("DrawingPanel", "Edit in Photoshop")
+        )
+        return True
+
+    @Slot(result=bool)
+    def refreshFromPhotoshop(self) -> bool:
+        return self.refresh_from_photoshop()
+
+    def refresh_from_photoshop(self) -> bool:
+        if not (
+            self._pages
+            and 0 <= self._page_index < len(self._pages)
+            and self._directory
+        ):
+            return False
+        page = self._pages[self._page_index]
+        png_path = Path(self._directory) / "inpainted" / f"{Path(page.name).stem}.png"
+        if not png_path.is_file():
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel",
+                    "No edited image found. Please save your changes in Photoshop first.",
+                )
+            )
+            return False
+        edited = QImage(str(png_path))
+        if edited.isNull():
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "Failed to read the edited image file."
+                )
+            )
+            return False
+        width, height = int(page.width or 0), int(page.height or 0)
+        if width <= 0 or height <= 0:
+            original = QImage(str(page.original_path))
+            width, height = original.width(), original.height()
+        if edited.width() != width or edited.height() != height:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel",
+                    "Image dimensions changed. Please undo in Photoshop and save again with the original dimensions.",
+                )
+            )
+            return False
+        target_rel = f"inpainted/{png_path.name}"
+        old_base = str(page.base_path or page.original_path)
+        old_path = Path(old_base)
+        before_bytes: bytes | None
+        try:
+            same_target = os.path.normcase(os.path.abspath(str(old_path))) == os.path.normcase(
+                os.path.abspath(str(png_path))
+            )
+        except Exception:
+            same_target = False
+        if old_path.is_file() and not same_target:
+            try:
+                before_bytes = old_path.read_bytes()
+            except Exception:
+                before_bytes = None
+        elif same_target:
+            before_bytes = self._cached_base_png_bytes(self._page_index)
+        else:
+            before_bytes = None
+        after_bytes = self._qimage_to_png_bytes(edited)
+        if not after_bytes:
+            self._set_status(
+                QCoreApplication.translate(
+                    "DrawingPanel", "Failed to read the edited image file."
+                )
+            )
+            return False
+        command = _InpaintCommand(
+            "photoshop",
+            [
+                (
+                    page.name,
+                    before_bytes,
+                    after_bytes,
+                    old_base,
+                    str(png_path),
+                    target_rel,
+                )
+            ],
+            label=QCoreApplication.translate("DrawingPanel", "Refresh from Photoshop"),
+        )
+        self._push_undo_command(command)
+        self._apply_inpaint_command(command, use_before=False)
+        self._set_status(
+            QCoreApplication.translate("DrawingPanel", "Refresh from Photoshop")
+        )
+        return True
+
+    @Property(str, notify=maskChanged)
+    def maskImageUrl(self) -> str:
+        if not self._pages or self._page_index < 0:
+            return ""
+        return (
+            f"image://mask/{self._page_index}/{self._mask_revision}/"
+            f"{self._mask_color.lstrip('#')}"
+        )
+
+    @Property(str, notify=maskChanged)
+    def currentMaskPath(self) -> str:
+        if not (0 <= self._page_index < len(self._pages)):
+            return ""
+        return str(self._mask_path_for(self._pages[self._page_index]))
+
+    @Property(str, notify=statusChanged)
+    def importMessage(self) -> str:
+        return self._last_import_message
+
+    # ── global search ─────────────────────────────────────────
+
+    @Property(str, notify=searchChanged)
+    def searchQuery(self) -> str:
+        return self._search_query
+
+    @Property(int, notify=searchChanged)
+    def searchRevision(self) -> int:
+        return self._search_revision
+
+    @Property(int, notify=searchChanged)
+    def searchResultCount(self) -> int:
+        return len(self._search_results)
+
+    @Property(str, notify=searchChanged)
+    def searchScope(self) -> str:
+        return self._search_scope
+
+    @Property(int, notify=searchFocusChanged)
+    def searchFocusRevision(self) -> int:
+        return self._search_focus_revision
+
+    def _open_search_panel(self, scope: str) -> None:
+        scope = "page" if str(scope) == "page" else "global"
+        panel_changed = False
+        if not self._search_panel_visible:
+            self._search_panel_visible = True
+            panel_changed = True
+        if self._page_list_visible:
+            self._page_list_visible = False
+            panel_changed = True
+        if panel_changed:
+            self.leftPanelChanged.emit()
+        if scope != self._search_scope or scope == "page":
+            self._search_scope = scope
+            self._search_results = self._compute_search(self._search_query)
+            self._search_revision += 1
+            self.searchChanged.emit()
+        self._search_focus_revision += 1
+        self.searchFocusChanged.emit()
+
+    @Slot(str)
+    def openSearchScope(self, scope: str) -> None:
+        self._open_search_panel(scope)
+
+    @Slot(result="QVariantList")
+    def searchResults(self) -> list[dict]:
+        return list(self._search_results)
+
+    def _compute_search(self, query: str) -> list[dict]:
+        needle = str(query or "").strip().casefold()
+        if not needle:
+            return []
+        results: list[dict] = []
+        page_scope = self._search_scope == "page"
+        for page_index, page in enumerate(self._pages):
+            if page_scope and page_index != self._page_index:
+                continue
+            for order, blk in enumerate(page.blocks, start=1):
+                source = _source_text_from_lines(blk.source_lines)
+                translation = blk.translation or ""
+                source_hit = needle in source.casefold()
+                translation_hit = needle in translation.casefold()
+                if not (source_hit or translation_hit):
+                    continue
+                if source_hit and translation_hit:
+                    field_name = "both"
+                elif source_hit:
+                    field_name = "source"
+                else:
+                    field_name = "translation"
+                results.append(
+                    {
+                        "pageIndex": page_index,
+                        "pageName": page.name,
+                        "blockId": blk.bid,
+                        "order": order,
+                        "source": source.replace("\n", " ")[:160],
+                        "translation": translation.replace("\n", " ")[:160],
+                        "matchField": field_name,
+                    }
+                )
+        return results
+
+    @Slot(str)
+    def setSearchQuery(self, query: str) -> None:
+        value = str(query or "")
+        self._search_query = value
+        self._search_results = self._compute_search(value)
+        self._search_revision += 1
+        self.searchChanged.emit()
+
+    @Slot(str, result=int)
+    def searchText(self, query: str) -> int:
+        self.setSearchQuery(query)
+        return len(self._search_results)
+
+    @Slot()
+    def refreshSearch(self) -> None:
+        self._search_results = self._compute_search(self._search_query)
+        self._search_revision += 1
+        self.searchChanged.emit()
+
+    @Slot(int, int)
+    def openSearchResult(self, page_index: int, block_id: int) -> bool:
+        page_index = int(page_index)
+        block_id = int(block_id)
+        if not (0 <= page_index < len(self._pages)):
+            return False
+        if page_index != self._page_index:
+            self._select_page(page_index)
+        blk = self._find_block(block_id)
+        if blk is None:
+            return False
+        self._set_selection({block_id})
+        self._set_status(f"Selected block {block_id + 1} on {self._pages[page_index].name}")
+        return True
+
+    @Slot(int)
+    def activateSearchResult(self, index: int) -> bool:
+        index = int(index)
+        if not (0 <= index < len(self._search_results)):
+            return False
+        result = self._search_results[index]
+        return self.openSearchResult(result["pageIndex"], result["blockId"])
 
     # ── canvas selection / geometry commits ───────────────────
 
@@ -1399,6 +6520,7 @@ class MainWindowController(QObject):
         self._blocks_model.notify_all()
         self.selectionChanged.emit()
         self.selectedBlockCountChanged.emit()
+        self.textPanelChanged.emit()
         self.repaintRequested.emit()
 
     @Slot(int, result="QVariantList")
@@ -1416,27 +6538,33 @@ class MainWindowController(QObject):
 
     @Slot(float, float)
     def commitBlockMove(self, dx: float, dy: float) -> None:
-        """Commit a finished drag.  This is the future undo-stack push point."""
+        """Commit a finished drag as one undoable geometry transaction."""
         dx = float(dx)
         dy = float(dy)
         if not self._selected or (abs(dx) < 1e-6 and abs(dy) < 1e-6):
             return
-        before = []
+        entries: list[tuple[int, list[float], list[float]]] = []
         for blk in self.current_blocks():
             if blk.bid in self._selected:
-                before.append((blk.bid, list(blk.xyxy)))
-                blk.xyxy = [blk.xyxy[0] + dx, blk.xyxy[1] + dy, blk.xyxy[2] + dx, blk.xyxy[3] + dy]
+                before = list(blk.xyxy)
+                after = [before[0] + dx, before[1] + dy, before[2] + dx, before[3] + dy]
+                blk.xyxy = after
                 blk.dirty = True
+                entries.append((blk.bid, before, list(after)))
                 self._blocks_model.notify_block(blk)
-        if before:
+        if entries:
+            self._push_geometry_command(
+                _GeometryCommand("move", self._current_page_name(), entries)
+            )
             self._mark_unsaved()
+            self._refresh_page_dirty()
             self.blocksChanged.emit()
             self.repaintRequested.emit()
             self.geometryCommitted.emit("move")
 
     @Slot(int, float, float, float, float)
     def resizeBlock(self, bid: int, x: float, y: float, w: float, h: float) -> None:
-        """Commit a finished resize.  Undo-stack hook mirrors commitBlockMove."""
+        """Commit a finished resize as one undoable geometry transaction."""
         blk = self._find_block(bid)
         if blk is None:
             return
@@ -1446,13 +6574,397 @@ class MainWindowController(QObject):
         y2 = y1 + max(4.0, float(h))
         if [x1, y1, x2, y2] == blk.xyxy:
             return
-        blk.xyxy = [x1, y1, x2, y2]
+        before = list(blk.xyxy)
+        after = [x1, y1, x2, y2]
+        blk.xyxy = after
         blk.dirty = True
         self._blocks_model.notify_block(blk)
+        self._push_geometry_command(
+            _GeometryCommand("resize", self._current_page_name(), [(bid, before, after)])
+        )
         self._mark_unsaved()
+        self._refresh_page_dirty()
         self.blocksChanged.emit()
         self.repaintRequested.emit()
         self.geometryCommitted.emit("resize")
+
+    def _current_page_name(self) -> str:
+        if 0 <= self._page_index < len(self._pages):
+            return self._pages[self._page_index].name
+        return ""
+
+    def _push_geometry_command(self, command: _GeometryCommand) -> None:
+        self._push_undo_command(command)
+
+    def _push_undo_command(self, command) -> None:
+        if self._saved_history_index > len(self._undo_stack):
+            self._saved_history_index = -1
+        self._undo_stack.append(command)
+        self._redo_stack.clear()
+        self.undoStateChanged.emit()
+
+    @Property(bool, notify=undoStateChanged)
+    def canUndo(self) -> bool:
+        return bool(self._undo_stack)
+
+    @Property(bool, notify=undoStateChanged)
+    def canRedo(self) -> bool:
+        return bool(self._redo_stack)
+
+    @Property("QVariantList", notify=undoStateChanged)
+    def historyEntries(self) -> list[dict]:
+        entries: list[dict] = []
+        states: list[tuple[object, bool]] = [
+            (command, True) for command in self._undo_stack
+        ]
+        states.extend((command, False) for command in reversed(self._redo_stack))
+        position = 0
+        last_page: str | None = None
+        for command, applied in states:
+            position += 1
+            page = _command_page_name(command) or "—"
+            if page != last_page:
+                entries.append(
+                    {
+                        "index": 0,
+                        "label": page,
+                        "kind": "header",
+                        "applied": True,
+                        "header": True,
+                        "page": page,
+                        "saved": False,
+                    }
+                )
+                last_page = page
+            entries.append(
+                {
+                    "index": position,
+                    "label": _command_label(command),
+                    "kind": str(getattr(command, "kind", "") or ""),
+                    "applied": applied,
+                    "header": False,
+                    "page": page,
+                    "saved": bool(
+                        self._saved_history_index >= 0
+                        and position == self._saved_history_index
+                    ),
+                }
+            )
+        return entries
+
+    @Property(int, notify=undoStateChanged)
+    def currentHistoryIndex(self) -> int:
+        return len(self._undo_stack)
+
+    @Property(int, notify=undoStateChanged)
+    def historyCount(self) -> int:
+        return len(self._undo_stack) + len(self._redo_stack)
+
+    @Slot(int)
+    def jumpHistory(self, index: int) -> bool:
+        target = max(0, min(int(index), len(self._undo_stack) + len(self._redo_stack)))
+        while len(self._undo_stack) > target:
+            if not self._undo_stack:
+                break
+            command = self._undo_stack.pop()
+            self._apply_command(command, use_before=True)
+            self._redo_stack.append(command)
+            self.undoStateChanged.emit()
+        while len(self._undo_stack) < target:
+            if not self._redo_stack:
+                break
+            command = self._redo_stack.pop()
+            self._apply_command(command, use_before=False)
+            self._undo_stack.append(command)
+            self.undoStateChanged.emit()
+        return len(self._undo_stack) == target
+
+    def _apply_text_entries(
+        self, command: _TextCommand, *, use_before: bool
+    ) -> None:
+        page_names = {entry[0] for entry in command.entries}
+        page_names.update(entry[0] for entry in command.geometry)
+        if len(page_names) == 1:
+            page_name = next(iter(page_names))
+            page_index = next(
+                (i for i, page in enumerate(self._pages) if page.name == page_name),
+                -1,
+            )
+            if page_index < 0:
+                return
+            if page_index != self._page_index:
+                self._select_page(page_index)
+        changed_any = False
+        for page_name, bid, before, after in command.entries:
+            page = next((p for p in self._pages if p.name == page_name), None)
+            if page is None:
+                continue
+            blk = next((b for b in page.blocks if b.bid == bid), None)
+            if blk is None:
+                continue
+            _restore_block_snapshot(blk, before if use_before else after)
+            blk.dirty = True
+            changed_any = True
+            if page.name == self._current_page_name():
+                self._blocks_model.notify_block(blk)
+        for page_name, bid, before_xy, after_xy in command.geometry:
+            page = next((p for p in self._pages if p.name == page_name), None)
+            if page is None:
+                continue
+            blk = next((b for b in page.blocks if b.bid == bid), None)
+            if blk is None:
+                continue
+            blk.xyxy = list(before_xy if use_before else after_xy)
+            blk.dirty = True
+            changed_any = True
+            if page.name == self._current_page_name():
+                self._blocks_model.notify_block(blk)
+        if not changed_any:
+            return
+        self._invalidate_text_texture()
+        self._mark_unsaved()
+        self._refresh_page_dirty()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        self.textPanelChanged.emit()
+        self._refresh_search_after_edit()
+
+    def _apply_mask_command(
+        self, command: _MaskCommand, *, use_before: bool
+    ) -> None:
+        page_index = next(
+            (i for i, page in enumerate(self._pages) if page.name == command.page_name),
+            -1,
+        )
+        if page_index < 0:
+            return
+        if page_index != self._page_index:
+            self._select_page(page_index)
+        page = self._pages[page_index]
+        image = command.before if use_before else command.after
+        page.mask_image = image.copy().convertToFormat(
+            QImage.Format.Format_Grayscale8
+        )
+        self._mask_revision += 1
+        if self._directory:
+            self._persist_page_mask(page)
+        self._mark_unsaved()
+        self.maskChanged.emit()
+        self.repaintRequested.emit()
+
+    def _apply_geometry_entries(
+        self, command: _GeometryCommand, *, use_before: bool
+    ) -> None:
+        page_groups = [(command.page_name, command.entries)] + list(command.other_pages)
+        page_groups = [(name, entries) for name, entries in page_groups if entries]
+        if not page_groups:
+            return
+        if len(page_groups) == 1:
+            page_index = next(
+                (i for i, page in enumerate(self._pages) if page.name == page_groups[0][0]),
+                -1,
+            )
+            if page_index < 0:
+                return
+            if page_index != self._page_index:
+                self._select_page(page_index)
+        current_name = self._current_page_name()
+        changed_any = False
+        for page_name, entries in page_groups:
+            page = next((p for p in self._pages if p.name == page_name), None)
+            if page is None:
+                continue
+            by_id = {blk.bid: blk for blk in page.blocks}
+            for bid, before, after in entries:
+                blk = by_id.get(bid)
+                if blk is None:
+                    continue
+                blk.xyxy = list(before if use_before else after)
+                blk.dirty = True
+                changed_any = True
+                if page_name == current_name:
+                    self._blocks_model.notify_block(blk)
+        if changed_any:
+            self._mark_unsaved()
+            self._refresh_page_dirty()
+            self.blocksChanged.emit()
+            self.repaintRequested.emit()
+
+    def _selection_ids(self) -> set[int]:
+        return set(self._selected)
+
+    def _sync_selection_after_structure_change(self, page: PageData) -> None:
+        if page.name != self._current_page_name():
+            return
+        valid = {blk.bid for blk in page.blocks}
+        removed = self._selected - valid
+        if removed:
+            self._selected &= valid
+            self.selectionChanged.emit()
+            self.selectedBlockCountChanged.emit()
+            self.textPanelChanged.emit()
+        for blk in page.blocks:
+            blk.selected = blk.bid in self._selected
+
+    def _apply_blocks_command(
+        self, command: _BlocksCommand, *, use_before: bool
+    ) -> None:
+        changed_any = False
+        current_name = self._current_page_name()
+        for page_name, before_blocks, before_raw, after_blocks, after_raw in command.pages:
+            page = next((p for p in self._pages if p.name == page_name), None)
+            if page is None:
+                continue
+            page.blocks = copy.deepcopy(before_blocks if use_before else after_blocks)
+            page.raw_blocks = copy.deepcopy(before_raw if use_before else after_raw)
+            for blk in page.blocks:
+                blk.dirty = True
+            changed_any = True
+            if page_name == current_name:
+                self._blocks_model.set_blocks(page.blocks)
+                self._sync_selection_after_structure_change(page)
+        if not changed_any:
+            return
+        self._invalidate_text_texture()
+        self._mark_unsaved()
+        self._refresh_page_dirty()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        self.textPanelChanged.emit()
+        self._refresh_search_after_edit()
+
+    def _apply_order_command(
+        self, command: _OrderCommand, *, use_before: bool
+    ) -> None:
+        page = next((p for p in self._pages if p.name == command.page_name), None)
+        if page is None:
+            return
+        ids = command.before_ids if use_before else command.after_ids
+        by_id = {blk.bid: blk for blk in page.blocks}
+        raw_by_bid = {}
+        for i, blk in enumerate(page.blocks):
+            raw = (
+                page.raw_blocks[i]
+                if i < len(page.raw_blocks) and isinstance(page.raw_blocks[i], dict)
+                else {}
+            )
+            raw_by_bid[blk.bid] = raw
+        ordered = [by_id[bid] for bid in ids if bid in by_id]
+        seen = {blk.bid for blk in ordered}
+        ordered.extend(blk for blk in page.blocks if blk.bid not in seen)
+        page.blocks = ordered
+        page.raw_blocks = [raw_by_bid.get(blk.bid, {}) for blk in ordered]
+        for blk in page.blocks:
+            blk.dirty = True
+        if page.name == self._current_page_name():
+            self._blocks_model.set_blocks(page.blocks)
+            self._sync_selection_after_structure_change(page)
+        self._invalidate_text_texture()
+        self._mark_unsaved()
+        self._refresh_page_dirty()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        self.textPanelChanged.emit()
+        self._refresh_search_after_edit()
+
+    def _apply_inpaint_command(
+        self, command: _InpaintCommand, *, use_before: bool
+    ) -> None:
+        changed_any = False
+        current_reload = False
+        for entry in command.entries:
+            page_name, before_bytes, after_bytes, before_base, after_base = entry[:5]
+            target_rel = entry[5] if len(entry) > 5 and entry[5] else None
+            page = next((p for p in self._pages if p.name == page_name), None)
+            if page is None or not self._directory:
+                continue
+            target = (
+                Path(self._directory) / str(target_rel)
+                if target_rel
+                else Path(self._directory) / "inpainted" / page.name
+            )
+            data = before_bytes if use_before else after_bytes
+            try:
+                if data is None:
+                    if target.exists():
+                        target.unlink()
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+                    tmp.write_bytes(data)
+                    os.replace(tmp, target)
+            except Exception as exc:
+                self._error = str(exc)
+                continue
+            page.base_path = before_base if use_before else after_base
+            page_idx = self._page_index_by_name(page_name)
+            with self._cache_lock:
+                for key in [("base", page_idx), ("orig", page_idx)]:
+                    self._image_cache.pop(key, None)
+                thumb_keys = [key for key in self._thumb_cache if key[0] == page_idx]
+                for key in thumb_keys:
+                    self._thumb_cache.pop(key, None)
+            changed_any = True
+            if page_idx == self._page_index:
+                current_reload = True
+        mask_changed = False
+        if command.mask_page_name:
+            mask_page = next(
+                (p for p in self._pages if p.name == command.mask_page_name),
+                None,
+            )
+            mask_image = command.mask_before if use_before else command.mask_after
+            if mask_page is not None and mask_image is not None:
+                mask_page.mask_image = mask_image.copy().convertToFormat(
+                    QImage.Format.Format_Grayscale8
+                )
+                self._mask_revision += 1
+                if self._directory:
+                    self._persist_page_mask(mask_page)
+                mask_changed = True
+        if not changed_any and not mask_changed:
+            return
+        if current_reload and 0 <= self._page_index < len(self._pages):
+            self._request_page_images(self._page_index)
+        self._mark_unsaved()
+        if mask_changed:
+            self.maskChanged.emit()
+        self.repaintRequested.emit()
+
+    def _apply_command(self, command, *, use_before: bool) -> None:
+        if isinstance(command, _GeometryCommand):
+            self._apply_geometry_entries(command, use_before=use_before)
+        elif isinstance(command, _TextCommand):
+            snapshots = getattr(command, "style_snapshots", None)
+            if snapshots:
+                self.restore_style_snapshots(snapshots, use_before=use_before)
+            self._apply_text_entries(command, use_before=use_before)
+        elif isinstance(command, _MaskCommand):
+            self._apply_mask_command(command, use_before=use_before)
+        elif isinstance(command, _BlocksCommand):
+            self._apply_blocks_command(command, use_before=use_before)
+        elif isinstance(command, _OrderCommand):
+            self._apply_order_command(command, use_before=use_before)
+        elif isinstance(command, _InpaintCommand):
+            self._apply_inpaint_command(command, use_before=use_before)
+
+    @Slot()
+    def undo(self) -> None:
+        if not self._undo_stack:
+            return
+        command = self._undo_stack.pop()
+        self._apply_command(command, use_before=True)
+        self._redo_stack.append(command)
+        self.undoStateChanged.emit()
+
+    @Slot()
+    def redo(self) -> None:
+        if not self._redo_stack:
+            return
+        command = self._redo_stack.pop()
+        self._apply_command(command, use_before=False)
+        self._undo_stack.append(command)
+        self.undoStateChanged.emit()
 
     def _mark_unsaved(self) -> None:
         if self._save_state:
@@ -1473,6 +6985,1489 @@ class MainWindowController(QObject):
     @Slot()
     def requestZoomOut(self) -> None:
         self.zoomOutRequested.emit()
+
+    # ── page helpers ──────────────────────────────────────────
+
+    @Slot(int, result=str)
+    def pageNameAt(self, index: int) -> str:
+        i = int(index)
+        if 0 <= i < len(self._pages):
+            return self._pages[i].name
+        return ""
+
+    def _page_index_by_name(self, name: str) -> int:
+        return next(
+            (i for i, page in enumerate(self._pages) if page.name == name), -1
+        )
+
+    # ── About info (no launch import: launch imports utils/Qt at module scope) ──
+
+    def _load_app_info(self) -> tuple[str, str, str]:
+        if self._app_info is not None:
+            return self._app_info
+        try:
+            from utils.version import APP_VERSION
+        except Exception:
+            APP_VERSION = "0.0.0"
+        repo = Path(__file__).resolve().parent.parent
+        commit = "?"
+        branch = "main"
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--short=8", "HEAD"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                commit = result.stdout.strip()
+        except Exception:
+            pass
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                branch = result.stdout.strip()
+        except Exception:
+            pass
+        self._app_info = (str(APP_VERSION), branch, commit)
+        return self._app_info
+
+    @Property(str, notify=aboutInfoChanged)
+    def appVersion(self) -> str:
+        return self._load_app_info()[0]
+
+    @Property(str, notify=aboutInfoChanged)
+    def appBranch(self) -> str:
+        return self._load_app_info()[1]
+
+    @Property(str, notify=aboutInfoChanged)
+    def appCommit(self) -> str:
+        return self._load_app_info()[2]
+
+    # ── Normalize Breaks ──────────────────────────────────────
+
+    def _squeezed_rect(self, blk: BlockRecord) -> list[float]:
+        text = blk.translation or ""
+        lines = text.split("\n") or [""]
+        font = QFont(blk.font_family or "Microsoft YaHei UI")
+        font.setPixelSize(max(4, int(round(blk.font_size))))
+        font.setBold(blk.font_weight >= 600)
+        font.setItalic(bool(blk.italic))
+        from PySide6.QtGui import QGuiApplication
+
+        if QGuiApplication.instance() is None:
+            fm = None
+            char_w = blk.font_size * 0.8
+            line_h = blk.font_size * 1.2
+        else:
+            fm = QFontMetricsF(font)
+            char_w = 0.0
+            line_h = 0.0
+        if blk.vertical:
+            col_w = max(1.0, blk.font_size * max(1.0, blk.line_spacing))
+            needed_w = max(1, len(lines)) * col_w
+            max_chars = max(1, max(len(line) for line in lines))
+            needed_h = max_chars * blk.font_size * max(0.5, blk.letter_spacing)
+        else:
+            if fm is not None:
+                needed_w = max(1.0, max(fm.horizontalAdvance(line) for line in lines))
+                needed_h = max(1, len(lines)) * max(1.0, fm.height()) * max(1.0, blk.line_spacing)
+            else:
+                needed_w = max(1.0, max(len(line) for line in lines) * char_w)
+                needed_h = max(1, len(lines)) * line_h * max(1.0, blk.line_spacing)
+        needed_w = float(max(8, round(needed_w + 6)))
+        needed_h = float(max(8, round(needed_h + 6)))
+        x1, y1, x2, y2 = blk.xyxy
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        nx1 = cx - needed_w / 2.0
+        ny1 = cy - needed_h / 2.0
+        return [nx1, ny1, nx1 + needed_w, ny1 + needed_h]
+
+    @Slot(bool, "QVariantList", str, bool, result=str)
+    def applyNormalizeBreaks(
+        self,
+        all_pages: bool,
+        page_indices,
+        mode: str,
+        squeeze: bool,
+    ) -> str:
+        if not self._pages:
+            self._set_status(QCoreApplication.translate("MainWindow", "No pages in project"))
+            return ""
+        if all_pages:
+            indices = list(range(len(self._pages)))
+        else:
+            seen: set[int] = set()
+            indices = []
+            for raw in page_indices or []:
+                idx = _as_int(raw, -1)
+                if 0 <= idx < len(self._pages) and idx not in seen:
+                    seen.add(idx)
+                    indices.append(idx)
+        mode = "delete" if str(mode) == "delete" else "space"
+        processed = 0
+        skipped = 0
+        text_entries: list[tuple[str, int, dict, dict]] = []
+        geo_entries: list[tuple[str, int, list[float], list[float]]] = []
+        changed_blocks: list[BlockRecord] = []
+        for page_index in indices:
+            page = self._pages[page_index]
+            for blk in page.blocks:
+                if blk.vertical:
+                    skipped += 1
+                    continue
+                if not isinstance(blk.translation, str) or blk.translation == "":
+                    continue
+                new_text = normalize_softbreaks(blk.translation, mode)
+                if new_text == blk.translation:
+                    continue
+                before = _snapshot_block(blk)
+                before_xy = list(blk.xyxy)
+                blk.translation = new_text
+                blk.rich_text = ""
+                if squeeze:
+                    after_xy = self._squeezed_rect(blk)
+                    if any(abs(a - b) > 0.01 for a, b in zip(after_xy, before_xy)):
+                        blk.xyxy = after_xy
+                after = _snapshot_block(blk)
+                text_entries.append((page.name, blk.bid, before, after))
+                if list(blk.xyxy) != before_xy:
+                    geo_entries.append((page.name, blk.bid, before_xy, list(blk.xyxy)))
+                changed_blocks.append(blk)
+                processed += 1
+        if changed_blocks:
+            self._push_undo_command(
+                _TextCommand("text", text_entries, geometry=geo_entries)
+            )
+            self._after_blocks_edited(changed_blocks)
+        message = QCoreApplication.translate(
+            "MainWindow", "已整理 {} 块 / 跳过 {} 块（竖排）"
+        ).format(processed, skipped)
+        self._set_status(message)
+        return message
+
+    # ── Whole-book Alignment ──────────────────────────────────
+
+    @staticmethod
+    def _block_edge_value(rect: Sequence[float], axis: str, mode: str) -> float:
+        x1, y1, x2, y2 = (float(v) for v in list(rect)[:4])
+        w, h = x2 - x1, y2 - y1
+        if axis == "y":
+            return {"top": y1, "center": y1 + h / 2.0, "bottom": y2}.get(mode, y1)
+        return {"left": x1, "center": x1 + w / 2.0, "right": x2}.get(mode, x1)
+
+    def _smart_default_target(self, axis: str, mode: str, blocks) -> int:
+        values = []
+        for blk in blocks:
+            if abs(float(blk.angle or 0.0)) > 1e-9:
+                continue
+            values.append(self._block_edge_value(blk.xyxy, axis, mode))
+        if not values:
+            return 0
+        counts = Counter(round(v, 3) for v in values)
+        best = max(counts.values())
+        modes = sorted(v for v, c in counts.items() if c == best)
+        mid = modes[len(modes) // 2] if len(modes) % 2 else modes[len(modes) // 2 - 1]
+        return int(round(min(modes, key=lambda v: (abs(v - mid), v))))
+
+    @Slot(str, str, result=int)
+    def alignDefaultTarget(self, axis: str, mode: str) -> int:
+        axis = "x" if str(axis) == "x" else "y"
+        current = self.current_blocks()
+        return self._smart_default_target(axis, mode, current)
+
+    @Slot(bool, int, int, str, str, float, result=int)
+    def applyWholeBookAlign(
+        self,
+        all_pages: bool,
+        start_index: int,
+        end_index: int,
+        axis: str,
+        mode: str,
+        target: float,
+    ) -> int:
+        if not self._pages:
+            self._set_status(QCoreApplication.translate("MainWindow", "No pages in project"))
+            return 0
+        axis = "x" if str(axis) == "x" else "y"
+        valid_modes = (
+            ("left", "center", "right") if axis == "x" else ("top", "center", "bottom")
+        )
+        if mode not in valid_modes:
+            mode = valid_modes[0]
+        if all_pages:
+            page_indices = list(range(len(self._pages)))
+        else:
+            lo = max(0, min(len(self._pages) - 1, int(start_index)))
+            hi = max(0, min(len(self._pages) - 1, int(end_index)))
+            if lo > hi:
+                lo, hi = hi, lo
+            page_indices = list(range(lo, hi + 1))
+        target = float(target)
+        page_entries: list[tuple[str, list[tuple[int, list[float], list[float]]]]] = []
+        total = 0
+        for page_index in page_indices:
+            page = self._pages[page_index]
+            entries: list[tuple[int, list[float], list[float]]] = []
+            for blk in page.blocks:
+                if float(blk.angle or 0.0) != 0.0:
+                    continue
+                edge = self._block_edge_value(blk.xyxy, axis, mode)
+                delta = target - edge
+                if abs(delta) < 0.5:
+                    continue
+                before = list(blk.xyxy)
+                if axis == "y":
+                    after = [before[0], before[1] + delta, before[2], before[3] + delta]
+                else:
+                    after = [before[0] + delta, before[1], before[2] + delta, before[3]]
+                entries.append((blk.bid, before, after))
+            if entries:
+                page_entries.append((page.name, entries))
+                total += len(entries)
+        if not page_entries:
+            self._set_status(
+                QCoreApplication.translate("MainWindow", "No movable text blocks found")
+            )
+            return 0
+        command = _GeometryCommand(
+            "align",
+            page_entries[0][0],
+            page_entries[0][1],
+            other_pages=page_entries[1:],
+        )
+        self._push_undo_command(command)
+        self._apply_geometry_entries(command, use_before=False)
+        self._set_status(f"Aligned {total} block(s)")
+        return total
+
+    # ── Pair No-text Images ───────────────────────────────────
+
+    @staticmethod
+    def _image_signature(path: Path):
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(path) as im:
+            width, height = im.size
+            gray = im.convert("L").resize((32, 32), Image.Resampling.BILINEAR)
+            arr = np.asarray(gray, dtype=np.float32) / 255.0
+            aspect = (float(width) / float(height)) if height else 1.0
+            return arr.reshape(-1), aspect
+
+    @Property("QVariantList", notify=noTextChanged)
+    def noTextPairs(self) -> list[dict]:
+        return list(self._no_text_pairs)
+
+    @Property(str, notify=noTextChanged)
+    def noTextFolder(self) -> str:
+        return self._no_text_folder
+
+    @Property(str, notify=noTextChanged)
+    def noTextMessage(self) -> str:
+        return self._no_text_message
+
+    @Slot(str, result=int)
+    def scanNoTextFolder(self, folder: str) -> int:
+        import numpy as np
+        from PIL import Image
+
+        path = Path(self._local_path(folder))
+        if not path.is_dir():
+            self._no_text_message = f"Folder not found: {path}"
+            self._no_text_pairs = []
+            self.noTextChanged.emit()
+            self._set_status(self._no_text_message)
+            return 0
+        names = _natsorted(
+            p.name for p in path.iterdir() if p.is_file() and p.suffix.lower() in _IMG_EXTS
+        )
+        candidates = [path / name for name in names]
+        self._no_text_folder = str(path)
+        page_sigs: list[tuple[int, object, object]] = []
+        for idx, page in enumerate(self._pages):
+            try:
+                if Path(page.original_path).is_file():
+                    page_sigs.append((idx, page, self._image_signature(Path(page.original_path))))
+            except Exception:
+                continue
+        cand_sigs: list[tuple[int, Path, object]] = []
+        for cidx, cand in enumerate(candidates):
+            try:
+                cand_sigs.append((cidx, cand, self._image_signature(cand)))
+            except Exception:
+                continue
+        scored = []
+        for pidx, page, (pvec, paspect) in page_sigs:
+            for cidx, cand, (cvec, caspect) in cand_sigs:
+                cost = float(np.mean(np.abs(pvec - cvec))) + 0.25 * abs(paspect - caspect)
+                scored.append((cost, pidx, cidx))
+        scored.sort(key=lambda item: (item[0], item[1], item[2]))
+        used_pages: set[int] = set()
+        used_cands: set[int] = set()
+        cand_by_idx = {cidx: cand for cidx, cand, _ in cand_sigs}
+        page_by_idx = {pidx: page for pidx, page, _ in page_sigs}
+        pairs: list[dict] = []
+        for cost, pidx, cidx in scored:
+            if pidx in used_pages or cidx in used_cands:
+                continue
+            used_pages.add(pidx)
+            used_cands.add(cidx)
+            page = page_by_idx[pidx]
+            cand = cand_by_idx[cidx]
+            similarity = max(0.0, min(1.0, 1.0 - cost))
+            pairs.append(
+                {
+                    "pairIndex": len(pairs),
+                    "pageIndex": pidx,
+                    "pageName": page.name,
+                    "candidatePath": str(cand),
+                    "candidateName": cand.name,
+                    "score": round(similarity, 4),
+                    "confidence": int(round(similarity * 100)),
+                }
+            )
+        pairs.sort(key=lambda item: item["pageIndex"])
+        for i, item in enumerate(pairs):
+            item["pairIndex"] = i
+        self._no_text_pairs = pairs
+        self._no_text_message = f"Found {len(pairs)} pair(s)"
+        self._set_status(self._no_text_message)
+        self.noTextChanged.emit()
+        return len(pairs)
+
+    @Slot("QVariantList", result=str)
+    def applyNoTextPairs(self, selected_indices) -> str:
+        if not self._directory:
+            self._no_text_message = "No project directory"
+            self._set_status(self._no_text_message)
+            self.noTextChanged.emit()
+            return self._no_text_message
+        indices: list[int] = []
+        for raw in selected_indices or []:
+            idx = _as_int(raw, -1)
+            if 0 <= idx < len(self._no_text_pairs) and idx not in indices:
+                indices.append(idx)
+        if not indices:
+            self._no_text_message = "No pairs selected"
+            self._set_status(self._no_text_message)
+            self.noTextChanged.emit()
+            return self._no_text_message
+        out_dir = Path(self._directory) / "notext"
+        copied = 0
+        errors = 0
+        name_counts: dict[str, int] = {}
+        for idx in indices:
+            item = self._no_text_pairs[idx]
+            src = Path(str(item.get("candidatePath") or ""))
+            if not src.is_file():
+                errors += 1
+                continue
+            base = Path(str(item.get("pageName") or "page")).stem
+            count = name_counts.get(base, 0) + 1
+            name_counts[base] = count
+            dest_name = f"{base}{src.suffix}" if count == 1 else f"{base}_{count}{src.suffix}"
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, out_dir / dest_name)
+                copied += 1
+            except Exception:
+                errors += 1
+        message = f"Paired {copied} image(s)" + (
+            f", {errors} failed" if errors else ""
+        )
+        self._no_text_message = message
+        self._set_status(message)
+        self.noTextChanged.emit()
+        return message
+
+    # ── Path Reorder ──────────────────────────────────────────
+
+    @Property("QVariantList", notify=blocksChanged)
+    def pathReorderBlocks(self) -> list[dict]:
+        out: list[dict] = []
+        for order, blk in enumerate(self.current_blocks(), start=1):
+            x1, y1, x2, y2 = blk.xyxy
+            out.append(
+                {
+                    "id": blk.bid,
+                    "order": order,
+                    "x": x1,
+                    "y": y1,
+                    "w": x2 - x1,
+                    "h": y2 - y1,
+                }
+            )
+        return out
+
+    @Property("QVariantList", notify=pathReorderChanged)
+    def pathReorderOrder(self) -> list[int]:
+        return list(self._path_reorder_order)
+
+    @Property(str, notify=pathReorderChanged)
+    def pathReorderMessage(self) -> str:
+        return self._path_reorder_message
+
+    def _path_point_block(self, x: float, y: float) -> int:
+        for blk in reversed(self.current_blocks()):
+            if self._point_in_block(blk, float(x), float(y)):
+                return blk.bid
+        return -1
+
+    @Slot()
+    def beginPathReorderStroke(self) -> None:
+        self._path_reorder_points = []
+        self._path_reorder_order = []
+        self._path_reorder_message = ""
+        self.pathReorderChanged.emit()
+
+    @Slot(float, float, result=int)
+    def extendPathReorderStroke(self, x: float, y: float) -> int:
+        x, y = float(x), float(y)
+        added = 0
+        if not self._path_reorder_points:
+            self._path_reorder_points.append((x, y))
+            bid = self._path_point_block(x, y)
+            if bid >= 0 and bid not in self._path_reorder_order:
+                self._path_reorder_order.append(bid)
+                added += 1
+        else:
+            px, py = self._path_reorder_points[-1]
+            self._path_reorder_points.append((x, y))
+            dx, dy = x - px, y - py
+            distance = (dx * dx + dy * dy) ** 0.5
+            steps = max(1, min(512, int(distance / 4.0) + 1))
+            for step in range(1, steps + 1):
+                t = step / steps
+                sx, sy = px + dx * t, py + dy * t
+                bid = self._path_point_block(sx, sy)
+                if bid >= 0 and bid not in self._path_reorder_order:
+                    self._path_reorder_order.append(bid)
+                    added += 1
+        if added or len(self._path_reorder_points) <= 1:
+            self.pathReorderChanged.emit()
+        return added
+
+    @Slot(result=int)
+    def finishPathReorderStroke(self) -> int:
+        count = len(self._path_reorder_order)
+        if count < 2:
+            self._path_reorder_message = QCoreApplication.translate(
+                "MainWindow",
+                "Not enough text blocks touched by the path (need at least 2).",
+            )
+        else:
+            self._path_reorder_message = f"{count} block(s) touched — ready to apply"
+        self.pathReorderChanged.emit()
+        return count
+
+    @Slot("QVariantList", result=bool)
+    def applyPathReorderOrder(self, ids) -> bool:
+        current = self.current_blocks()
+        valid = {blk.bid for blk in current}
+        order: list[int] = []
+        for raw in ids or []:
+            bid = _as_int(raw, -1)
+            if bid in valid and bid not in order:
+                order.append(bid)
+        if len(order) < 2:
+            self._path_reorder_message = QCoreApplication.translate(
+                "MainWindow",
+                "Not enough text blocks touched by the path (need at least 2).",
+            )
+            self.pathReorderChanged.emit()
+            return False
+        self._path_reorder_order = order
+        return self.applyPathReorder()
+
+    @Slot(result=bool)
+    def applyPathReorder(self) -> bool:
+        if not self._pages:
+            return False
+        current = self.current_blocks()
+        valid = {blk.bid for blk in current}
+        order = [bid for bid in self._path_reorder_order if bid in valid]
+        order = list(dict.fromkeys(order))
+        if len(order) < 2:
+            self._path_reorder_message = QCoreApplication.translate(
+                "MainWindow",
+                "Not enough text blocks touched by the path (need at least 2).",
+            )
+            self.pathReorderChanged.emit()
+            return False
+        before_ids = [blk.bid for blk in current]
+        after_ids = list(order) + [bid for bid in before_ids if bid not in set(order)]
+        if after_ids == before_ids:
+            self._path_reorder_message = ""
+            self.pathReorderChanged.emit()
+            return True
+        page_name = self._current_page_name()
+        command = _OrderCommand("reorder", page_name, before_ids, after_ids)
+        self._push_undo_command(command)
+        self._apply_order_command(command, use_before=False)
+        self._path_reorder_order = []
+        self._path_reorder_points = []
+        self._path_reorder_message = ""
+        self.pathReorderChanged.emit()
+        message = QCoreApplication.translate(
+            "MainWindow", "{n} text blocks reordered successfully"
+        ).replace("{n}", str(len(order)))
+        self._set_status(message)
+        return True
+
+    # ── Workbench: palette / translation prep / global style library ──
+
+    def _palette_payload(self) -> list[dict]:
+        payload: list[dict] = []
+        for index, entry in enumerate(self._fg_palette):
+            rgb = workbench_extra.normalize_rgb(entry.get("rgb")) or [0, 0, 0]
+            role = str(entry.get("role") or "")
+            payload.append(
+                {
+                    "index": index,
+                    "rgb": rgb,
+                    "hex": workbench_extra.rgb_hex(rgb),
+                    "role": role,
+                    "displayRole": workbench_extra.speaker_display_name(role),
+                }
+            )
+        return payload
+
+    @Property("QVariantList", notify=paletteChanged)
+    def fgPalette(self) -> list[dict]:
+        return self._palette_payload()
+
+    @Property(str, notify=paletteChanged)
+    def paletteMessage(self) -> str:
+        return self._palette_message
+
+    @Property(bool, notify=colorSampleChanged)
+    def colorSampleMode(self) -> bool:
+        return self._color_sample_mode
+
+    @Property(str, notify=colorSampleChanged)
+    def colorSampleMessage(self) -> str:
+        return self._color_sample_message
+
+    def _commit_palette(self, message: str | None = None) -> None:
+        workbench_extra.sync_palette_to_project(
+            self._project_json, self._fg_palette, self._fg_palette_seq
+        )
+        if self._pages and self._directory:
+            self.save_project()
+        if message is not None:
+            self._palette_message = message
+            self._set_status(message)
+        self.paletteChanged.emit()
+
+    def _append_palette_rgb(self, rgb: list[int]) -> tuple[str, str | None]:
+        distance = workbench_extra.nearest_palette_distance(rgb, self._fg_palette)
+        if distance is not None and distance <= workbench_extra.PALETTE_DUP_DIST:
+            message = QCoreApplication.translate(
+                "FgPalettePage", "%1 is already in the palette"
+            ).replace("%1", workbench_extra.rgb_hex(rgb))
+            self._palette_message = message
+            self.paletteChanged.emit()
+            return message, None
+        self._fg_palette_seq += 1
+        role = workbench_extra.palette_seq_to_name(self._fg_palette_seq)
+        self._fg_palette.append({"rgb": list(rgb), "role": role})
+        message = (
+            workbench_extra.rgb_hex(rgb)
+            + " "
+            + QCoreApplication.translate(
+                "FgPalettePage", "added to palette as %1 (%2 colors)"
+            )
+            .replace("%1", workbench_extra.speaker_display_name(role))
+            .replace("%2", str(len(self._fg_palette)))
+        )
+        self._commit_palette(message)
+        return message, role
+
+    @Slot(str, result=str)
+    def addPaletteColorHex(self, hex_color: str) -> str:
+        rgb = workbench_extra.parse_hex_color(hex_color)
+        if rgb is None:
+            return ""
+        message, _role = self._append_palette_rgb(rgb)
+        return message
+
+    @Slot(QColor, result=str)
+    def addPaletteColor(self, color: QColor) -> str:
+        if color is None or not color.isValid():
+            return ""
+        rgb = [int(color.red()), int(color.green()), int(color.blue())]
+        message, _role = self._append_palette_rgb(rgb)
+        return message
+
+    @Slot(int, str, result=str)
+    def setPaletteRole(self, index: int, role: str) -> str:
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._fg_palette)):
+            return ""
+        value = workbench_extra.normalize_role_input(role)
+        if str(self._fg_palette[idx].get("role") or "") == value:
+            return value
+        self._fg_palette[idx]["role"] = value
+        self._commit_palette()
+        return value
+
+    @Slot(int, result=str)
+    def removePaletteColor(self, index: int) -> str:
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._fg_palette)):
+            return ""
+        entry = self._fg_palette.pop(idx)
+        rgb = workbench_extra.normalize_rgb(entry.get("rgb")) or [0, 0, 0]
+        role = str(entry.get("role") or "")
+        message = ""
+        if role:
+            target = rgb
+            used = 0
+            for page in self._pages:
+                for blk in page.blocks:
+                    if workbench_extra.normalize_rgb(blk.frgb) == target:
+                        used += 1
+            message = QCoreApplication.translate(
+                "FgPalettePage", "Removed %1; the color was used by %2 block(s)"
+            ).replace(
+                "%1", workbench_extra.speaker_display_name(role)
+            ).replace("%2", str(used))
+        self._commit_palette(message)
+        return message
+
+    @Slot()
+    def clearPalette(self) -> None:
+        if not self._fg_palette:
+            return
+        self._fg_palette.clear()
+        self._commit_palette("")
+
+    @Slot(bool)
+    def setColorSampleMode(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._color_sample_mode:
+            return
+        self._color_sample_mode = enabled
+        self._color_sample_message = (
+            QCoreApplication.translate(
+                "GlossaryAgentPanel",
+                "Sampling colors — click a text glyph on the canvas (Esc to stop)",
+            )
+            if enabled
+            else ""
+        )
+        self.colorSampleChanged.emit()
+
+    @Slot()
+    def cancelColorSample(self) -> None:
+        self.setColorSampleMode(False)
+
+    @Slot(float, float, result=str)
+    def samplePaletteAt(self, page_x: float, page_y: float) -> str:
+        if not (0 <= self._page_index < len(self._pages)):
+            return ""
+        page = self._pages[self._page_index]
+        image = self.cached_page_image("orig", self._page_index)
+        if image is None or image.isNull():
+            reader = QImageReader(page.original_path)
+            reader.setAutoTransform(True)
+            image = reader.read()
+        if image is None or image.isNull():
+            message = QCoreApplication.translate(
+                "FgPalettePage", "Failed to load page image: %1"
+            ).replace("%1", page.name)
+            self._color_sample_message = message
+            self.colorSampleChanged.emit()
+            return message
+        x = int(round(float(page_x)))
+        y = int(round(float(page_y)))
+        if not (0 <= x < image.width() and 0 <= y < image.height()):
+            return ""
+        color = image.pixelColor(x, y)
+        rgb = [int(color.red()), int(color.green()), int(color.blue())]
+        message, _role = self._append_palette_rgb(rgb)
+        self._color_sample_message = message
+        self.colorSampleChanged.emit()
+        return message
+
+    # ── translation preparation (glossary + story) ─────────────
+
+    @Property(str, notify=translationPrepChanged)
+    def glossaryPath(self) -> str:
+        return self._glossary_path
+
+    @Property("QVariantList", notify=translationPrepChanged)
+    def glossaryRows(self) -> list[dict]:
+        return [dict(row) for row in self._glossary_rows]
+
+    @Property(str, notify=translationPrepChanged)
+    def glossaryMessage(self) -> str:
+        return self._glossary_message
+
+    @Property(str, notify=translationPrepChanged)
+    def prepMessage(self) -> str:
+        return self._prep_message
+
+    @Property(str, notify=translationPrepChanged)
+    def storySynopsis(self) -> str:
+        return self._story_synopsis
+
+    @Property("QVariantList", notify=translationPrepChanged)
+    def storyPageSummaries(self) -> list[dict]:
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for page in self._pages:
+            seen.add(page.name)
+            rows.append(
+                {
+                    "pageName": page.name,
+                    "summary": str(self._story_page_summaries.get(page.name, "") or ""),
+                }
+            )
+        for page_name, summary in self._story_page_summaries.items():
+            if page_name in seen:
+                continue
+            rows.append({"pageName": page_name, "summary": str(summary or "")})
+        return rows
+
+    @Slot()
+    def loadTranslationPrep(self) -> None:
+        self._glossary_path = str(
+            getattr(pcfg.module, "llm_glossary_path", "") or ""
+        ).strip()
+        entries: list[dict] = []
+        glossary_message = ""
+        if self._glossary_path:
+            try:
+                entries = workbench_extra.load_glossary_rows(self._glossary_path)
+            except Exception as exc:
+                entries = []
+                glossary_message = QCoreApplication.translate(
+                    "GlossaryAgentWorker", "Failed to load glossary '%1': %2"
+                ).replace("%1", self._glossary_path).replace("%2", str(exc))
+        self._glossary_rows = [
+            {"src": row["src"], "dst": row["dst"], "info": row.get("info", "")}
+            for row in entries
+        ]
+        self._glossary_message = glossary_message
+        synopsis, summaries = workbench_extra.load_story_from_project(self._project_json)
+        self._story_synopsis = synopsis
+        self._story_page_summaries = {
+            page.name: summaries.get(page.name, "") for page in self._pages
+        }
+        for page_name, summary in summaries.items():
+            if page_name not in self._story_page_summaries:
+                self._story_page_summaries[page_name] = summary
+        self._translation_prep_loaded = True
+        self._prep_message = QCoreApplication.translate(
+            "GlossaryAgentWorker",
+            "Draft loaded: %1 glossary entries, %2 page summaries.",
+        ).replace("%1", str(len(self._glossary_rows))).replace(
+            "%2", str(sum(1 for v in summaries.values() if str(v).strip()))
+        )
+        if glossary_message:
+            self._prep_message = glossary_message
+        self.translationPrepChanged.emit()
+
+    @Slot(int, str, str, str)
+    def setGlossaryRow(self, index: int, src: str, dst: str, info: str) -> None:
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._glossary_rows)):
+            return
+        self._glossary_rows[idx] = {
+            "src": str(src or ""),
+            "dst": str(dst or ""),
+            "info": str(info or ""),
+        }
+
+    @Slot()
+    def addGlossaryRow(self) -> None:
+        self._glossary_rows.append({"src": "", "dst": "", "info": ""})
+        self.translationPrepChanged.emit()
+
+    @Slot(int)
+    def removeGlossaryRow(self, index: int) -> None:
+        idx = _as_int(index, -1)
+        if 0 <= idx < len(self._glossary_rows):
+            self._glossary_rows.pop(idx)
+            self.translationPrepChanged.emit()
+
+    @Slot(str)
+    def setStorySynopsis(self, text: str) -> None:
+        self._story_synopsis = str(text or "")
+
+    @Slot(str, str)
+    def setStoryPageSummary(self, page_name: str, summary: str) -> None:
+        name = str(page_name or "")
+        if not name:
+            return
+        self._story_page_summaries[name] = str(summary or "")
+
+    @Slot(result=int)
+    def prefillGlossaryFromFrequency(self) -> int:
+        pages = {page.name: page.blocks for page in self._pages}
+        candidates = workbench_extra.extract_frequency_rows(pages)
+        existing = {
+            str(row.get("src") or "").strip().casefold()
+            for row in self._glossary_rows
+            if str(row.get("src") or "").strip()
+        }
+        merged = 0
+        skipped = 0
+        for row in candidates:
+            key = row["src"].strip().casefold()
+            if not key or key in existing:
+                skipped += 1
+                continue
+            existing.add(key)
+            self._glossary_rows.append(
+                {"src": row["src"], "dst": row["dst"], "info": row.get("info", "")}
+            )
+            merged += 1
+        self._prep_message = QCoreApplication.translate(
+            "GlossaryAgentWorker", "Prefill: %1 rows merged, %2 skipped."
+        ).replace("%1", str(merged)).replace("%2", str(skipped))
+        self.translationPrepChanged.emit()
+        return merged
+
+    @Slot(result=str)
+    def applyTranslationPrep(self) -> str:
+        messages: list[str] = []
+        # ── glossary draft (external json/txt/tsv path) ──
+        invalid = False
+        rows: list[dict] = []
+        for row in self._glossary_rows:
+            source = str(row.get("src") or "").strip()
+            translation = str(row.get("dst") or "").strip()
+            note = str(row.get("info") or "").strip()
+            if not source and not translation:
+                continue
+            if not source or not translation:
+                invalid = True
+                continue
+            rows.append({"src": source, "dst": translation, "info": note})
+        if invalid:
+            messages.append(
+                "Glossary rows need both source and translation; incomplete rows were skipped."
+            )
+        if self._glossary_path:
+            try:
+                workbench_extra.save_glossary_rows(self._glossary_path, rows)
+                messages.append(
+                    QCoreApplication.translate(
+                        "GlossaryAgentWorker", "Glossary saved: %1"
+                    ).replace("%1", self._glossary_path)
+                )
+                self._glossary_rows = [dict(row) for row in rows]
+            except Exception as exc:
+                messages.append(
+                    QCoreApplication.translate(
+                        "GlossaryAgentWorker", "Failed to load glossary '%1': %2"
+                    ).replace("%1", self._glossary_path).replace("%2", str(exc))
+                )
+        else:
+            messages.append("No glossary path configured.")
+        # ── story draft (project memory + image_info page summaries) ──
+        page_names = [page.name for page in self._pages]
+        summary_count = workbench_extra.apply_story_to_project(
+            self._project_json,
+            page_names,
+            self._story_synopsis,
+            self._story_page_summaries,
+        )
+        if self._pages and self._directory:
+            self.save_project()
+        messages.append(
+            QCoreApplication.translate(
+                "GlossaryAgentWorker", "Story context applied to project (%1 pages)."
+            ).replace("%1", str(summary_count))
+        )
+        message = " ".join(part for part in messages if part)
+        self._prep_message = message
+        self._glossary_message = message
+        self.translationPrepChanged.emit()
+        self._set_status(message)
+        return message
+
+    # ── global style library (template store; never applies to blocks) ──
+
+    def _global_styles_file(self) -> str:
+        return self._global_styles_path or str(
+            getattr(shared, "GLOBAL_STYLES_PATH", "")
+        )
+
+    def set_global_styles_path(self, path: str | None) -> None:
+        """Point the library at another file (tests use a temp path)."""
+        self._global_styles_path = str(path or "")
+        self._global_styles_loaded = False
+        self._global_styles = []
+        self._global_styles_message = ""
+        self.globalStylesChanged.emit()
+
+    def _ensure_global_styles_loaded(self) -> None:
+        if self._global_styles_loaded:
+            return
+        self._global_styles = global_styles_qml.load_styles(self._global_styles_file())
+        self._global_styles_loaded = True
+
+    @staticmethod
+    def _global_style_summary(ffmt: FontFormat) -> str:
+        tokens = [
+            str(ffmt.font_family or ""),
+            f"{float(ffmt.font_size):g}px",
+            QCoreApplication.translate(
+                "StyleTreeWidget",
+                "Vertical" if bool(ffmt.vertical) else "Horizontal",
+            ),
+        ]
+        for attr in ("italic", "underline", "strikeout"):
+            if bool(getattr(ffmt, attr, False)):
+                tokens.append(
+                    QCoreApplication.translate(
+                        "StyleTreeWidget",
+                        {
+                            "italic": "Italic",
+                            "underline": "Underline",
+                            "strikeout": "Strikeout",
+                        }[attr],
+                    )
+                )
+        return " · ".join(token for token in tokens if token)
+
+    def _global_styles_payload(self) -> list[dict]:
+        self._ensure_global_styles_loaded()
+        payload: list[dict] = []
+        for index, entry in enumerate(self._global_styles):
+            ffmt = entry["fontformat"]
+            data = global_styles_qml.field_values(entry["name"], ffmt)
+            data["index"] = index
+            data["summary"] = self._global_style_summary(ffmt)
+            payload.append(data)
+        return payload
+
+    def _save_global_styles(self, message: str = "") -> None:
+        ok = global_styles_qml.save_styles(
+            self._global_styles_file(), self._global_styles
+        )
+        self._global_styles_message = (
+            message if ok else "Failed to save global style library."
+        )
+        self.globalStylesChanged.emit()
+
+    @Property("QVariantList", notify=globalStylesChanged)
+    def globalStyles(self) -> list[dict]:
+        return self._global_styles_payload()
+
+    @Property(str, notify=globalStylesChanged)
+    def globalStylesMessage(self) -> str:
+        return self._global_styles_message
+
+    @Property(str, notify=globalStylesChanged)
+    def globalStylesPath(self) -> str:
+        return self._global_styles_file()
+
+    @Slot()
+    def reloadGlobalStyles(self) -> None:
+        self._global_styles_loaded = False
+        self._global_styles_message = ""
+        self._ensure_global_styles_loaded()
+        self.globalStylesChanged.emit()
+
+    @Slot(result=int)
+    def newGlobalStyle(self) -> int:
+        self._ensure_global_styles_loaded()
+        names = [entry["name"] for entry in self._global_styles]
+        name = global_styles_qml.unique_name(
+            names, QCoreApplication.translate("FontStyleManager", "New Style")
+        )
+        self._global_styles.append({"name": name, "fontformat": FontFormat()})
+        self._save_global_styles()
+        return len(self._global_styles) - 1
+
+    @Slot(int, result=int)
+    def duplicateGlobalStyle(self, index: int) -> int:
+        self._ensure_global_styles_loaded()
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._global_styles)):
+            return -1
+        source = self._global_styles[idx]
+        copy_label = QCoreApplication.translate("Canvas", "Copy")
+        names = [entry["name"] for entry in self._global_styles]
+        name = global_styles_qml.unique_name(
+            names, f"{source['name']} {copy_label}"
+        )
+        self._global_styles.append(
+            {"name": name, "fontformat": source["fontformat"].deepcopy()}
+        )
+        self._save_global_styles()
+        return len(self._global_styles) - 1
+
+    @Slot(int, str, result=str)
+    def renameGlobalStyle(self, index: int, new_name: str) -> str:
+        self._ensure_global_styles_loaded()
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._global_styles)):
+            return ""
+        value = str(new_name or "").strip()
+        entry = self._global_styles[idx]
+        if not value or value == entry["name"]:
+            return entry["name"]
+        others = [
+            other["name"]
+            for i, other in enumerate(self._global_styles)
+            if i != idx
+        ]
+        final_name = global_styles_qml.unique_name(others, value)
+        if final_name != entry["name"]:
+            entry["name"] = final_name
+            self._save_global_styles()
+        return final_name
+
+    @Slot(int, "QVariantMap", result=bool)
+    def updateGlobalStyle(self, index: int, patch) -> bool:
+        self._ensure_global_styles_loaded()
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._global_styles)):
+            return False
+        entry = self._global_styles[idx]
+        if "name" in patch:
+            self.renameGlobalStyle(idx, str(patch.get("name") or ""))
+        field_patch = dict(patch)
+        field_patch.pop("name", None)
+        field_patch.pop("index", None)
+        field_patch.pop("summary", None)
+        changed = global_styles_qml.apply_patch(entry["fontformat"], field_patch)
+        if changed:
+            self._save_global_styles()
+        return changed
+
+    @Slot(int, result=bool)
+    def deleteGlobalStyle(self, index: int) -> bool:
+        self._ensure_global_styles_loaded()
+        idx = _as_int(index, -1)
+        if not (0 <= idx < len(self._global_styles)):
+            return False
+        self._global_styles.pop(idx)
+        self._save_global_styles()
+        return True
+
+    # ── Workbench: merge adjacent blocks / simple background fill ──
+
+    @staticmethod
+    def _workbench_skip_format(skipped: dict[str, str]) -> str:
+        if not skipped:
+            return QCoreApplication.translate("WorkbenchTasks", "No pages were skipped.")
+        labels = {
+            workbench_ops.SKIP_NO_BLOCKS: QCoreApplication.translate(
+                "WorkbenchTasks", "no text blocks"
+            ),
+            workbench_ops.SKIP_NO_GROUPS: QCoreApplication.translate(
+                "WorkbenchTasks", "no merge groups"
+            ),
+            workbench_ops.SKIP_NO_MASK: QCoreApplication.translate(
+                "WorkbenchTasks", "no mask"
+            ),
+            workbench_ops.SKIP_NO_IMAGE: QCoreApplication.translate(
+                "WorkbenchTasks", "page image unavailable"
+            ),
+            workbench_ops.SKIP_MASK_MISMATCH: QCoreApplication.translate(
+                "WorkbenchTasks", "mask size does not match the page"
+            ),
+            workbench_ops.SKIP_NO_SIMPLE: QCoreApplication.translate(
+                "WorkbenchTasks", "no simple-background blocks"
+            ),
+        }
+        counts: dict[str, int] = {}
+        for reason in skipped.values():
+            counts[reason] = counts.get(reason, 0) + 1
+        parts = []
+        for reason, count in sorted(counts.items()):
+            label = labels.get(reason, reason)
+            parts.append(
+                QCoreApplication.translate(
+                    "WorkbenchTasks", "%1 %2 page(s)"
+                )
+                .replace("%1", str(count))
+                .replace("%2", label)
+            )
+        return QCoreApplication.translate("WorkbenchTasks", "Skipped: %1.").replace(
+            "%1", ", ".join(parts)
+        )
+
+    @Property("QVariantList", notify=workbenchChanged)
+    def workbenchMergeRows(self) -> list[dict]:
+        return list(self._workbench_merge_rows)
+
+    @Property("QVariantList", notify=workbenchChanged)
+    def workbenchSimpleRows(self) -> list[dict]:
+        return list(self._workbench_simple_rows)
+
+    @Property(str, notify=workbenchChanged)
+    def workbenchMergeSummary(self) -> str:
+        return self._workbench_merge_summary
+
+    @Property(str, notify=workbenchChanged)
+    def workbenchMergeDetail(self) -> str:
+        return self._workbench_merge_detail
+
+    @Property(str, notify=workbenchChanged)
+    def workbenchSimpleSummary(self) -> str:
+        return self._workbench_simple_summary
+
+    @Property(str, notify=workbenchChanged)
+    def workbenchSimpleDetail(self) -> str:
+        return self._workbench_simple_detail
+
+    def _page_size_tuple(self, name: str) -> tuple[int, int] | None:
+        page = next((p for p in self._pages if p.name == name), None)
+        if page is None:
+            return None
+        if page.width and page.height:
+            return int(page.width), int(page.height)
+        try:
+            reader = QImageReader(page.original_path)
+            size = reader.size()
+            if size.isValid() and size.width() > 0 and size.height() > 0:
+                return int(size.width()), int(size.height())
+        except Exception:
+            pass
+        return None
+
+    @Slot()
+    def planWorkbenchMerge(self) -> None:
+        pages = {page.name: page.blocks for page in self._pages}
+        report = workbench_ops.plan_merge(pages, self._page_size_tuple)
+        rows: list[dict] = []
+        for group in report["groups"]:
+            marks = []
+            if group.oversize:
+                marks.append(QCoreApplication.translate("WorkbenchTasks", "False grouping"))
+            if group.order_suspect:
+                marks.append(QCoreApplication.translate("WorkbenchTasks", "Order suspect"))
+            direction = (
+                QCoreApplication.translate("WorkbenchTasks", "Vertical")
+                if group.vertical
+                else QCoreApplication.translate("WorkbenchTasks", "Horizontal")
+            )
+            page = next((p for p in self._pages if p.name == group.pagename), None)
+            blocks = page.blocks if page is not None else []
+            pieces = []
+            for idx in group.indices[:8]:
+                if 0 <= idx < len(blocks):
+                    blk = blocks[idx]
+                    preview = (blk.translation or _source_text_from_lines(blk.source_lines)).replace("\n", " ")
+                    pieces.append(f"{idx + 1}: {preview[:18]}")
+            rows.append(
+                {
+                    "key": f"{group.pagename}|{min(group.indices)}",
+                    "pageName": group.pagename,
+                    "size": group.size,
+                    "direction": direction,
+                    "marks": ", ".join(marks) or "—",
+                    "checked": not group.oversize,
+                    "indices": list(group.indices),
+                    "detail": "; ".join(pieces),
+                }
+            )
+        self._workbench_merge_rows = rows
+        self._workbench_merge_summary = (
+            QCoreApplication.translate(
+                "WorkbenchTasks", "%1 group(s) covering %2 block(s); %3 rotated skipped."
+            )
+            .replace("%1", str(report["group_count"]))
+            .replace("%2", str(report["member_count"]))
+            .replace("%3", str(report["rotated"]))
+        )
+        self._workbench_merge_detail = self._workbench_skip_format(report["skipped"])
+        self.workbenchChanged.emit()
+
+    @Slot("QVariantList", bool, result=str)
+    def applyWorkbenchMerge(self, keys, flatten_lines: bool) -> str:
+        wanted: set[tuple[str, int]] = set()
+        for raw in keys or []:
+            text = str(raw)
+            if "|" not in text:
+                continue
+            pagename, _, raw_idx = text.rpartition("|")
+            idx = _as_int(raw_idx, -1)
+            if pagename and idx >= 0:
+                wanted.add((pagename, idx))
+        if not wanted:
+            message = QCoreApplication.translate("WorkbenchTasks", "No candidates")
+            self._set_status(message)
+            return message
+        pages = {page.name: page.blocks for page in self._pages}
+        report = workbench_ops.plan_merge(pages, self._page_size_tuple)
+        chosen = [g for g in report["groups"] if g.key in wanted]
+        if not chosen:
+            message = QCoreApplication.translate(
+                "WorkbenchBatchView",
+                "No group could be merged (suspect false groupings are excluded).",
+            )
+            self._set_status(message)
+            return message
+        command_pages = []
+        applied_keys: list[tuple[str, int]] = []
+        for pagename in dict.fromkeys(g.pagename for g in chosen):
+            page = next((p for p in self._pages if p.name == pagename), None)
+            if page is None:
+                continue
+            groups = [g for g in chosen if g.pagename == pagename]
+            new_blocks, applied = workbench_ops.merge_blocks(
+                page.blocks, groups, flatten_lines=bool(flatten_lines)
+            )
+            if not applied:
+                continue
+            raw_by_bid: dict[int, dict] = {}
+            for i, blk in enumerate(page.blocks):
+                raw = (
+                    page.raw_blocks[i]
+                    if i < len(page.raw_blocks) and isinstance(page.raw_blocks[i], dict)
+                    else {}
+                )
+                raw_by_bid[blk.bid] = copy.deepcopy(raw)
+            new_raw = [
+                copy.deepcopy(raw_by_bid.get(blk.bid, {})) for blk in new_blocks
+            ]
+            command_pages.append(
+                (
+                    pagename,
+                    copy.deepcopy(page.blocks),
+                    copy.deepcopy(page.raw_blocks),
+                    copy.deepcopy(new_blocks),
+                    copy.deepcopy(new_raw),
+                )
+            )
+            applied_keys.extend(applied)
+        if not command_pages:
+            message = QCoreApplication.translate(
+                "WorkbenchBatchView",
+                "No group could be merged (suspect false groupings are excluded).",
+            )
+            self._set_status(message)
+            return message
+        command = _BlocksCommand("merge", command_pages)
+        self._push_undo_command(command)
+        self._apply_blocks_command(command, use_before=False)
+        message = (
+            QCoreApplication.translate("WorkbenchTasks", "Merge %1 group(s)").replace(
+                "%1", str(len(applied_keys))
+            )
+            + " — "
+            + QCoreApplication.translate("BatchTaskView", "Done.")
+        )
+        self._set_status(message)
+        self.planWorkbenchMerge()
+        return message
+
+    @staticmethod
+    def _qimage_gray_array(image: QImage):
+        import numpy as np
+
+        if image is None or image.isNull():
+            return None
+        gray = image.convertToFormat(QImage.Format.Format_Grayscale8)
+        width, height = gray.width(), gray.height()
+        if width <= 0 or height <= 0:
+            return None
+        stride = gray.bytesPerLine()
+        try:
+            raw = bytes(gray.constBits())
+        except Exception:
+            raw = bytes(gray.bits())
+        if len(raw) < stride * height:
+            return None
+        arr = np.frombuffer(raw, dtype=np.uint8, count=stride * height).reshape(
+            height, stride
+        )
+        return np.ascontiguousarray(arr[:, :width])
+
+    @staticmethod
+    def _array_to_gray_qimage(array) -> QImage:
+        import numpy as np
+
+        arr = np.ascontiguousarray(array, dtype=np.uint8)
+        height, width = arr.shape[:2]
+        stride = (width + 3) & ~3
+        if stride == width:
+            data = arr.tobytes()
+        else:
+            padded = np.zeros((height, stride), dtype=np.uint8)
+            padded[:, :width] = arr
+            data = padded.tobytes()
+        return QImage(
+            data,
+            width,
+            height,
+            stride,
+            QImage.Format.Format_Grayscale8,
+        ).copy()
+
+    @staticmethod
+    def _page_mask_numpy(page: PageData):
+        image = page.mask_image
+        if image is None or image.isNull():
+            return None
+        return MainWindowController._qimage_gray_array(image)
+
+    def _mask_file_exists(self, page: PageData) -> bool:
+        path = self._mask_path_for(page)
+        if path.is_file():
+            return True
+        return path.with_suffix(".jxl").is_file()
+
+    def _simple_inputs(self, page: PageData):
+        from utils.io_utils import imread
+
+        if not page.blocks:
+            return None, None, workbench_ops.SKIP_NO_BLOCKS
+        if not self._mask_file_exists(page):
+            return None, None, workbench_ops.SKIP_NO_MASK
+        self._ensure_page_mask(page)
+        mask = self._page_mask_numpy(page)
+        if mask is None:
+            return None, None, workbench_ops.SKIP_NO_MASK
+        img = imread(page.original_path)
+        if img is None:
+            return None, None, workbench_ops.SKIP_NO_IMAGE
+        if mask.shape[:2] != img.shape[:2]:
+            return None, None, workbench_ops.SKIP_MASK_MISMATCH
+        return img, mask, None
+
+    @Slot()
+    def planWorkbenchSimpleInpaint(self) -> None:
+        report_pages: dict[str, dict] = {}
+        skipped: dict[str, str] = {}
+        totals = {"simple": 0, "complex": 0, "unknown": 0}
+        for page in self._pages:
+            img, mask, reason = self._simple_inputs(page)
+            if reason is not None:
+                skipped[page.name] = reason
+                continue
+            entry = workbench_ops.scan_simple_page(page.blocks, img, mask)
+            for kind in totals:
+                totals[kind] += entry[kind]
+            if not entry["rects"]:
+                skipped[page.name] = workbench_ops.SKIP_NO_SIMPLE
+                continue
+            report_pages[page.name] = entry
+        rows = [
+            {
+                "key": pagename,
+                "pageName": pagename,
+                "simple": entry["simple"],
+                "complex": entry["complex"],
+                "unknown": entry["unknown"],
+                "checked": True,
+                "detail": ", ".join(
+                    f"{r[0]},{r[1]} {r[2] - r[0]}x{r[3] - r[1]}"
+                    for r in entry["rects"][:8]
+                ),
+            }
+            for pagename, entry in report_pages.items()
+        ]
+        self._workbench_simple_rows = rows
+        self._workbench_simple_summary = (
+            QCoreApplication.translate(
+                "WorkbenchTasks",
+                "%1 page(s) will be filled (%2 block(s) in total); %3 complex and %4 undecided block(s) across the book stay untouched.",
+            )
+            .replace("%1", str(len(report_pages)))
+            .replace("%2", str(totals["simple"]))
+            .replace("%3", str(totals["complex"]))
+            .replace("%4", str(totals["unknown"]))
+        )
+        self._workbench_simple_detail = self._workbench_skip_format(skipped)
+        self.workbenchChanged.emit()
+
+    @staticmethod
+    def _encode_image_bytes(image, suffix: str) -> bytes:
+        import io
+
+        from PIL import Image
+
+        suffix = (suffix or ".png").lower()
+        fmt = {
+            ".jpg": "JPEG",
+            ".jpeg": "JPEG",
+            ".webp": "WEBP",
+            ".bmp": "BMP",
+        }.get(suffix, "PNG")
+        buffer = io.BytesIO()
+        Image.fromarray(image).save(buffer, format=fmt)
+        return buffer.getvalue()
+
+    @Slot("QVariantList", result=str)
+    def applyWorkbenchSimpleInpaint(self, keys) -> str:
+        selected = [str(k) for k in (keys or [])]
+        if not selected:
+            message = QCoreApplication.translate("WorkbenchTasks", "No candidates")
+            self._set_status(message)
+            return message
+        if not self._directory:
+            message = "No project directory"
+            self._set_status(message)
+            return message
+        entries: list[tuple[str, bytes | None, bytes | None, str, str]] = []
+        filled_blocks = 0
+        applied_pages: list[str] = []
+        for page in self._pages:
+            if page.name not in selected:
+                continue
+            img, mask, reason = self._simple_inputs(page)
+            if reason is not None:
+                continue
+            filled, entry = workbench_ops.fill_simple_page(page.blocks, img, mask)
+            if not entry["rects"]:
+                continue
+            dest = Path(self._directory) / "inpainted" / page.name
+            before_base = page.base_path
+            before_bytes = dest.read_bytes() if dest.is_file() else None
+            existing = None
+            if before_bytes is not None:
+                try:
+                    from utils.io_utils import imread
+
+                    existing = imread(str(dest))
+                except Exception:
+                    existing = None
+            if existing is not None and existing.shape == filled.shape:
+                filled = workbench_ops.transfer_covered(
+                    existing, img, filled, entry["rects"]
+                )
+            after_bytes = self._encode_image_bytes(filled, dest.suffix)
+            after_base = str(dest)
+            entries.append(
+                (page.name, before_bytes, after_bytes, before_base, after_base)
+            )
+            filled_blocks += len(entry["rects"])
+            applied_pages.append(page.name)
+        if not entries:
+            message = QCoreApplication.translate(
+                "WorkbenchBatchView", "No page could be filled."
+            )
+            self._set_status(message)
+            return message
+        command = _InpaintCommand("inpaint", entries)
+        self._push_undo_command(command)
+        self._apply_inpaint_command(command, use_before=False)
+        message = (
+            QCoreApplication.translate("WorkbenchTasks", "Fill %1 page(s)").replace(
+                "%1", str(len(applied_pages))
+            )
+            + f" · {filled_blocks} block(s)"
+        )
+        self._set_status(message)
+        self.planWorkbenchSimpleInpaint()
+        return message
 
     # ── demo data generation ──────────────────────────────────
 

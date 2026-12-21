@@ -187,10 +187,12 @@ Rectangle {
         id: editMenu
         ShellMenuItem {
             text: qsTranslate("TitleBar", "Undo")
+            enabled: MainWindow.canUndo
             onTriggered: MainWindow.triggerAction("undo")
         }
         ShellMenuItem {
             text: qsTranslate("TitleBar", "Redo")
+            enabled: MainWindow.canRedo
             onTriggered: MainWindow.triggerAction("redo")
         }
         MenuSeparator {
@@ -205,11 +207,7 @@ Rectangle {
         }
         ShellMenuItem {
             text: qsTranslate("TitleBar", "Global Search")
-            onTriggered: {
-                MainWindow.triggerAction("global_search")
-                if (!MainWindow.searchPanelVisible)
-                    MainWindow.toggleSearchPanel()
-            }
+            onTriggered: MainWindow.triggerAction("global_search")
         }
     }
 

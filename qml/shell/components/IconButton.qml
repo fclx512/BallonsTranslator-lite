@@ -35,7 +35,9 @@ Item {
                 return Theme.accentSelected
             if (root.hovered && !root.outlineOnHover)
                 return root.warningHover ? Theme.danger : Theme.bgHover
-            return "transparent"
+            if (root.warningHover)
+                return Theme.withAlpha(Theme.danger, 0)
+            return Theme.withAlpha(Theme.bgHover, 0)
         }
         border.width: root.hovered && root.outlineOnHover && !(root.checked || root.menuOpen) ? 1 : 0
         border.color: Theme.border

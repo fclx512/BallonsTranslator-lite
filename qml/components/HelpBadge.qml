@@ -12,7 +12,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusLg
-        color: hover.hovered ? Theme.bgHover : "transparent"
+        color: hover.hovered ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
         border.width: 1
         border.color: hover.hovered ? Theme.iconNormal : Theme.textMuted
         Behavior on color {

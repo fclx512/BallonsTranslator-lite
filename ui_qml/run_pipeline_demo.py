@@ -6,14 +6,18 @@ Examples::
     QT_QPA_PLATFORM=windows ../BallonsTranslator-lite-qml-env/Scripts/python.exe -u -m ui_qml.run_pipeline_demo --lang zh_CN --screenshot tmp/runpipeline_agent
     QT_QPA_PLATFORM=windows ../BallonsTranslator-lite-qml-env/Scripts/python.exe -u -m ui_qml.run_pipeline_demo --lang zh_CN --smoke
 
-The demo never runs the real pipeline.  ``--screenshot`` renders representative
-states, ``--smoke`` drives the QML window/controller interactions with QTest
-(with ``persist=False`` and pcfg restoration).
+The demo uses ``DryRunPipelineBridge`` (in-process fake worker) so it never
+launches a real pipeline subprocess.  ``--screenshot`` renders representative
+states, ``--smoke`` drives the QML window/controller interactions and the
+bridge state machine with QTest (with ``persist=False`` and pcfg restoration).
+``--real-smoke`` runs the real bundled-Python worker once on an isolated copy
+of the demo project with no-model stages (``none`` detector / ``none_ocr``).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from dataclasses import dataclass, field
@@ -25,8 +29,14 @@ from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
-from utils.config import RunStatus, pcfg
+from utils.config import RunStatus, json_dump_program_config, pcfg
 
+from .pipeline_bridge import (
+    DryRunPipelineBridge,
+    PipelineBridge,
+    PipelineJob,
+    PipelineStartError,
+)
 from .run_pipeline_controller import (
     DEFAULT_SOURCE_LANGUAGES,
     DEFAULT_TARGET_LANGUAGES,
@@ -59,6 +69,7 @@ class PipelineDemoContext:
     controller: RunPipelineController
     translator: QTranslator | None = None
     warnings: list[str] = field(default_factory=list)
+    pipeline_bridge: PipelineBridge | DryRunPipelineBridge | None = None
 
     @property
     def window(self) -> QQuickWindow | None:
@@ -89,6 +100,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="Render representative states to a directory and exit",
     )
     parser.add_argument("--smoke", action="store_true", help="Run QTest interaction checks and exit")
+    parser.add_argument(
+        "--real-smoke",
+        action="store_true",
+        help="Run the real bundled-Python worker on an isolated demo project copy and exit",
+    )
     parser.add_argument("--empty-project", action="store_true", help="Use a project with no pages")
     return parser.parse_args(argv)
 
@@ -115,6 +131,7 @@ def create_demo_context(
     persist: bool | None = None,
     lang: str | None = None,
     theme_override: tuple[int, bool, bool] | None = None,
+    pipeline_bridge: PipelineBridge | DryRunPipelineBridge | None = None,
 ) -> PipelineDemoContext:
     """Build QGuiApplication + engine + Theme/Pipeline singletons + demo project."""
     args = _parse_args(list(argv or []))
@@ -145,6 +162,8 @@ def create_demo_context(
 
     page_names = [] if args.empty_project else list(DEMO_PAGE_NAMES)
     progress_codes = [] if args.empty_project else list(DEMO_PROGRESS_CODES)
+    if pipeline_bridge is None:
+        pipeline_bridge = DryRunPipelineBridge(step_ms=50)
     controller = RunPipelineController(
         persist=persist,
         page_names=page_names,
@@ -153,6 +172,7 @@ def create_demo_context(
         project_directory="demo_project",
         supported_src_list=DEFAULT_SOURCE_LANGUAGES,
         supported_tgt_list=DEFAULT_TARGET_LANGUAGES,
+        bridge=pipeline_bridge,
     )
 
     # Explicit singleton registration with strong references held by this context.
@@ -181,6 +201,7 @@ def create_demo_context(
         controller=controller,
         translator=translator,
         warnings=warnings,
+        pipeline_bridge=pipeline_bridge,
     )
 
 
@@ -426,6 +447,382 @@ def _tr(context: str, source: str) -> str:
     return QCoreApplication.translate(context, source)
 
 
+def _pump_until(predicate, timeout_ms: int = 5000) -> bool:
+    import time
+
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if predicate():
+            return True
+        _wait(10)
+    QCoreApplication.processEvents()
+    return bool(predicate())
+
+
+def _run_controller_state_machine_checks(passed: list[str]) -> None:
+    """Bridge/controller state machine with the in-process dry-run bridge."""
+    from .run_pipeline_controller import RunPipelineController
+
+    def make(pages, bridge, **kwargs):
+        return RunPipelineController(
+            persist=False,
+            page_names=pages,
+            current_page=pages[0] if pages else "",
+            project_directory="demo_project",
+            bridge=bridge,
+            **kwargs,
+        )
+
+    # Success path + duplicate-start guard + progress/finished feedback.
+    bridge = DryRunPipelineBridge(step_ms=5, pages_override=["a.png", "b.png"])
+    ctrl = make(["a.png", "b.png"], bridge)
+    events = {"start": 0, "progress": [], "finished": [], "failed": [], "cancelled": 0}
+    ctrl.startRequested.connect(lambda: events.__setitem__("start", events["start"] + 1))
+    ctrl.progress.connect(lambda payload: events["progress"].append(payload))
+    ctrl.finished.connect(lambda summary: events["finished"].append(summary))
+    ctrl.failed.connect(lambda message: events["failed"].append(message))
+    ctrl.cancelled.connect(lambda: events.__setitem__("cancelled", events["cancelled"] + 1))
+    ctrl.start()
+    assert ctrl.property("isRunning") is True
+    assert ctrl.property("runState") == "running"
+    assert ctrl.property("canStart") is False
+    assert ctrl.property("canCancel") is True
+    ctrl.start()  # duplicate start must be ignored
+    assert events["start"] == 1
+    assert _pump_until(lambda: not ctrl.property("isRunning"))
+    assert ctrl.property("runState") == "succeeded"
+    assert events["failed"] == [] and events["cancelled"] == 0
+    assert len(events["finished"]) == 1
+    assert events["finished"][0].get("completed") == ["a.png", "b.png"]
+    assert ctrl.property("progressFraction") == 1.0
+    assert ctrl.property("completedPages") == 2
+    assert ctrl.property("canStart") is True
+    assert ctrl.property("canCancel") is False
+    assert any(payload.get("type") == "page" for payload in events["progress"])
+
+    # Failure path: never report success.
+    bridge_fail = DryRunPipelineBridge(fail_message="simulated failure", hold_ms=1)
+    fail_ctrl = make(["a.png"], bridge_fail)
+    fail_events = {"finished": [], "failed": [], "cancelled": 0}
+    fail_ctrl.finished.connect(lambda summary: fail_events["finished"].append(summary))
+    fail_ctrl.failed.connect(lambda message: fail_events["failed"].append(message))
+    fail_ctrl.cancelled.connect(lambda: fail_events.__setitem__("cancelled", fail_events["cancelled"] + 1))
+    fail_ctrl.start()
+    assert _pump_until(lambda: not fail_ctrl.property("isRunning"))
+    assert fail_ctrl.property("runState") == "failed"
+    assert fail_events["failed"] == ["simulated failure"]
+    assert fail_events["finished"] == []
+    assert fail_events["cancelled"] == 0
+    assert fail_ctrl.property("errorMessage") == "simulated failure"
+    assert fail_ctrl.property("progressFraction") == 0.0
+    assert fail_ctrl.property("canStart") is True
+
+    # Cancel path: cooperation then cleanup.
+    bridge_cancel = DryRunPipelineBridge(step_ms=250, pages_override=["a.png", "b.png", "c.png"])
+    cancel_ctrl = make(["a.png", "b.png", "c.png"], bridge_cancel)
+    cancel_events = {"cancel_requested": 0, "finished": [], "failed": [], "cancelled": 0}
+    cancel_ctrl.cancelRequested.connect(
+        lambda: cancel_events.__setitem__("cancel_requested", cancel_events["cancel_requested"] + 1)
+    )
+    cancel_ctrl.finished.connect(lambda summary: cancel_events["finished"].append(summary))
+    cancel_ctrl.failed.connect(lambda message: cancel_events["failed"].append(message))
+    cancel_ctrl.cancelled.connect(lambda: cancel_events.__setitem__("cancelled", cancel_events["cancelled"] + 1))
+    cancel_ctrl.start()
+    assert cancel_ctrl.property("isRunning") is True
+    cancel_ctrl.cancel()
+    assert cancel_events["cancel_requested"] == 1
+    assert cancel_ctrl.property("runState") == "cancelling"
+    assert cancel_ctrl.property("lastAction") == "cancel"
+    assert _pump_until(lambda: not cancel_ctrl.property("isRunning"))
+    assert cancel_ctrl.property("runState") == "cancelled"
+    assert cancel_events["cancelled"] == 1
+    assert cancel_events["finished"] == []
+    assert cancel_events["failed"] == []
+    assert cancel_ctrl.property("canStart") is True
+
+    # Immediate bridge validation error must surface as failed, not success.
+    bad_ctrl = RunPipelineController(
+        persist=False,
+        page_names=["a.png"],
+        current_page="a.png",
+        project_directory="",
+        bridge=DryRunPipelineBridge(step_ms=1),
+    )
+    bad_failed = []
+    bad_finished = []
+    bad_ctrl.failed.connect(lambda message: bad_failed.append(message))
+    bad_ctrl.finished.connect(lambda summary: bad_finished.append(summary))
+    bad_ctrl.start()
+    assert _pump_until(lambda: not bad_ctrl.property("isRunning"))
+    assert bad_ctrl.property("runState") == "failed"
+    assert bad_failed and bad_finished == []
+    assert bad_ctrl.property("canStart") is True
+
+    # Static preflight: missing model/package warnings and clear-results confirm.
+    import ui_qml.run_pipeline_controller as _rpc
+
+    preflight_ctrl = make(
+        ["a.png", "b.png"],
+        DryRunPipelineBridge(step_ms=5, pages_override=["a.png", "b.png"]),
+        has_existing_blocks=True,
+    )
+    preflight_events = {"start": 0, "finished": [], "failed": []}
+    preflight_ctrl.startRequested.connect(
+        lambda: preflight_events.__setitem__("start", preflight_events["start"] + 1)
+    )
+    preflight_ctrl.finished.connect(lambda summary: preflight_events["finished"].append(summary))
+    preflight_ctrl.failed.connect(lambda message: preflight_events["failed"].append(message))
+    preflight_ctrl.setTaskIndex(0)
+    preflight_ctrl.setKeepExistingLines(False)
+    preflight_ctrl.start()
+    assert preflight_ctrl.property("preflightVisible") is True
+    assert preflight_events["start"] == 0
+    assert _tr("MainWindow", "Run will clear previous results. Continue?") in str(
+        preflight_ctrl.property("preflightMessage")
+    )
+    preflight_ctrl.cancelPreflight()
+    assert preflight_ctrl.property("preflightVisible") is False
+    assert preflight_events["start"] == 0
+
+    orig_missing_files = _rpc._missing_model_files
+    orig_missing_pkgs = _rpc._missing_module_packages
+    _rpc._missing_model_files = (
+        lambda module_type, module_name: ["data/models/missing.ckpt"]
+        if module_type == "textdetector"
+        else orig_missing_files(module_type, module_name)
+    )
+    _rpc._missing_module_packages = (
+        lambda module_type, module_name: ["fake-pkg>=1"]
+        if module_type == "ocr"
+        else orig_missing_pkgs(module_type, module_name)
+    )
+    try:
+        preflight_ctrl.start()
+        assert preflight_ctrl.property("preflightVisible") is True
+        assert preflight_ctrl.property("preflightTitle")
+        assert preflight_ctrl.property("preflightConfirmText") != ""
+        warning_message = str(preflight_ctrl.property("preflightMessage"))
+        assert "data/models/missing.ckpt" in warning_message
+        assert "fake-pkg>=1" in warning_message
+        preflight_ctrl.confirmPreflight()
+        assert preflight_events["start"] == 1
+        assert _pump_until(lambda: not preflight_ctrl.property("isRunning"))
+        assert preflight_ctrl.property("runState") == "succeeded"
+        assert preflight_events["finished"]
+    finally:
+        _rpc._missing_model_files = orig_missing_files
+        _rpc._missing_module_packages = orig_missing_pkgs
+
+    # Host hooks: project dir / copy flag properties.
+    bad_ctrl.set_project_dir("other_project")
+    assert bad_ctrl.property("projectDirectory") == "other_project"
+    bad_ctrl.set_copy_project(True)
+    assert bad_ctrl.property("copyProject") is True
+    passed.append("controller bridge state machine: success/failure/cancel/guard")
+
+
+def _run_fake_worker_checks(passed: list[str]) -> None:
+    """Real QProcess bridge protocol checks using a tiny stdlib fake worker."""
+    import shutil
+    import tempfile
+    import time
+
+    fake_source = r'''
+import argparse, json, os, sys, time
+from pathlib import Path
+parser = argparse.ArgumentParser()
+parser.add_argument("--job", required=True)
+args = parser.parse_args()
+job = json.loads(Path(args.job).read_text(encoding="utf-8"))
+mode = os.environ.get("FAKE_WORKER_MODE", "success")
+def emit(event):
+    sys.stdout.write("BT_PIPE_EVENT " + json.dumps(event) + "\n")
+    sys.stdout.flush()
+pages = job.get("pages") or []
+emit({"type": "started", "taskMode": job.get("task_mode"), "pages": pages,
+      "pageCount": len(pages), "projectDir": job.get("project_dir")})
+print("fake worker plain stdout log", flush=True)
+sys.stderr.write("fake worker stderr note\n")
+sys.stderr.flush()
+config = json.loads(Path(job["config_path"]).read_text(encoding="utf-8"))
+if mode == "fail":
+    emit({"type": "log", "level": "error", "message": "fake failure"})
+    emit({"type": "done", "status": "failed", "message": "fake failure",
+          "summary": {"errors": ["fake failure"]}})
+    raise SystemExit(1)
+if mode == "crash":
+    print("about to crash", flush=True)
+    raise SystemExit(3)
+if mode == "hang":
+    time.sleep(30)
+    raise SystemExit(0)
+for index, page in enumerate(pages, 1):
+    frac = (index - 1) / max(1, len(pages))
+    emit({"type": "phase", "phase": "detect", "state": "running", "page": page,
+          "pageIndex": index, "pageCount": len(pages), "fraction": frac})
+    emit({"type": "page", "page": page, "pageIndex": index, "pageCount": len(pages),
+          "state": "done", "completed": index, "fraction": index / max(1, len(pages))})
+emit({"type": "done", "status": "succeeded", "message": "ok",
+      "summary": {"completed": pages, "pageCount": len(pages),
+                  "configPath": job["config_path"], "projectDir": job["project_dir"],
+                  "workDir": job["work_dir"], "configMark": config.get("mark")}})
+'''
+
+    def make_bridge():
+        return PipelineBridge(
+            repo_root=ROOT,
+            python_executable=sys.executable,
+            worker_script=fake_script,
+            cancel_grace_ms=150,
+        )
+
+    def wait_events(bridge, events, timeout_ms=5000):
+        return _pump_until(
+            lambda: not bridge.is_running()
+            and bool(events["finished"] or events["failed"] or events["cancelled"]),
+            timeout_ms,
+        )
+
+    def attach(bridge):
+        events = {
+            "started": 0,
+            "progress": [],
+            "log": [],
+            "finished": [],
+            "failed": [],
+            "cancelled": 0,
+        }
+        bridge.started.connect(lambda: events.__setitem__("started", events["started"] + 1))
+        bridge.progress.connect(lambda payload: events["progress"].append(payload))
+        bridge.logMessage.connect(lambda message: events["log"].append(message))
+        bridge.finished.connect(lambda summary: events["finished"].append(summary))
+        bridge.failed.connect(lambda message: events["failed"].append(message))
+        bridge.cancelled.connect(lambda: events.__setitem__("cancelled", events["cancelled"] + 1))
+        return events
+
+    with tempfile.TemporaryDirectory(prefix="btl_qml_bridge_test_") as temp:
+        temp_path = Path(temp)
+        project_dir = temp_path / "project"
+        project_dir.mkdir()
+        fake_script = temp_path / "fake_worker.py"
+        fake_script.write_text(fake_source, encoding="utf-8")
+        real_config = ROOT / "config" / "config.json"
+        real_config_before = (
+            (real_config.read_bytes(), real_config.stat().st_mtime_ns)
+            if real_config.is_file()
+            else None
+        )
+
+        bridge = make_bridge()
+        # Success job: verifies command construction, config/job isolation,
+        # JSONL parsing and restartability.
+        events = attach(bridge)
+        job = PipelineJob(
+            project_dir=str(project_dir),
+            config_data={"mark": "isolated", "module": {}},
+            pages=["p1.png", "p2.png"],
+            task_mode="recognize",
+            keep_work_dir=True,
+            extra_env={"FAKE_WORKER_MODE": "success"},
+        )
+        assert bridge.start(job) is True
+        assert wait_events(bridge, events)
+        assert events["started"] == 1
+        assert events["failed"] == [] and events["cancelled"] == 0
+        assert len(events["finished"]) == 1
+        summary = events["finished"][0]
+        assert summary["completed"] == ["p1.png", "p2.png"]
+        assert summary["configMark"] == "isolated"
+        assert any(item.get("type") == "page" for item in events["progress"])
+        assert any("fake worker plain stdout log" in line for line in events["log"])
+        assert any("fake worker stderr note" in line for line in events["log"])
+        work_dir = Path(bridge.work_dir)
+        assert work_dir.is_dir() and work_dir != (ROOT / "config")
+        assert Path(summary["configPath"]) == work_dir / "config.json"
+        assert Path(summary["configPath"]) != real_config.resolve()
+        job_spec = json.loads((work_dir / "job.json").read_text(encoding="utf-8"))
+        assert job_spec["task_mode"] == "recognize"
+        assert job_spec["cancel_flag"] == str(work_dir / "cancel.flag")
+        assert json.loads(Path(summary["configPath"]).read_text(encoding="utf-8"))["mark"] == "isolated"
+        assert bridge.is_running() is False
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+        # Failure job: done failed -> failed signal, no success.
+        bridge = make_bridge()
+        events = attach(bridge)
+        assert bridge.start(
+            PipelineJob(
+                project_dir=str(project_dir),
+                config_data={"mark": "fail"},
+                pages=["p1.png"],
+                task_mode="recognize",
+                extra_env={"FAKE_WORKER_MODE": "fail"},
+            )
+        )
+        assert wait_events(bridge, events)
+        assert events["finished"] == []
+        assert events["failed"] == ["fake failure"]
+        assert bridge.is_running() is False
+
+        # Crash without done: process exit must be a failure with log tail.
+        bridge = make_bridge()
+        events = attach(bridge)
+        assert bridge.start(
+            PipelineJob(
+                project_dir=str(project_dir),
+                config_data={"mark": "crash"},
+                pages=["p1.png"],
+                task_mode="recognize",
+                extra_env={"FAKE_WORKER_MODE": "crash"},
+            )
+        )
+        assert wait_events(bridge, events)
+        assert events["finished"] == []
+        assert events["failed"] and "exited with code 3" in events["failed"][0]
+        assert "about to crash" in events["failed"][0]
+        assert bridge.is_running() is False
+
+        # Cancellation: bridge writes cancel flag then kills after grace.
+        bridge = make_bridge()
+        events = attach(bridge)
+        assert bridge.start(
+            PipelineJob(
+                project_dir=str(project_dir),
+                config_data={"mark": "hang"},
+                pages=["p1.png"],
+                task_mode="recognize",
+                extra_env={"FAKE_WORKER_MODE": "hang"},
+            )
+        )
+        assert _pump_until(lambda: any(item.get("type") == "started" for item in events["progress"]))
+        bridge.cancel()
+        assert wait_events(bridge, events)
+        assert events["cancelled"] == 1
+        assert events["finished"] == [] and events["failed"] == []
+        assert bridge.is_running() is False
+
+        # Validation errors surface synchronously.
+        try:
+            bridge.start(PipelineJob(project_dir=str(temp_path / "missing"), config_data={}))
+        except PipelineStartError:
+            pass
+        else:
+            raise AssertionError("missing project should raise PipelineStartError")
+        assert bridge.is_running() is False
+
+        if real_config_before is not None:
+            assert real_config.read_bytes() == real_config_before[0]
+            assert real_config.stat().st_mtime_ns == real_config_before[1]
+
+    passed.append("PipelineBridge QProcess protocol: success/fail/crash/cancel/isolation")
+
+
+def _run_smoke_bridge_checks(passed: list[str]) -> None:
+    _run_controller_state_machine_checks(passed)
+    _run_fake_worker_checks(passed)
+
+
 def run_smoke(args: argparse.Namespace) -> int:
     from PySide6.QtTest import QTest  # noqa: F401
 
@@ -474,7 +871,20 @@ def run_smoke(args: argparse.Namespace) -> int:
 
     passed: list[str] = []
     controller = ctx.controller
-    signals = {"start": 0, "cancel": 0, "stage": [], "module": [], "source": [], "target": [], "materials": 0}
+    signals = {
+        "start": 0,
+        "cancel": 0,
+        "stage": [],
+        "module": [],
+        "source": [],
+        "target": [],
+        "materials": 0,
+        "finished": [],
+        "failed": [],
+        "cancelled": 0,
+        "progress": [],
+        "log": [],
+    }
     controller.startRequested.connect(lambda: signals.__setitem__("start", signals["start"] + 1))
     controller.cancelRequested.connect(lambda: signals.__setitem__("cancel", signals["cancel"] + 1))
     controller.stageToggled.connect(lambda stage, checked: signals["stage"].append((stage, checked)))
@@ -482,6 +892,11 @@ def run_smoke(args: argparse.Namespace) -> int:
     controller.translateSourceChanged.connect(lambda value: signals["source"].append(value))
     controller.translateTargetChanged.connect(lambda value: signals["target"].append(value))
     controller.materialsRequested.connect(lambda: signals.__setitem__("materials", signals["materials"] + 1))
+    controller.finished.connect(lambda summary: signals["finished"].append(summary))
+    controller.failed.connect(lambda message: signals["failed"].append(message))
+    controller.cancelled.connect(lambda: signals.__setitem__("cancelled", signals["cancelled"] + 1))
+    controller.progress.connect(lambda payload: signals["progress"].append(payload))
+    controller.logMessage.connect(lambda message: signals["log"].append(message))
 
     try:
         # 1. Initial state (recognize task, all pages).
@@ -694,12 +1109,24 @@ def run_smoke(args: argparse.Namespace) -> int:
         assert signals["start"] == 1
         assert controller.property("lastAction") == "start"
         assert bool(_find(window, "statusText").property("visible")) is True
-        assert str(_find(window, "statusText").property("text")).startswith(_tr("RunPipelineDialog", "Run"))
+        assert str(_find(window, "statusText").property("text")).startswith(
+            _tr("RunPipelineDialog", "Run")
+        )
         assert bool(pcfg.module.render_after_pipeline) is False
         assert bool(pcfg.module.enable_translate) is True
         assert bool(pcfg.module.enable_detect) is False
         assert bool(pcfg.module.enable_ocr) is False
         assert bool(pcfg.module.enable_inpaint) is False
+        assert bool(_find(window, "startButton").property("enabled")) is False
+        assert _pump_until(lambda: not controller.property("isRunning"))
+        assert controller.property("runState") == "succeeded"
+        assert len(signals["finished"]) == 1
+        assert signals["finished"][0].get("taskMode") == "translate"
+        assert signals["failed"] == []
+        assert controller.property("progressFraction") == 1.0
+        assert bool(_find(window, "runProgressPanel").property("visible")) is True
+        assert bool(_find(window, "startButton").property("enabled")) is True
+        passed.append("dry-run start executes worker bridge and succeeds")
 
         stages_after_translate = {
             key: bool(getattr(pcfg.module, key))
@@ -710,6 +1137,10 @@ def run_smoke(args: argparse.Namespace) -> int:
         controller.setRenderAfterPipeline(True)
         _click(window, "startButton")
         assert signals["start"] == 2
+        assert _pump_until(lambda: not controller.property("isRunning"))
+        assert controller.property("runState") == "succeeded"
+        assert len(signals["finished"]) == 2
+        assert signals["finished"][-1].get("taskMode") == "render"
         for key, value in stages_after_translate.items():
             assert bool(getattr(pcfg.module, key)) is value  # render-only leaves pcfg untouched
         assert bool(pcfg.module.render_after_pipeline) is False
@@ -717,8 +1148,68 @@ def run_smoke(args: argparse.Namespace) -> int:
         _click(window, "closeButton")
         assert signals["cancel"] == 1
         assert controller.property("lastAction") == "cancel"
-        assert str(_find(window, "statusText").property("text")) == _tr("PipelineRunDialog", "Close")
+        assert str(_find(window, "statusText").property("text")) == _tr("RunPipelineDialog", "Close")
         passed.append("start/cancel controller boundary + pcfg commit semantics")
+
+        # 9. Failure feedback in the dialog (never disguised as success).
+        controller.set_bridge(DryRunPipelineBridge(fail_message="simulated failure", hold_ms=1))
+        controller.setTaskIndex(0)
+        controller.setScope("all")
+        _wait(100)
+        _click(window, "startButton")
+        assert _pump_until(lambda: not controller.property("isRunning"))
+        assert controller.property("runState") == "failed"
+        assert controller.property("errorMessage") == "simulated failure"
+        assert controller.property("progressFraction") == 0.0
+        error_item = _find(window, "runErrorText")
+        assert bool(error_item.property("visible")) is True
+        assert "simulated failure" in str(error_item.property("text"))
+        assert str(_find(window, "statusText").property("text")).startswith(
+            _tr("RunPipelineDialog", "Run")
+        )
+        passed.append("dialog failure feedback rejects fake success")
+
+        # 9b. Preflight confirmation dialog: clear-results prompt via Start,
+        #     Cancel keeps idle, Confirm proceeds to the dry-run worker.
+        controller.set_bridge(DryRunPipelineBridge(step_ms=5))
+        controller.setTaskIndex(0)
+        controller.setScope("all")
+        controller.setKeepExistingLines(False)
+        controller.set_project_state(
+            "demo_project",
+            DEMO_PAGE_NAMES,
+            "001.jpg",
+            progress_codes=DEMO_PROGRESS_CODES,
+            has_existing_blocks=True,
+        )
+        _wait(80)
+        starts_before_preflight = signals["start"]
+        _click(window, "startButton")
+        _wait(100)
+        assert controller.property("preflightVisible") is True
+        assert signals["start"] == starts_before_preflight
+        assert str(controller.property("preflightConfirmText")) == _tr("MainWindow", "Run")
+        assert _tr("MainWindow", "Run will clear previous results. Continue?") in str(
+            controller.property("preflightMessage")
+        )
+        preflight_dialog = _find(window, "runPreflightDialog")
+        assert bool(preflight_dialog.property("opened")) is True
+        _click(window, "runPreflightCancel")
+        _wait(120)
+        assert controller.property("preflightVisible") is False
+        assert signals["start"] == starts_before_preflight
+        _click(window, "startButton")
+        _wait(100)
+        assert controller.property("preflightVisible") is True
+        _click(window, "runPreflightConfirm")
+        _wait(120)
+        assert signals["start"] == starts_before_preflight + 1
+        assert _pump_until(lambda: not controller.property("isRunning"))
+        assert controller.property("runState") == "succeeded"
+        passed.append("preflight clear-results dialog cancel/confirm")
+
+        # 10. Bridge/controller state machine + QProcess protocol checks.
+        _run_smoke_bridge_checks(passed)
 
         if ctx.warnings:
             print("QML warnings:\n" + "\n".join(ctx.warnings), file=sys.stderr)
@@ -739,10 +1230,135 @@ def run_smoke(args: argparse.Namespace) -> int:
         restore_pcfg()
 
 
+def run_real_smoke(args: argparse.Namespace) -> int:
+    """One lightweight real worker call on an isolated demo project copy."""
+    import hashlib
+
+    from PySide6.QtCore import QCoreApplication
+
+    app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+    demo_src = ROOT / "tmp" / "mainshell_agent" / "demo_project"
+    candidates = sorted(demo_src.glob("imgtrans_*.json")) if demo_src.is_dir() else []
+    project_json = candidates[0] if candidates else demo_src / "imgtrans_proj.json"
+    if not project_json.is_file():
+        print(f"real smoke: demo project not found: {project_json}", file=sys.stderr)
+        return 1
+
+    original_project = project_json.read_bytes()
+    real_config = ROOT / "config" / "config.json"
+    config_before = (
+        (real_config.read_bytes(), real_config.stat().st_mtime_ns)
+        if real_config.is_file()
+        else None
+    )
+    project_data = json.loads(original_project.decode("utf-8"))
+    page_names = list(project_data.get("pages", {}).keys())
+    if not page_names:
+        print("real smoke: demo project has no pages", file=sys.stderr)
+        return 1
+    first_page = page_names[0]
+
+    config = json.loads(json_dump_program_config(pcfg))
+    module = config.setdefault("module", {})
+    module.update(
+        {
+            "textdetector": "none",
+            "ocr": "none_ocr",
+            "translator": "None",
+            "inpainter": "none",
+            "enable_detect": True,
+            "enable_ocr": True,
+            "enable_translate": False,
+            "enable_inpaint": False,
+            "keep_exist_textlines": False,
+            "render_after_pipeline": True,
+            "check_need_inpaint": False,
+        }
+    )
+
+    bridge = PipelineBridge(repo_root=ROOT)
+    events = {"progress": [], "log": [], "finished": [], "failed": [], "cancelled": 0}
+    bridge.progress.connect(lambda payload: events["progress"].append(payload))
+    bridge.logMessage.connect(lambda message: events["log"].append(message))
+    bridge.finished.connect(lambda summary: events["finished"].append(summary))
+    bridge.failed.connect(lambda message: events["failed"].append(message))
+    bridge.cancelled.connect(lambda: events.__setitem__("cancelled", events["cancelled"] + 1))
+
+    job = PipelineJob(
+        project_dir=str(demo_src),
+        config_data=config,
+        pages=[first_page],
+        task_mode="recognize",
+        render_after_pipeline=True,
+        copy_project=True,
+        keep_work_dir=True,
+        cpu=True,
+    )
+    try:
+        bridge.start(job)
+    except Exception as exc:
+        print(f"real smoke: start failed: {exc}", file=sys.stderr)
+        return 1
+    finished = _pump_until(
+        lambda: not bridge.is_running()
+        and bool(events["finished"] or events["failed"] or events["cancelled"]),
+        timeout_ms=120000,
+    )
+    work_dir = Path(bridge.work_dir)
+    if not finished or not events["finished"]:
+        if bridge.is_running():
+            bridge.cancel()
+            bridge.wait_for_finished(2000)
+        detail = "\n".join(events["log"][-15:]) or "\n".join(bridge.log_tail(15))
+        print(f"real smoke: worker did not succeed: {events['failed'] or detail}", file=sys.stderr)
+        return 1
+    summary = events["finished"][0]
+    try:
+        if summary.get("completed") != [first_page]:
+            print(f"real smoke: unexpected completed pages: {summary.get('completed')}", file=sys.stderr)
+            return 1
+        result_dir = Path(summary.get("resultDir", ""))
+        result_files = list(result_dir.glob(first_page.rsplit(".", 1)[0] + ".*")) if result_dir.is_dir() else []
+        if not result_files:
+            print(f"real smoke: no result image produced in {result_dir}", file=sys.stderr)
+            return 1
+        if project_json.read_bytes() != original_project:
+            print("real smoke: source project was modified despite copy_project", file=sys.stderr)
+            return 1
+        if config_before is not None and (
+            real_config.read_bytes() != config_before[0]
+            or real_config.stat().st_mtime_ns != config_before[1]
+        ):
+            print("real smoke: real config/config.json changed", file=sys.stderr)
+            return 1
+        phases = [
+            item.get("phase")
+            for item in events["progress"]
+            if item.get("type") == "phase" and item.get("state") == "done"
+        ]
+        print(
+            "REAL WORKER SMOKE OK:",
+            first_page,
+            "phases=", sorted(set(phases)),
+            "result=", result_files[0].name,
+            "elapsed=", summary.get("elapsed"),
+            "sha256(project)=", hashlib.sha256(original_project).hexdigest()[:12],
+        )
+        return 0
+    finally:
+        if work_dir.is_dir():
+            import shutil
+
+            shutil.rmtree(work_dir, ignore_errors=True)
+        del app
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
         os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
     args = _parse_args(argv)
+    if args.real_smoke:
+        return run_real_smoke(args)
     if args.smoke:
         return run_smoke(args)
     if args.screenshot is not None:

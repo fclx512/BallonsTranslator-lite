@@ -13,6 +13,7 @@ from typing import Iterable
 from PySide6.QtCore import (
     QAbstractListModel,
     QCoreApplication,
+    QMetaMethod,
     QModelIndex,
     QObject,
     QUrl,
@@ -36,6 +37,28 @@ def local_path(value: object) -> str:
     if text.startswith("qrc:"):
         return ""
     return text
+
+
+def signal_has_receivers(obj: QObject, signal_name: str) -> bool:
+    """Return whether a signal on ``obj`` currently has any receiver.
+
+    Used by the settings controllers as a small, testable host boundary:
+    actions that need the main window (running pipeline module, open project,
+    unload live models) emit a request signal when a host is connected and
+    otherwise report a clear status instead of pretending to succeed.
+    """
+    meta = obj.metaObject()
+    # Scan from 0: PySide6 can report a bogus ``methodOffset()`` for Python
+    # subclasses with many signals/slots (it pointed at only the last method
+    # on PipelineController), which made every host boundary look standalone.
+    for index in range(meta.methodCount()):
+        method = meta.method(index)
+        if method.methodType() != QMetaMethod.MethodType.Signal:
+            continue
+        signature = bytes(method.methodSignature()).decode("utf-8", "replace")
+        if signature.split("(", 1)[0] == signal_name:
+            return bool(obj.isSignalConnected(method))
+    return False
 
 
 class BaseSettingsController(QObject):
@@ -112,6 +135,7 @@ __all__ = [
     "local_path",
     "pcfg",
     "save_config",
+    "signal_has_receivers",
     "translate",
 ]
 

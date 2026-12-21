@@ -19,10 +19,9 @@ from pathlib import Path
 from PySide6.QtCore import QTranslator, QUrl
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance
-from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtQuick import QQuickWindow
+from PySide6.QtQuickControls2 import QQuickStyle
 
-from utils import shared
 from utils.config import pcfg
 
 from .nav_model import NavItemModel
@@ -37,6 +36,7 @@ from .settings_shortcuts import ShortcutsController
 from .settings_typesetting import FontExclusionController, TypesettingController
 from .settings_workbench import WorkbenchController
 from .theme_bridge import ThemeBridge
+from .window_chrome import enable_window_shadow
 
 ROOT = Path(__file__).resolve().parent.parent
 QML_DIR = ROOT / "qml"
@@ -204,6 +204,7 @@ def run(argv: list[str] | None = None) -> int:
     window = context.window
     if window is not None:
         window.show()
+        enable_window_shadow(window)
     if context.warnings:
         print("\n".join(context.warnings), file=sys.stderr)
     return app.exec()

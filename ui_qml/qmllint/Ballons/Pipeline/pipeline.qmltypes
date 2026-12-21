@@ -53,6 +53,23 @@ Module {
         Property { name: "sourceLanguageIndex"; type: "int"; isReadonly: true; notify: "stateChanged" }
         Property { name: "targetLanguageIndex"; type: "int"; isReadonly: true; notify: "stateChanged" }
         Property { name: "lastAction"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "preflightVisible"; type: "bool"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "preflightTitle"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "preflightMessage"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "preflightConfirmText"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "projectDirectory"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "runState"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "isRunning"; type: "bool"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "canCancel"; type: "bool"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "progressFraction"; type: "double"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "progressText"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "currentStage"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "activePage"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "completedPages"; type: "int"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "runTotalPages"; type: "int"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "errorMessage"; type: "QString"; isReadonly: true; notify: "stateChanged" }
+        Property { name: "logTail"; type: "QString"; isReadonly: true; notify: "logChanged" }
+        Property { name: "copyProject"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Signal { name: "stateChanged" }
         Signal {
             name: "stageToggled"
@@ -75,6 +92,24 @@ Module {
         Signal { name: "materialsRequested" }
         Signal { name: "startRequested" }
         Signal { name: "cancelRequested" }
+        Signal {
+            name: "progress"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Signal {
+            name: "logMessage"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Signal { name: "logChanged" }
+        Signal {
+            name: "finished"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Signal {
+            name: "failed"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Signal { name: "cancelled" }
         Method {
             name: "setTaskIndex"
             Parameter { name: "arg0"; type: "int" }
@@ -178,8 +213,23 @@ Module {
             Parameter { name: "arg0"; type: "int" }
         }
         Method { name: "requestMaterials" }
+        Method {
+            name: "set_bridge"
+            Parameter { name: "arg0"; type: "QObject" }
+        }
+        Method {
+            name: "set_project_dir"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "set_copy_project"
+            Parameter { name: "arg0"; type: "bool" }
+        }
         Method { name: "syncRuntimeOptions" }
+        Method { name: "confirmPreflight" }
+        Method { name: "cancelPreflight" }
         Method { name: "start" }
         Method { name: "cancel" }
+        Method { name: "cancelRun" }
     }
 }

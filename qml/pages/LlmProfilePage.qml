@@ -26,6 +26,7 @@ ColumnLayout {
 
     ConfirmDialog {
         id: messageDialog
+        objectName: "llmMessageDialog"
         dialogTitle: SettingsLlm.messageTitle
         message: SettingsLlm.messageText
         showCancel: false
@@ -103,11 +104,13 @@ ColumnLayout {
                     spacing: Theme.spaceInline
                     Item { Layout.fillWidth: true }
                     AppButton {
+                        objectName: "llmPickerConfirmButton"
                         variant: "primary"
                         text: qsTranslate("LLMProfileCardWidget", "OK")
                         onClicked: SettingsLlm.confirmPicker()
                     }
                     AppButton {
+                        objectName: "llmPickerCancelButton"
                         text: qsTranslate("LLMProfileCardWidget", "Cancel")
                         onClicked: SettingsLlm.cancelPicker()
                     }
@@ -571,22 +574,26 @@ ColumnLayout {
                     spacing: Theme.space2
 
                     AppButton {
+                        objectName: "llmTestConnectionButton_" + card.name
                         enabled: !card.busy
                         text: qsTranslate("LLMProfileCardWidget", "Test Connection")
                         onClicked: SettingsLlm.testConnection(card.name)
                     }
                     AppButton {
+                        objectName: "llmFetchModelsButton_" + card.name
                         enabled: !card.busy
                         text: qsTranslate("LLMProfileCardWidget", "Fetch Models")
                         onClicked: SettingsLlm.fetchModels(card.name)
                     }
                     AppButton {
+                        objectName: "llmTestImageButton_" + card.name
                         visible: card.imageSupport
                         enabled: !card.busy
                         text: qsTranslate("LLMProfileCardWidget", "Test Image Endpoint")
                         onClicked: SettingsLlm.testImageConnection(card.name)
                     }
                     AppButton {
+                        objectName: "llmFetchImageModelsButton_" + card.name
                         visible: card.imageSupport
                         enabled: !card.busy
                         text: qsTranslate("LLMProfileCardWidget", "Fetch Image Models")

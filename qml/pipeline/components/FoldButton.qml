@@ -39,7 +39,7 @@ Button {
 
     background: Rectangle {
         radius: Theme.radiusSm
-        color: control.hovered ? Theme.bgHover : "transparent"
+        color: control.hovered ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
         opacity: control.enabled ? 1.0 : 0.6
 
         Behavior on color {

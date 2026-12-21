@@ -165,15 +165,15 @@ Rectangle {
         }
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Save Project As ...")
-            onTriggered: MainWindow.triggerAction("save_project_as")
+            onTriggered: saveProjectDialog.open()
         }
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Export source text as TXT")
-            onTriggered: MainWindow.triggerAction("export_src_txt")
+            onTriggered: exportSrcDialog.open()
         }
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Export translation as TXT")
-            onTriggered: MainWindow.triggerAction("export_trans_txt")
+            onTriggered: exportTransDialog.open()
         }
         ShellMenuItem {
             text: qsTranslate("LeftBar", "Import translation from TXT")
@@ -192,5 +192,53 @@ Rectangle {
         title: qsTranslate("LeftBar", "Open Project ... *.json")
         nameFilters: ["Project files (*.json)"]
         onAccepted: MainWindow.loadProject(selectedFile)
+    }
+
+    FileDialog {
+        id: saveProjectDialog
+        title: qsTranslate("LeftBar", "Save Project As ...")
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Project files (*.json)"]
+        onAccepted: MainWindow.saveProjectAs(selectedFile)
+    }
+
+    FileDialog {
+        id: exportSrcDialog
+        title: qsTranslate("LeftBar", "Export source text as TXT")
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Text files (*.txt)"]
+        onAccepted: MainWindow.exportSourceTxtTo(selectedFile)
+    }
+
+    FileDialog {
+        id: exportTransDialog
+        title: qsTranslate("LeftBar", "Export translation as TXT")
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Text files (*.txt)"]
+        onAccepted: MainWindow.exportTranslationTxtTo(selectedFile)
+    }
+
+    FileDialog {
+        id: openImageDialog
+        title: qsTranslate("LeftBar", "Open Image ...")
+        nameFilters: ["Images (*.bmp *.jpg *.jpeg *.png *.webp *.jxl)", "All files (*)"]
+        onAccepted: MainWindow.openImageFile(selectedFile)
+    }
+
+    FileDialog {
+        id: importTransDialog
+        title: qsTranslate("LeftBar", "Import translation from TXT")
+        nameFilters: ["Text files (*.txt *.md)", "All files (*)"]
+        onAccepted: MainWindow.importTranslationTxt(selectedFile)
+    }
+
+    Connections {
+        target: MainWindow
+        function onActionRequested(actionId) {
+            if (actionId === "open_image")
+                openImageDialog.open()
+            else if (actionId === "import_trans_txt")
+                importTransDialog.open()
+        }
     }
 }

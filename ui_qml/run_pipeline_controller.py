@@ -1,21 +1,31 @@
 """QML-facing controller for the standalone "Run pipeline" dialog.
 
-The controller is the only bridge between the QML window and the existing
-``utils.config`` program config.  It reads/writes ``pcfg.module`` fields with
-the same semantics as the legacy PyQt widget dialog and never imports QtWidgets
-or ``qtpy`` (the QML process runs pure PySide6 only).
+The controller is the bridge between the QML window, the existing
+``utils.config`` program config and the headless pipeline worker subprocess.
+It reads/writes ``pcfg.module`` fields with the same semantics as the legacy
+PyQt widget dialog and never imports QtWidgets, qtpy or PyQt6 (the QML
+process runs pure PySide6 only).
 
-The pipeline itself is intentionally *not* started here.  ``start()`` commits
-the dialog's run-time choices and emits ``startRequested``; ``cancel()`` emits
-``cancelRequested``.  The host application connects those signals to its own
-preflight / render-only / task runner path.
+``start()`` commits the dialog's run-time choices, emits ``startRequested``
+for legacy host hooks and launches a ``PipelineBridge`` job (a PyQt6-capable
+subprocess; see ``ui_qml/pipeline_bridge.py`` and
+``ui_qml/qml_pipeline_worker.py``).  Progress/state are exposed as read-only
+QML properties (``runState``, ``isRunning``, ``progressFraction``,
+``progressText``...) and signals (``progress``, ``finished``, ``failed``,
+``cancelled``).  ``cancel()`` asks the worker to stop; when idle it only
+emits ``cancelRequested`` as before.
+
+A host can inject ``DryRunPipelineBridge`` (demo/tests) or replace the bridge
+with ``set_bridge()``; the default bridge is a real QProcess worker.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import os.path as osp
 import sys
+from collections import deque
 from typing import Any, Iterable
 
 from PySide6.QtCore import (
@@ -31,8 +41,19 @@ from PySide6.QtCore import (
 )
 
 from utils import shared
-from utils.config import RunStatus, pcfg, save_config
+from utils.config import (
+    RunStatus,
+    json_dump_program_config,
+    pcfg,
+    save_config,
+)
 from utils.logger import logger as LOGGER
+
+from .pipeline_bridge import (
+    PipelineBridge,
+    PipelineJob,
+    PipelineStartError,
+)
 
 # Pipeline stage indices, matching utils.config.ModuleConfig.stage_enabled.
 STAGE_DETECT = 0
@@ -216,6 +237,40 @@ def _missing_model_files(module_type: str, module_name: str) -> list[str] | None
         return missing
     except Exception:
         return None
+
+
+def _missing_module_packages(module_type: str, module_name: str) -> list[str]:
+    """Return declared pip requirements missing for one module (no live import)."""
+    if not module_name or module_name in _NO_DOWNLOAD_LIST_KEYS:
+        return []
+    try:
+        from .settings_common import ensure_lazy_registry
+
+        ensure_lazy_registry()
+        from utils.registries import MODULETYPE_TO_REGISTRIES
+
+        registry = MODULETYPE_TO_REGISTRIES.get(module_type)
+        spec = (
+            registry.get_spec(module_name)
+            if registry is not None and hasattr(registry, "get_spec")
+            else None
+        )
+        if spec is None and module_type == "inpainter" and module_name == "lama_large_512px":
+            pkgs = ["torch"]
+        else:
+            pkgs = (
+                getattr(spec, "requires_packages", None)
+                or getattr(spec, "dependencies", None)
+                or []
+            )
+        pkgs = [str(item) for item in pkgs if str(item).strip()]
+        if not pkgs:
+            return []
+        from .settings_models import _missing_packages
+
+        return list(_missing_packages(pkgs))
+    except Exception:
+        return []
 
 
 def _module_choice_row(module_type: str, module_name: str) -> dict[str, Any]:
@@ -473,6 +528,13 @@ class RunPipelineController(QObject):
     materialsRequested = Signal()
     startRequested = Signal()
     cancelRequested = Signal()
+    # Real execution feedback (from the pipeline worker subprocess).
+    progress = Signal(object)
+    logMessage = Signal(str)
+    logChanged = Signal()
+    finished = Signal(object)
+    failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(
         self,
@@ -486,6 +548,11 @@ class RunPipelineController(QObject):
         project_directory: str = "",
         supported_src_list: Iterable[str] | None = None,
         supported_tgt_list: Iterable[str] | None = None,
+        bridge: QObject | None = None,
+        copy_project: bool = False,
+        worker_python: str | None = None,
+        worker_script: str | None = None,
+        has_existing_blocks: bool = False,
     ):
         super().__init__(parent)
         self._persist = bool(persist)
@@ -510,6 +577,30 @@ class RunPipelineController(QObject):
         self._render_after = bool(pcfg.module.render_after_pipeline)
         self._glossary_enabled = bool(pcfg.module.llm_glossary_path)
         self._last_action = ""
+        self._has_existing_blocks = bool(has_existing_blocks)
+        self._preflight_visible = False
+        self._preflight_title = ""
+        self._preflight_message = ""
+        self._preflight_confirm_text = ""
+
+        # Execution state (worker subprocess)
+        self._bridge: QObject | None = bridge
+        self._bridge_connected = False
+        self._worker_python = worker_python
+        self._worker_script = worker_script
+        self._copy_project = bool(copy_project)
+        self._run_state = "idle"
+        self._progress_fraction = 0.0
+        self._progress_text = ""
+        self._current_stage = ""
+        self._active_page = ""
+        self._completed_pages = 0
+        self._total_run_pages = 0
+        self._error_message = ""
+        self._log_lines: deque[str] = deque(maxlen=50)
+        self._last_summary: dict[str, Any] = {}
+        if self._bridge is not None:
+            self._bind_bridge(self._bridge)
 
         # Stage state
         has_recognition = bool(pcfg.module.enable_detect or pcfg.module.enable_ocr)
@@ -712,6 +803,10 @@ class RunPipelineController(QObject):
         self._current_page = str(current_page or (names[0] if names else ""))
         if progress_codes is not None:
             self._progress_codes = [int(code) for code in progress_codes]
+        elif finished_pages is not None:
+            # Explicit finished flags (host post-run settlement) take
+            # precedence over stale per-stage progress bits.
+            self._progress_codes = None
         if finished_pages is not None:
             self._base_finished = [bool(value) for value in finished_pages]
         if changed:
@@ -750,8 +845,11 @@ class RunPipelineController(QObject):
         current_page: str,
         progress_codes: Iterable[int] | None = None,
         finished_pages: Iterable[bool] | None = None,
+        has_existing_blocks: bool | None = None,
     ) -> None:
         """Refresh page list/range/progress; same semantics as PipelineRunDialog.refresh_project_state."""
+        if has_existing_blocks is not None:
+            self._has_existing_blocks = bool(has_existing_blocks)
         self._set_project_model(
             directory,
             page_names,
@@ -881,6 +979,8 @@ class RunPipelineController(QObject):
 
     @Property(bool, notify=stateChanged)
     def canStart(self) -> bool:
+        if self.isRunning:
+            return False
         if not self.selectedPageCount:
             return False
         if self.isRenderOnly:
@@ -1019,6 +1119,22 @@ class RunPipelineController(QObject):
     @Property(str, notify=stateChanged)
     def lastAction(self) -> str:
         return self._last_action
+
+    @Property(bool, notify=stateChanged)
+    def preflightVisible(self) -> bool:
+        return self._preflight_visible
+
+    @Property(str, notify=stateChanged)
+    def preflightTitle(self) -> str:
+        return self._preflight_title
+
+    @Property(str, notify=stateChanged)
+    def preflightMessage(self) -> str:
+        return self._preflight_message
+
+    @Property(str, notify=stateChanged)
+    def preflightConfirmText(self) -> str:
+        return self._preflight_confirm_text
 
     # ── slots: task / scope / pages / stages / modules ────────
 
@@ -1289,6 +1405,307 @@ class RunPipelineController(QObject):
     def requestMaterials(self) -> None:
         self.materialsRequested.emit()
 
+    # ── worker bridge (real subprocess or injected dry-run) ───
+
+    def _bind_bridge(self, bridge: QObject) -> None:
+        if self._bridge is bridge and self._bridge_connected:
+            return
+        if self._bridge is not None and self._bridge_connected:
+            for signal_name, handler in (
+                ("started", self._on_bridge_started),
+                ("progress", self._on_bridge_progress),
+                ("logMessage", self._on_bridge_log),
+                ("finished", self._on_bridge_finished),
+                ("failed", self._on_bridge_failed),
+                ("cancelled", self._on_bridge_cancelled),
+            ):
+                signal = getattr(self._bridge, signal_name, None)
+                if signal is not None:
+                    try:
+                        signal.disconnect(handler)
+                    except Exception:
+                        pass
+        self._bridge = bridge
+        self._bridge_connected = True
+        bridge.started.connect(self._on_bridge_started)
+        bridge.progress.connect(self._on_bridge_progress)
+        bridge.logMessage.connect(self._on_bridge_log)
+        bridge.finished.connect(self._on_bridge_finished)
+        bridge.failed.connect(self._on_bridge_failed)
+        if hasattr(bridge, "cancelled"):
+            bridge.cancelled.connect(self._on_bridge_cancelled)
+
+    def _ensure_bridge(self) -> QObject:
+        if self._bridge is None:
+            self._bind_bridge(
+                PipelineBridge(
+                    self,
+                    python_executable=self._worker_python,
+                    worker_script=self._worker_script,
+                )
+            )
+        return self._bridge
+
+    @Slot(QObject)
+    def set_bridge(self, bridge: QObject | None) -> None:
+        """Replace the execution bridge (tests / demo); None restores the real one."""
+        if bridge is None:
+            if self._bridge is not None and self._bridge_connected:
+                for signal_name, handler in (
+                    ("started", self._on_bridge_started),
+                    ("progress", self._on_bridge_progress),
+                    ("logMessage", self._on_bridge_log),
+                    ("finished", self._on_bridge_finished),
+                    ("failed", self._on_bridge_failed),
+                    ("cancelled", self._on_bridge_cancelled),
+                ):
+                    signal = getattr(self._bridge, signal_name, None)
+                    if signal is not None:
+                        try:
+                            signal.disconnect(handler)
+                        except Exception:
+                            pass
+            self._bridge = None
+            self._bridge_connected = False
+            return
+        self._bind_bridge(bridge)
+
+    def set_bridge_object(self, bridge: QObject | None) -> None:
+        self.set_bridge(bridge)
+
+    def _build_job(self) -> PipelineJob:
+        # Always serialize into an isolated config file; never save_config to
+        # the real config/config.json from this path.
+        snapshot = json.loads(json_dump_program_config(pcfg))
+        pages = self.page_filter()
+        if pages == []:
+            raise PipelineStartError("No pages selected.")
+        render_after = (
+            bool(pcfg.module.render_after_pipeline) if self._task_mode != "render" else False
+        )
+        return PipelineJob(
+            project_dir=self._directory,
+            config_data=snapshot,
+            pages=pages,
+            task_mode=self._task_mode,
+            overwrite=bool(self._overwrite),
+            render_after_pipeline=render_after,
+            copy_project=bool(self._copy_project),
+        )
+
+    def _on_bridge_started(self) -> None:
+        self.stateChanged.emit()
+
+    def _on_bridge_progress(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        kind = str(payload.get("type") or "")
+        if kind == "started":
+            page_count = int(payload.get("pageCount") or 0)
+            if page_count > 0:
+                self._total_run_pages = page_count
+        elif kind == "phase":
+            stage = str(payload.get("phase") or "")
+            state = str(payload.get("state") or "")
+            self._current_stage = stage
+            page = str(payload.get("page") or "")
+            if page:
+                self._active_page = page
+            if "fraction" in payload:
+                try:
+                    self._progress_fraction = max(0.0, min(1.0, float(payload["fraction"])))
+                except (TypeError, ValueError):
+                    pass
+            self._progress_text = self._format_progress_text(payload)
+            if state == "failed" and payload.get("error"):
+                self._log_lines.append(str(payload["error"]))
+                self.logChanged.emit()
+        elif kind == "page":
+            state = str(payload.get("state") or "")
+            page = str(payload.get("page") or "")
+            if page:
+                self._active_page = page
+            if "fraction" in payload:
+                try:
+                    self._progress_fraction = max(0.0, min(1.0, float(payload["fraction"])))
+                except (TypeError, ValueError):
+                    pass
+            if payload.get("completed") is not None:
+                try:
+                    self._completed_pages = int(payload["completed"])
+                except (TypeError, ValueError):
+                    pass
+            if self._total_run_pages <= 0 and payload.get("pageCount"):
+                self._total_run_pages = int(payload["pageCount"])
+            self._progress_text = self._format_progress_text(payload)
+        self.progress.emit(payload)
+        self.stateChanged.emit()
+
+    def _format_progress_text(self, payload: dict[str, Any]) -> str:
+        kind = str(payload.get("type") or "")
+        stage = str(payload.get("phase") or "") if kind == "phase" else ""
+        state = str(payload.get("state") or "")
+        page = str(payload.get("page") or "")
+        page_index = int(payload.get("pageIndex") or 0)
+        page_count = int(payload.get("pageCount") or self._total_run_pages or 0)
+        if kind == "page":
+            if state in ("done", "rendered"):
+                return QCoreApplication.translate("PipelineRunDialog", "Saved page result: %1").replace(
+                    "%1", page or str(page_index)
+                )
+            if state == "skipped":
+                return QCoreApplication.translate("PipelineRunDialog", "Skipped: %1").replace(
+                    "%1", page or str(page_index)
+                )
+            if state == "failed":
+                return str(payload.get("message") or page)
+            if state == "saving":
+                return QCoreApplication.translate("PipelineRunDialog", "Saving page result...")
+            if page_index and page_count:
+                return "%s (%d/%d)" % (
+                    QCoreApplication.translate("RunPipelineDialog", "Run"),
+                    page_index,
+                    page_count,
+                )
+            return QCoreApplication.translate("RunPipelineDialog", "Run")
+        if kind == "phase":
+            label_source = {
+                "prepare": "Preparing",
+                "detect": "Detect text",
+                "ocr": "Recognize text",
+                "translate": "Translate text",
+                "inpaint": "Repair images",
+                "render": "Render result images",
+            }.get(stage, stage)
+            label = QCoreApplication.translate("PipelineRunDialog", label_source)
+            if page_index and page_count:
+                return "%s (%d/%d)" % (label, page_index, page_count)
+            return label
+        if kind == "started":
+            page_count = int(payload.get("pageCount") or 0)
+            return "%s · %d" % (QCoreApplication.translate("RunPipelineDialog", "Run"), page_count)
+        return self._progress_text
+
+    def _on_bridge_log(self, message: str) -> None:
+        text = str(message or "")
+        if not text:
+            return
+        self._log_lines.append(text)
+        self.logChanged.emit()
+        self.logMessage.emit(text)
+
+    def _on_bridge_finished(self, summary: Any) -> None:
+        if not isinstance(summary, dict):
+            summary = {}
+        self._last_summary = dict(summary)
+        self._run_state = "succeeded"
+        self._progress_fraction = 1.0
+        self._error_message = ""
+        self._current_stage = ""
+        self._progress_text = ""
+        completed = summary.get("completed")
+        if isinstance(completed, list):
+            self._completed_pages = len(completed)
+        if summary.get("pageCount"):
+            try:
+                self._total_run_pages = int(summary["pageCount"])
+            except (TypeError, ValueError):
+                pass
+        self.stateChanged.emit()
+        self.finished.emit(summary)
+
+    def _on_bridge_failed(self, message: str) -> None:
+        text = str(message or "Pipeline failed.")
+        self._run_state = "failed"
+        self._error_message = text
+        self._current_stage = ""
+        self._progress_text = ""
+        self._log_lines.append(text)
+        self.logChanged.emit()
+        self.stateChanged.emit()
+        self.failed.emit(text)
+
+    def _on_bridge_cancelled(self) -> None:
+        self._run_state = "cancelled"
+        self._error_message = ""
+        self._current_stage = ""
+        self._progress_text = ""
+        self.stateChanged.emit()
+        self.cancelled.emit()
+
+    # ── read-only execution properties ────────────────────────
+
+    @Property(str, notify=stateChanged)
+    def projectDirectory(self) -> str:
+        return self._directory
+
+    @Property(str, notify=stateChanged)
+    def runState(self) -> str:
+        return self._run_state
+
+    @Property(bool, notify=stateChanged)
+    def isRunning(self) -> bool:
+        return self._run_state in ("running", "cancelling")
+
+    @Property(bool, notify=stateChanged)
+    def canCancel(self) -> bool:
+        return self.isRunning
+
+    @Property(float, notify=stateChanged)
+    def progressFraction(self) -> float:
+        return float(self._progress_fraction)
+
+    @Property(str, notify=stateChanged)
+    def progressText(self) -> str:
+        return self._progress_text
+
+    @Property(str, notify=stateChanged)
+    def currentStage(self) -> str:
+        return self._current_stage
+
+    @Property(str, notify=stateChanged)
+    def activePage(self) -> str:
+        return self._active_page
+
+    @Property(int, notify=stateChanged)
+    def completedPages(self) -> int:
+        return int(self._completed_pages)
+
+    @Property(int, notify=stateChanged)
+    def runTotalPages(self) -> int:
+        return int(self._total_run_pages)
+
+    @Property(str, notify=stateChanged)
+    def errorMessage(self) -> str:
+        return self._error_message
+
+    @Property(str, notify=logChanged)
+    def logTail(self) -> str:
+        return "\n".join(list(self._log_lines)[-8:])
+
+    @Property(bool, notify=stateChanged)
+    def copyProject(self) -> bool:
+        return self._copy_project
+
+    @Slot(str)
+    def set_project_dir(self, path: str) -> None:
+        """Host hook: point the next run at a project directory."""
+        value = str(path or "")
+        if value == self._directory:
+            return
+        self._directory = value
+        self._project_key = (value, tuple(self._page_names))
+        self.stateChanged.emit()
+
+    @Slot(bool)
+    def set_copy_project(self, enabled: bool) -> None:
+        """Run against an isolated project copy (tests/smoke); default in-place."""
+        enabled = bool(enabled)
+        if self._copy_project == enabled:
+            return
+        self._copy_project = enabled
+        self.stateChanged.emit()
+
     # ── slots: lifecycle / host boundary ──────────────────────
 
     @Slot()
@@ -1305,9 +1722,128 @@ class RunPipelineController(QObject):
         self._update_all_stage_rows()
         self.stateChanged.emit()
 
+    def _clear_preflight(self) -> None:
+        self._preflight_visible = False
+        self._preflight_title = ""
+        self._preflight_message = ""
+        self._preflight_confirm_text = ""
+
+    def _build_preflight_warning(self) -> dict[str, str]:
+        """Mirror MainWindow's static model/package and clear-results checks."""
+        if self._task_mode == "render":
+            return {}
+        if self._task_mode == "recognize":
+            enabled_stages = (
+                (STAGE_DETECT, "textdetector", "Text Detection"),
+                (STAGE_OCR, "ocr", "OCR"),
+            )
+        elif self._task_mode == "translate":
+            enabled_stages = ((STAGE_TRANSLATE, "translator", "Translation"),)
+        elif self._task_mode == "inpaint":
+            enabled_stages = ((STAGE_INPAINT, "inpainter", "Inpainting"),)
+        else:
+            enabled_stages = ()
+
+        missing_lines: list[str] = []
+        missing_pkg_lines: list[str] = []
+        for stage, module_type, label_source in enabled_stages:
+            if not self._stage_checked.get(stage, False):
+                continue
+            module_name = str(
+                self._stage_module_names.get(module_type)
+                or getattr(pcfg.module, module_type, "")
+                or ""
+            )
+            missing = _missing_model_files(module_type, module_name)
+            if missing:
+                label = QCoreApplication.translate("MainWindow", label_source)
+                missing_lines.append(
+                    "{} ({}): {}".format(label, module_name, ", ".join(missing))
+                )
+            missing_pkgs = _missing_module_packages(module_type, module_name)
+            if missing_pkgs:
+                label = QCoreApplication.translate("MainWindow", label_source)
+                missing_pkg_lines.append(
+                    "{} ({}): {}".format(label, module_name, ", ".join(missing_pkgs))
+                )
+
+        clear_required = (
+            self._task_mode == "recognize"
+            and bool(self._stage_checked.get(STAGE_DETECT, False))
+            and not bool(pcfg.module.keep_exist_textlines)
+            and bool(self._has_existing_blocks)
+        )
+        has_missing = bool(missing_lines or missing_pkg_lines)
+        if not has_missing and not clear_required:
+            return {}
+
+        message_parts: list[str] = []
+        if has_missing:
+            title = QCoreApplication.translate("MainWindow", "Missing Model Files")
+            confirm = QCoreApplication.translate("MainWindow", "Run Anyway")
+            message = QCoreApplication.translate(
+                "MainWindow",
+                "Model files were not found for the stages below. Those stages may fail. Download them in Settings → Models → Model Files — the download runs in the background, and its progress is printed in the terminal.",
+            )
+            if missing_lines:
+                message += "\n\n" + "\n".join(missing_lines)
+            if missing_pkg_lines:
+                message += "\n\n" + QCoreApplication.translate(
+                    "MainWindow",
+                    "These stages are missing Python packages. Picking the module installs them in the background — its progress is printed in the terminal. Restart the app once the install finishes, then run again.",
+                )
+                message += "\n" + "\n".join(missing_pkg_lines)
+            message_parts.append(message)
+        else:
+            title = QCoreApplication.translate("MainWindow", "Confirmation")
+            confirm = QCoreApplication.translate("MainWindow", "Run")
+        if clear_required:
+            message_parts.append(
+                QCoreApplication.translate(
+                    "MainWindow", "Run will clear previous results. Continue?"
+                )
+            )
+        return {
+            "title": title,
+            "message": "\n\n".join(message_parts),
+            "confirm": confirm,
+        }
+
+    @Slot()
+    def confirmPreflight(self) -> None:
+        if not self._preflight_visible:
+            return
+        self._clear_preflight()
+        self.stateChanged.emit()
+        self._start_now()
+
+    @Slot()
+    def cancelPreflight(self) -> None:
+        if not self._preflight_visible:
+            return
+        self._clear_preflight()
+        self.stateChanged.emit()
+
     @Slot()
     def start(self) -> None:
-        """Commit run-time choices and notify the host; never runs modules here."""
+        """Commit run-time choices, emit the legacy boundary and run the worker."""
+        if self.isRunning or self._preflight_visible:
+            return
+        if not self.canStart:
+            return
+        warning = self._build_preflight_warning()
+        if warning:
+            self._preflight_visible = True
+            self._preflight_title = warning.get("title", "")
+            self._preflight_message = warning.get("message", "")
+            self._preflight_confirm_text = warning.get("confirm", "")
+            self.stateChanged.emit()
+            return
+        self._start_now()
+
+    def _start_now(self) -> None:
+        if self.isRunning:
+            return
         if not self.canStart:
             return
         if self._task_mode != "render":
@@ -1319,15 +1855,54 @@ class RunPipelineController(QObject):
             pcfg.module.render_after_pipeline = bool(self._render_after)
         self._save()
         self._last_action = "start"
+        self._run_state = "running"
+        self._error_message = ""
+        self._last_summary = {}
+        self._progress_fraction = 0.0
+        self._progress_text = ""
+        self._current_stage = ""
+        self._active_page = ""
+        self._completed_pages = 0
+        self._total_run_pages = int(self.selectedPageCount)
+        self._log_lines.clear()
         self.stateChanged.emit()
         self.startRequested.emit()
+        try:
+            bridge = self._ensure_bridge()
+            bridge.start(self._build_job())
+        except Exception as exc:  # bridge validation/start errors must surface
+            self._on_bridge_failed(str(exc))
 
     @Slot()
     def cancel(self) -> None:
-        """Cancel/close request; does not start anything or mutate render preference."""
+        """Cancel a running worker; when idle only emit ``cancelRequested``."""
         self._last_action = "cancel"
+        if self.isRunning:
+            self._run_state = "cancelling"
+            self._error_message = ""
+            bridge = self._bridge
+            if bridge is not None and hasattr(bridge, "cancel"):
+                try:
+                    bridge.cancel()
+                except Exception as exc:
+                    LOGGER.warning(f"QML run pipeline cancel failed: {exc}")
         self.stateChanged.emit()
         self.cancelRequested.emit()
+
+    @Slot()
+    def cancelRun(self) -> None:
+        """Cancel the running job without closing the dialog."""
+        if not self.isRunning:
+            return
+        self._run_state = "cancelling"
+        self._error_message = ""
+        bridge = self._bridge
+        if bridge is not None and hasattr(bridge, "cancel"):
+            try:
+                bridge.cancel()
+            except Exception as exc:
+                LOGGER.warning(f"QML run pipeline cancel failed: {exc}")
+        self.stateChanged.emit()
 
     # ── snake_case aliases for the legacy MainWindow call sites ───
 
@@ -1342,3 +1917,20 @@ class RunPipelineController(QObject):
 
     def is_render_only(self) -> bool:
         return self.isRenderOnly
+
+    def cancel_run(self) -> None:
+        self.cancelRun()
+
+
+if __name__ == "__main__":
+    # Import-boundary self check: ``python -m ui_qml.run_pipeline_controller``
+    # must not pull PyQt6 / qtpy / QtWidgets into the PySide6/QML process.
+    _forbidden = [
+        name
+        for name in ("PyQt6", "PyQt5", "PySide2", "qtpy", "PySide6.QtWidgets")
+        if name in sys.modules
+    ]
+    if _forbidden:
+        print("forbidden Qt modules imported: " + ", ".join(_forbidden), file=sys.stderr)
+        raise SystemExit(1)
+    print("run_pipeline_controller import OK: no PyQt6/qtpy/QtWidgets")

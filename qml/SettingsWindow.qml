@@ -121,7 +121,7 @@ ApplicationWindow {
                             radius: Theme.radiusMd
                             color: navDelegate.key === window.currentPage
                                    ? Theme.accentSelected
-                                   : navMouse.containsMouse ? Theme.bgHover : "transparent"
+                                   : navMouse.containsMouse ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
 
                             Behavior on color {
                                 enabled: Theme.animationEnabled

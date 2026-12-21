@@ -27,6 +27,7 @@ ColumnLayout {
 
     ConfirmDialog {
         id: deleteConfirm
+        objectName: "modelsDeleteConfirm"
         dialogTitle: SettingsModels.deleteConfirmTitle
         message: SettingsModels.deleteConfirmText
         confirmText: qsTranslate("ModelFilesSection", "Delete")
@@ -115,6 +116,7 @@ ColumnLayout {
         }
 
         Text {
+            objectName: "operationStatusText"
             visible: SettingsModels.operationStatus.length > 0
             Layout.fillWidth: true
             Layout.leftMargin: Theme.configLabelWidth + Theme.spaceRow
@@ -218,6 +220,7 @@ ColumnLayout {
 
                         Text {
                             id: badgeText
+                            objectName: "modelFileBadge_" + rowCard.stage + "_" + rowCard.key
                             anchors.centerIn: parent
                             text: rowCard.badge
                             font.family: Theme.fontFamily

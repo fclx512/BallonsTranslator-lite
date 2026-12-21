@@ -41,7 +41,9 @@ Button {
         border.width: 1
         border.color: {
             if (control.variant === "primary")
-                return Theme.accent
+                return control.pressed ? Theme.withAlpha(Theme.accent, 0.82)
+                     : control.hovered ? Theme.withAlpha(Theme.accent, 0.88)
+                     : Theme.accent
             if (control.variant === "ghost")
                 return "transparent"
             if (control.selected)
@@ -50,17 +52,19 @@ Button {
         }
         color: {
             if (control.variant === "primary")
-                return Theme.accent
+                return control.pressed ? Theme.withAlpha(Theme.accent, 0.82)
+                     : control.hovered ? Theme.withAlpha(Theme.accent, 0.88)
+                     : Theme.accent
             if (control.variant === "ghost")
                 return control.selected ? Theme.accentSelected
-                     : control.hovered ? Theme.bgHover : "transparent"
+                     : control.hovered ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
             if (control.selected)
                 return control.pressed ? Theme.bgPressed : Theme.accentSelected
             return control.pressed ? Theme.bgPressed
                  : control.hovered ? Theme.bgHover
                  : Theme.bgButton
         }
-        opacity: control.enabled ? (control.pressed ? 0.82 : control.hovered ? 0.94 : 1.0) : 0.6
+        opacity: control.enabled ? 1.0 : 0.6
         Behavior on color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }

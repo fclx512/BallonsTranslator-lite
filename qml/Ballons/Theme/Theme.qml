@@ -5,6 +5,13 @@ import Ballons.Backend 1.0
 // Single QML design-token namespace. All colors, spacing, radii and type
 // sizes come from ThemeBridge (config/themes.json + utils/design_tokens.py).
 QtObject {
+    // Zero-alpha counterpart of a token: keeps ColorAnimation from flashing
+    // through transparent black when fading from "no background" to a light
+    // or dark hover surface.
+    function withAlpha(color: color, alpha: real): color {
+        return Qt.rgba(color.r, color.g, color.b, alpha)
+    }
+
     readonly property bool isDark: ThemeBridge.isDark
     readonly property int themeFamily: ThemeBridge.themeFamily
     readonly property string themeName: ThemeBridge.themeName

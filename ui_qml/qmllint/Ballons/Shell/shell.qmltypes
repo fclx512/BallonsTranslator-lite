@@ -27,11 +27,15 @@ Module {
         Property { name: "textEditMode"; type: "bool"; isReadonly: true; notify: "modeChanged" }
         Property { name: "textBlockMode"; type: "bool"; isReadonly: true; notify: "modeChanged" }
         Property { name: "redetectMode"; type: "bool"; isReadonly: true; notify: "modeChanged" }
+        Property { name: "redetectRunning"; type: "bool"; isReadonly: true; notify: "redetectStateChanged" }
+        Property { name: "inpaintHistoryVisible"; type: "bool"; isReadonly: true; notify: "inpaintHistoryChanged" }
         Property { name: "rightPanelVisible"; type: "bool"; isReadonly: true; notify: "modeChanged" }
         Property { name: "rightPanelIndex"; type: "int"; isReadonly: true; notify: "modeChanged" }
         Property { name: "showBlocks"; type: "bool"; isReadonly: true; notify: "modeChanged" }
         Property { name: "overflowMode"; type: "bool"; isReadonly: true; notify: "overflowModeChanged" }
         Property { name: "softKeyboardEnabled"; type: "bool"; isReadonly: true; notify: "softKeyboardChanged" }
+        Property { name: "softKeyboardSourceOnly"; type: "bool"; isReadonly: true; notify: "softKeyboardChanged" }
+        Property { name: "quickSymbolCustomChars"; type: "QString"; isReadonly: true; notify: "softKeyboardChanged" }
         Property { name: "configPanelOpen"; type: "bool"; isReadonly: true; notify: "configPanelOpenChanged" }
         Property { name: "pageListVisible"; type: "bool"; isReadonly: true; notify: "leftPanelChanged" }
         Property { name: "searchPanelVisible"; type: "bool"; isReadonly: true; notify: "leftPanelChanged" }
@@ -43,7 +47,127 @@ Module {
         Property { name: "lastAction"; type: "QString"; isReadonly: true; notify: "statusChanged" }
         Property { name: "selectedBlockCount"; type: "int"; isReadonly: true; notify: "selectionChanged" }
         Property { name: "singleSelectedBlockId"; type: "int"; isReadonly: true; notify: "selectionChanged" }
+        Property { name: "selectedBlockId"; type: "int"; isReadonly: true; notify: "selectionChanged" }
         Property { name: "displayLang"; type: "QString"; isReadonly: true; notify: "displayLangChanged" }
+        Property { name: "selectedSourceText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedTranslationText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedRichText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedTcyEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedFontFamily"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedFontSize"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBold"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedItalic"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedUnderline"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedStrikeout"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedVertical"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedRomanAlignment"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedVerticalAlignment"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedLigatureCommon"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedLigatureDiscretionary"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedLigatureContextual"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedOldstyleNums"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedAlignment"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedLineSpacing"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedLetterSpacing"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedLineSpacingType"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedTextColor"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedOverallOpacity"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedEffects"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "filterDefinitions"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedStrokeEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedStrokeWidth"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedStrokeColor"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedStrokePosition"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowBlur"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowOpacity"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowColor"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowType"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowDistance"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowAngle"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedShadowIncludeStroke"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGradientEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGradientStart"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGradientEnd"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGradientAngle"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGradientSize"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedHollowEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedTransforms"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGlyphSlant"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGridTransformIndex"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGridControlPoints"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubblePayload"; type: "QVariant"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleShape"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleCorner"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleFill"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleAlpha"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleBorder"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleBorderWidth"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleBorderColor"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleTailEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleTailAngle"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleTailLength"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleTailWidth"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleRegionCustom"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleRegionX"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleRegionY"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleRegionW"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleRegionH"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleHasShape"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleLayout"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleShapeData"; type: "QVariant"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "drawingTool"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "maskOpacity"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "maskColor"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "brushSize"; type: "double"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "brushShape"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "maskRevision"; type: "int"; isReadonly: true; notify: "maskChanged" }
+        Property { name: "inpaintBusy"; type: "bool"; isReadonly: true; notify: "inpaintStateChanged" }
+        Property { name: "rectAutoInpaint"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "maskImageUrl"; type: "QString"; isReadonly: true; notify: "maskChanged" }
+        Property { name: "currentMaskPath"; type: "QString"; isReadonly: true; notify: "maskChanged" }
+        Property { name: "importMessage"; type: "QString"; isReadonly: true; notify: "statusChanged" }
+        Property { name: "searchQuery"; type: "QString"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchRevision"; type: "int"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchResultCount"; type: "int"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchScope"; type: "QString"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchFocusRevision"; type: "int"; isReadonly: true; notify: "searchFocusChanged" }
+        Property { name: "canUndo"; type: "bool"; isReadonly: true; notify: "undoStateChanged" }
+        Property { name: "canRedo"; type: "bool"; isReadonly: true; notify: "undoStateChanged" }
+        Property { name: "historyEntries"; type: "QVariantList"; isReadonly: true; notify: "undoStateChanged" }
+        Property { name: "currentHistoryIndex"; type: "int"; isReadonly: true; notify: "undoStateChanged" }
+        Property { name: "historyCount"; type: "int"; isReadonly: true; notify: "undoStateChanged" }
+        Property { name: "appVersion"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
+        Property { name: "appBranch"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
+        Property { name: "appCommit"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
+        Property { name: "noTextPairs"; type: "QVariantList"; isReadonly: true; notify: "noTextChanged" }
+        Property { name: "noTextFolder"; type: "QString"; isReadonly: true; notify: "noTextChanged" }
+        Property { name: "noTextMessage"; type: "QString"; isReadonly: true; notify: "noTextChanged" }
+        Property { name: "pathReorderBlocks"; type: "QVariantList"; isReadonly: true; notify: "blocksChanged" }
+        Property { name: "pathReorderOrder"; type: "QVariantList"; isReadonly: true; notify: "pathReorderChanged" }
+        Property { name: "pathReorderMessage"; type: "QString"; isReadonly: true; notify: "pathReorderChanged" }
+        Property { name: "fgPalette"; type: "QVariantList"; isReadonly: true; notify: "paletteChanged" }
+        Property { name: "paletteMessage"; type: "QString"; isReadonly: true; notify: "paletteChanged" }
+        Property { name: "colorSampleMode"; type: "bool"; isReadonly: true; notify: "colorSampleChanged" }
+        Property { name: "colorSampleMessage"; type: "QString"; isReadonly: true; notify: "colorSampleChanged" }
+        Property { name: "glossaryPath"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
+        Property { name: "glossaryRows"; type: "QVariantList"; isReadonly: true; notify: "translationPrepChanged" }
+        Property { name: "glossaryMessage"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
+        Property { name: "prepMessage"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
+        Property { name: "storySynopsis"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
+        Property { name: "storyPageSummaries"; type: "QVariantList"; isReadonly: true; notify: "translationPrepChanged" }
+        Property { name: "globalStyles"; type: "QVariantList"; isReadonly: true; notify: "globalStylesChanged" }
+        Property { name: "globalStylesMessage"; type: "QString"; isReadonly: true; notify: "globalStylesChanged" }
+        Property { name: "globalStylesPath"; type: "QString"; isReadonly: true; notify: "globalStylesChanged" }
+        Property { name: "workbenchMergeRows"; type: "QVariantList"; isReadonly: true; notify: "workbenchChanged" }
+        Property { name: "workbenchSimpleRows"; type: "QVariantList"; isReadonly: true; notify: "workbenchChanged" }
+        Property { name: "workbenchMergeSummary"; type: "QString"; isReadonly: true; notify: "workbenchChanged" }
+        Property { name: "workbenchMergeDetail"; type: "QString"; isReadonly: true; notify: "workbenchChanged" }
+        Property { name: "workbenchSimpleSummary"; type: "QString"; isReadonly: true; notify: "workbenchChanged" }
+        Property { name: "workbenchSimpleDetail"; type: "QString"; isReadonly: true; notify: "workbenchChanged" }
+        Property { name: "projectStyleTree"; type: "QVariantMap"; isReadonly: true }
+        Property { name: "projectStylesMessage"; type: "QString"; isReadonly: true }
         Signal { name: "projectOpenChanged" }
         Signal { name: "projectPathChanged" }
         Signal { name: "projectNameChanged" }
@@ -75,11 +199,119 @@ Module {
         Signal { name: "repaintRequested" }
         Signal { name: "actionRequested" }
         Signal { name: "geometryCommitted" }
+        Signal { name: "undoStateChanged" }
+        Signal { name: "textPanelChanged" }
+        Signal { name: "drawingStateChanged" }
+        Signal { name: "maskChanged" }
+        Signal { name: "searchChanged" }
+        Signal { name: "searchFocusChanged" }
+        Signal { name: "paletteChanged" }
+        Signal { name: "colorSampleChanged" }
+        Signal { name: "translationPrepChanged" }
+        Signal { name: "globalStylesChanged" }
+        Signal { name: "projectStylesChanged" }
+        Signal { name: "workbenchChanged" }
+        Signal { name: "noTextChanged" }
+        Signal { name: "pathReorderChanged" }
+        Signal { name: "aboutInfoChanged" }
+        Signal { name: "redetectStateChanged" }
+        Signal { name: "inpaintHistoryChanged" }
+        Signal { name: "inpaintStateChanged" }
         Method {
             name: "loadProject"
             type: "bool"
             Parameter { name: "arg0"; type: "QString" }
         }
+        Method {
+            name: "maskPixelValue"
+            type: "int"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "maskPathForPage"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "saveMask"
+            type: "bool"
+        }
+        Method {
+            name: "clearMask"
+            type: "bool"
+        }
+        Method {
+            name: "paintMaskStroke"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QVariantList" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "bool" }
+            Parameter { name: "arg3"; type: "QString" }
+        }
+        Method {
+            name: "paintMaskRect"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+            Parameter { name: "arg3"; type: "double" }
+            Parameter { name: "arg4"; type: "bool" }
+        }
+        Method {
+            name: "saveProject"
+            type: "bool"
+        }
+        Method {
+            name: "saveProjectAs"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "exportTxt"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "exportSourceTxt"
+            type: "bool"
+        }
+        Method {
+            name: "exportSourceTxtTo"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "exportTranslationTxt"
+            type: "bool"
+        }
+        Method {
+            name: "exportTranslationTxtTo"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "defaultExportPath"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "importTranslationTxt"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "openImageFile"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "openImages"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method { name: "onClipTextOverflowChanged" }
         Method {
             name: "selectPage"
             Parameter { name: "arg0"; type: "int" }
@@ -116,12 +348,37 @@ Module {
             Parameter { name: "arg0"; type: "bool" }
         }
         Method {
+            name: "setInpaintHistoryVisible"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method { name: "toggleInpaintHistory" }
+        Method {
+            name: "_on_redetect_running_changed"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "requestRegionRedetect"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+            Parameter { name: "arg3"; type: "double" }
+        }
+        Method {
+            name: "_on_redetect_finished"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Method {
             name: "setOverflowMode"
             Parameter { name: "arg0"; type: "bool" }
         }
         Method {
             name: "setSoftKeyboardEnabled"
             Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setQuickSymbolCustomChars"
+            Parameter { name: "arg0"; type: "QString" }
         }
         Method {
             name: "setConfigPanelOpen"
@@ -140,13 +397,17 @@ Module {
         }
         Method {
             name: "moduleOptions"
-            type: "var"
+            type: "QVariantList"
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
             name: "setModuleChoice"
             Parameter { name: "arg0"; type: "QString" }
             Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "setStatus"
+            Parameter { name: "arg0"; type: "QString" }
         }
         Method {
             name: "triggerAction"
@@ -158,7 +419,380 @@ Module {
         }
         Method {
             name: "recentProjects"
-            type: "var"
+            type: "QVariantList"
+        }
+        Method {
+            name: "applyAutoTateChuYoko"
+            type: "int"
+        }
+        Method {
+            name: "setSelectedSourceText"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedTranslationText"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedTranslationTextList"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "setSelectedRichText"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "fontFamilyOptions"
+            type: "QVariantList"
+        }
+        Method {
+            name: "setSelectedFontFamily"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedFontSize"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedBold"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedItalic"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedUnderline"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedStrikeout"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedVertical"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedRomanAlignment"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedVerticalAlignment"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setSelectedLigatureCommon"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedLigatureDiscretionary"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedLigatureContextual"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedOldstyleNums"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedAlignment"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setSelectedLineSpacing"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedLetterSpacing"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedLineSpacingType"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setSelectedTextColor"
+            Parameter { name: "arg0"; type: "QVariant" }
+        }
+        Method {
+            name: "selectedBlockRichTexts"
+            type: "QVariantList"
+        }
+        Method {
+            name: "setSelectedRichTextList"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "setBlockRichText"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedOverallOpacity"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "addSelectedEffect"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedEffectParam"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedEffectEnabled"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method {
+            name: "removeSelectedEffect"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "moveSelectedEffect"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "setSelectedStrokeEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedStrokeWidth"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedStrokeColor"
+            Parameter { name: "arg0"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedStrokePosition"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedShadowEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedShadowBlur"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedShadowOpacity"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedShadowColor"
+            Parameter { name: "arg0"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedShadowType"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSelectedShadowDistance"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedShadowAngle"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedShadowIncludeStroke"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedGradientEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedGradientStart"
+            Parameter { name: "arg0"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedGradientEnd"
+            Parameter { name: "arg0"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedGradientAngle"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedGradientSize"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setSelectedHollowEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedGlyphSlant"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "addSelectedTransform"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "removeSelectedTransform"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "moveSelectedTransform"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "setSelectedTransformParam"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedGridControlPoints"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "setSelectedGridControlPoint"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+        }
+        Method {
+            name: "setSelectedBubbleEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedBubbleParam"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QVariant" }
+        }
+        Method {
+            name: "setSelectedBubbleRegion"
+            type: "bool"
+            Parameter { name: "arg0"; type: "bool" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+            Parameter { name: "arg3"; type: "double" }
+            Parameter { name: "arg4"; type: "double" }
+        }
+        Method {
+            name: "setSelectedBubbleLayout"
+            type: "bool"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "clearSelectedBubbleShape"
+            type: "bool"
+        }
+        Method {
+            name: "setDrawingTool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setMaskOpacity"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setMaskColor"
+            Parameter { name: "arg0"; type: "QVariant" }
+        }
+        Method {
+            name: "setBrushSize"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setBrushShape"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setRectAutoInpaint"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setAutoInpaintEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setInpaintBridge"
+            Parameter { name: "arg0"; type: "QObject*" }
+        }
+        Method {
+            name: "_on_inpaint_bridge_log"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "_on_inpaint_bridge_finished"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Method {
+            name: "finishMaskPaint"
+            type: "bool"
+            Parameter { name: "arg0"; type: "bool" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method {
+            name: "inpaintCurrentMask"
+            type: "bool"
+        }
+        Method {
+            name: "editInPhotoshop"
+            type: "bool"
+        }
+        Method {
+            name: "refreshFromPhotoshop"
+            type: "bool"
+        }
+        Method {
+            name: "openSearchScope"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "searchResults"
+            type: "QVariantList"
+        }
+        Method {
+            name: "setSearchQuery"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "searchText"
+            type: "int"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "refreshSearch" }
+        Method {
+            name: "openSearchResult"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "activateSearchResult"
+            Parameter { name: "arg0"; type: "int" }
         }
         Method {
             name: "blockAt"
@@ -195,7 +829,7 @@ Module {
         }
         Method {
             name: "blockRect"
-            type: "var"
+            type: "QVariantList"
             Parameter { name: "arg0"; type: "int" }
         }
         Method {
@@ -216,9 +850,240 @@ Module {
             Parameter { name: "arg3"; type: "double" }
             Parameter { name: "arg4"; type: "double" }
         }
+        Method {
+            name: "jumpHistory"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "undo" }
+        Method { name: "redo" }
         Method { name: "requestFitToWindow" }
         Method { name: "requestZoomIn" }
         Method { name: "requestZoomOut" }
+        Method {
+            name: "pageNameAt"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "applyNormalizeBreaks"
+            type: "QString"
+            Parameter { name: "arg0"; type: "bool" }
+            Parameter { name: "arg1"; type: "QVariantList" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "bool" }
+        }
+        Method {
+            name: "alignDefaultTarget"
+            type: "int"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "applyWholeBookAlign"
+            type: "int"
+            Parameter { name: "arg0"; type: "bool" }
+            Parameter { name: "arg1"; type: "int" }
+            Parameter { name: "arg2"; type: "int" }
+            Parameter { name: "arg3"; type: "QString" }
+            Parameter { name: "arg4"; type: "QString" }
+            Parameter { name: "arg5"; type: "double" }
+        }
+        Method {
+            name: "scanNoTextFolder"
+            type: "int"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "applyNoTextPairs"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method { name: "beginPathReorderStroke" }
+        Method {
+            name: "extendPathReorderStroke"
+            type: "int"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "finishPathReorderStroke"
+            type: "int"
+        }
+        Method {
+            name: "applyPathReorderOrder"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "applyPathReorder"
+            type: "bool"
+        }
+        Method {
+            name: "addPaletteColorHex"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "addPaletteColor"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QColor" }
+        }
+        Method {
+            name: "setPaletteRole"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "removePaletteColor"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "clearPalette" }
+        Method {
+            name: "setColorSampleMode"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method { name: "cancelColorSample" }
+        Method {
+            name: "samplePaletteAt"
+            type: "QString"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method { name: "loadTranslationPrep" }
+        Method {
+            name: "setGlossaryRow"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "QString" }
+        }
+        Method { name: "addGlossaryRow" }
+        Method {
+            name: "removeGlossaryRow"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setStorySynopsis"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setStoryPageSummary"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "prefillGlossaryFromFrequency"
+            type: "int"
+        }
+        Method {
+            name: "applyTranslationPrep"
+            type: "QString"
+        }
+        Method { name: "reloadGlobalStyles" }
+        Method {
+            name: "newGlobalStyle"
+            type: "int"
+        }
+        Method {
+            name: "duplicateGlobalStyle"
+            type: "int"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "renameGlobalStyle"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "updateGlobalStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QVariantMap" }
+        }
+        Method {
+            name: "deleteGlobalStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "planWorkbenchMerge" }
+        Method {
+            name: "applyWorkbenchMerge"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QVariantList" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method { name: "planWorkbenchSimpleInpaint" }
+        Method {
+            name: "applyWorkbenchSimpleInpaint"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "applyBaseStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QVariantMap" }
+        }
+        Method {
+            name: "renameBaseStyle"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "deleteBaseStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "cleanUnusedBaseStyles"
+            type: "int"
+        }
+        Method {
+            name: "applyVariantStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QVariantMap" }
+        }
+        Method {
+            name: "resetVariantToBase"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "applyUngroupedStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QVariantMap" }
+        }
+        Method {
+            name: "promoteUngroupedStyle"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "addBaseStyleToLibrary"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method {
+            name: "copyLibraryStyleToProject"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method {
+            name: "navigateToStyleBlock"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "int" }
+        }
     }
     Component {
         file: "ui_qml/main_window_controller.py"

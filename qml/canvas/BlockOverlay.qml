@@ -59,6 +59,9 @@ Item {
                 required property real blockH
                 required property real blockAngle
                 required property string textImageUrl
+                required property bool textOverflows
+                required property real textRenderW
+                required property real textRenderH
 
                 readonly property bool usePreview: root.previewActive && root.previewBlockId === blockDelegate.blockId
                 readonly property real effectiveX: usePreview ? root.previewX : blockX
@@ -73,9 +76,18 @@ Item {
                 rotation: blockAngle
                 transformOrigin: Item.Center
 
-                // Placeholder translation texture (legacy text engine later).
+                // Translation texture: with Overflow Clip on, text is clipped
+                // to the block box (yellow warning border when it overflows);
+                // with it off, the texture auto-grows to show the full text.
                 Image {
-                    anchors.fill: parent
+                    x: 0
+                    y: 0
+                    width: (!Settings.clipTextOverflow && blockDelegate.textOverflows)
+                           ? Math.max(blockDelegate.effectiveW, blockDelegate.textRenderW)
+                           : blockDelegate.effectiveW
+                    height: (!Settings.clipTextOverflow && blockDelegate.textOverflows)
+                            ? Math.max(blockDelegate.effectiveH, blockDelegate.textRenderH)
+                            : blockDelegate.effectiveH
                     visible: blockDelegate.translationText.length > 0
                     source: blockDelegate.translationText.length > 0
                             ? blockDelegate.textImageUrl : ""
@@ -84,6 +96,14 @@ Item {
                     smooth: true
                     fillMode: Image.Stretch
                     opacity: root.textOpacity
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    visible: blockDelegate.textOverflows && Settings.clipTextOverflow
+                    color: "transparent"
+                    border.width: Math.max(1, 2 * root.invZoom)
+                    border.color: "#ffc800"
                 }
 
                 Rectangle {

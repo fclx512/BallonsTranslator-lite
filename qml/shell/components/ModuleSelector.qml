@@ -25,7 +25,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
-        color: (moduleMenu.opened || hoverArea.containsMouse) ? Theme.accentSelected : "transparent"
+        color: (moduleMenu.opened || hoverArea.containsMouse) ? Theme.accentSelected : Theme.withAlpha(Theme.accentSelected, 0)
         Behavior on color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }

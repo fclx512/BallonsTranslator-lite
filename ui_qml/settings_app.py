@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import os
 import os.path as osp
+import subprocess
 import sys
 import time
 
@@ -22,25 +23,198 @@ from utils import shared
 from utils.config import export_config, import_config, pcfg
 from utils.version import APP_VERSION
 
-from .settings_common import BaseSettingsController, local_path
+from .settings_common import (
+    BaseSettingsController,
+    local_path,
+    signal_has_receivers,
+)
 
 HELP_ANIM_DIR = osp.join(shared.PROGRAM_PATH, "config", "help_anims")
 HELP_ANIM_LOCAL_DIR = osp.join(shared.PROGRAM_PATH, "config", "help_anims_local")
+_COMMIT_DEFAULT_BRANCH = "main"
+
+
+def run_git_command(
+    git_path: str, repo_path: str, args: list[str], timeout: int = 60
+) -> tuple[int, str, str]:
+    """Run one git command for the developer-channel checker.
+
+    Mirrors ``ui/update_checker.py::UpdateThread._run`` without importing the
+    qtpy-based legacy module.  Kept as a module-level function so tests can
+    inject a fake runner and assert the arguments/paths/thread boundary
+    without touching git or the network.
+    """
+    env = os.environ.copy()
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    try:
+        proc = subprocess.run(
+            [str(git_path), *[str(a) for a in args]],
+            cwd=str(repo_path or None),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+        return (
+            proc.returncode,
+            (proc.stdout or "").strip(),
+            (proc.stderr or "").strip(),
+        )
+    except FileNotFoundError:
+        return -1, "", ""
+    except subprocess.TimeoutExpired:
+        return -1, "", QCoreApplication.translate("UpdateThread", "Command timed out")
+    except (UnicodeDecodeError, ValueError):
+        return -1, "", QCoreApplication.translate("UpdateThread", "Encoding error")
 
 
 class _UpdateCheckWorker(QThread):
     checked = Signal(object)
     failed = Signal(str)
 
+    def __init__(self, runner=None, parent=None) -> None:
+        super().__init__(parent)
+        self._runner = runner
+
     def run(self) -> None:
         try:
-            from utils.updater import BallonsTranslatorUpdater
+            if self._runner is not None:
+                result = self._runner()
+            else:
+                from utils.updater import BallonsTranslatorUpdater
 
-            result = BallonsTranslatorUpdater().check_latest_release()
+                result = BallonsTranslatorUpdater().check_latest_release()
         except Exception as exc:  # noqa: BLE001 - forward to GUI
             self.failed.emit(str(exc))
         else:
             self.checked.emit(result)
+
+
+class _CommitUpdateWorker(QThread):
+    """Background git fetch/compare or reset for the developer channel."""
+
+    completed = Signal(str, dict)  # action, result
+
+    def __init__(
+        self,
+        action: str,
+        runner,
+        branch: str,
+        frozen: bool = False,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._action = action
+        self._runner = runner
+        self._branch = branch
+        self._frozen = bool(frozen)
+
+    @staticmethod
+    def _tr(source: str) -> str:
+        return QCoreApplication.translate("UpdateThread", source)
+
+    def _run(self, args: list[str], timeout: int = 60) -> tuple[int, str, str]:
+        try:
+            return self._runner(args, timeout)
+        except Exception as exc:  # noqa: BLE001 - report as a command error
+            return -1, "", str(exc)
+
+    def _do_check(self) -> dict:
+        rc, _, _ = self._run(["--version"], timeout=10)
+        if rc != 0:
+            return {
+                "status": "error",
+                "error_msg": self._tr(
+                    "Git is not available.\nPlease install Git from https://git-scm.com/downloads"
+                ),
+            }
+        if self._frozen:
+            return {
+                "status": "error",
+                "error_msg": self._tr(
+                    "Update is not available in portable/exe builds.\nPlease download the latest version from GitHub."
+                ),
+            }
+        rc, _, stderr = self._run(["fetch", "origin", self._branch], timeout=60)
+        if rc != 0:
+            return {
+                "status": "error",
+                "error_msg": self._tr("Failed to contact GitHub.\n{err}").replace(
+                    "{err}", stderr or ""
+                ),
+            }
+        rc, current_full, _ = self._run(["rev-parse", "HEAD"])
+        current_short = current_full[:8] if rc == 0 else "?"
+        rc, latest_full, _ = self._run(["rev-parse", f"origin/{self._branch}"])
+        if rc != 0:
+            return {
+                "status": "error",
+                "error_msg": self._tr("Failed to check remote status."),
+            }
+        latest_short = latest_full[:8]
+        if current_full == latest_full:
+            return {
+                "status": "up_to_date",
+                "current_commit": current_short,
+                "latest_commit": latest_short,
+                "latest_commit_full": latest_full,
+            }
+        rc, log, _ = self._run(
+            [
+                "log",
+                f"HEAD..origin/{self._branch}",
+                "--oneline",
+                "--no-merges",
+                "-20",
+            ],
+            timeout=30,
+        )
+        return {
+            "status": "update_available",
+            "current_commit": current_short,
+            "latest_commit": latest_short,
+            "latest_commit_full": latest_full,
+            "changelog": log if rc == 0 else "",
+        }
+
+    def _do_update(self) -> dict:
+        rc, _, stderr = self._run(["fetch", "origin", self._branch], timeout=60)
+        if rc != 0:
+            return {
+                "status": "error",
+                "error_msg": self._tr("Failed to fetch.\n{err}").replace(
+                    "{err}", stderr or ""
+                ),
+            }
+        rc, _, stderr = self._run(
+            ["reset", "--hard", f"origin/{self._branch}"], timeout=30
+        )
+        if rc != 0:
+            return {
+                "status": "error",
+                "error_msg": self._tr("Failed to apply update.\n{err}").replace(
+                    "{err}", stderr or ""
+                ),
+            }
+        rc, new_head, _ = self._run(["rev-parse", "HEAD"])
+        return {
+            "status": "success",
+            "commit": new_head.strip() if rc == 0 else "",
+        }
+
+    def run(self) -> None:
+        try:
+            if self._action == "check":
+                result = self._do_check()
+            elif self._action == "update":
+                result = self._do_update()
+            else:
+                result = {"status": "error", "error_msg": f"unknown action: {self._action}"}
+        except Exception as exc:  # noqa: BLE001 - never let run() go silent
+            result = {"status": "error", "error_msg": str(exc)}
+        self.completed.emit(self._action, result)
 
 
 class AppController(BaseSettingsController):
@@ -50,18 +224,37 @@ class AppController(BaseSettingsController):
     exportExcludeApiKeysChanged = Signal()
     latestVersionChanged = Signal()
     updateCheckingChanged = Signal()
+    updateAvailableChanged = Signal()
     statusMessageChanged = Signal()
     helpAnimStatusChanged = Signal()
     helpAnimBusyChanged = Signal()
     helpAnimErrorChanged = Signal()
+    commitStateChanged = Signal()
+    restartRequested = Signal()
 
     def __init__(self, persist: bool = True, parent=None) -> None:
         super().__init__(persist, parent)
         self._latest_version = QCoreApplication.translate("ConfigPanel", "Not checked")
         self._update_checking = False
+        self._update_available = False
         self._update_worker: _UpdateCheckWorker | None = None
+        # Injectable update seam (tests); default uses the real updater.
+        self._update_runner = None
         self._status_message = ""
         self._export_exclude_keys = True
+        # Developer-channel git settings / seam.
+        self._commit_git_path = os.environ.get("GIT", "git")
+        self._commit_repo_path = shared.PROGRAM_PATH
+        self._commit_branch = _COMMIT_DEFAULT_BRANCH
+        self._git_runner = run_git_command
+        self._commit_worker: _CommitUpdateWorker | None = None
+        self._commit_checking = False
+        self._commit_status = ""
+        self._commit_update_available = False
+        self._commit_current = ""
+        self._commit_latest = ""
+        self._commit_changelog = ""
+        self._commit_restart_required = False
         self._help_proc: QProcess | None = None
         self._help_done = 0
         self._help_total = self._scene_count()
@@ -97,16 +290,35 @@ class AppController(BaseSettingsController):
     def updateChecking(self) -> bool:
         return self._update_checking
 
+    @Property(bool, notify=updateAvailableChanged)
+    def updateAvailable(self) -> bool:
+        return self._update_available
+
+    def _cleanup_update_worker(self) -> None:
+        worker = self._update_worker
+        self._update_worker = None
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(2000)
+            except RuntimeError:
+                pass
+            worker.deleteLater()
+
     @Slot()
     def checkUpdate(self) -> None:
         if self._update_checking:
             return
         self._update_checking = True
         self.updateCheckingChanged.emit()
-        self._latest_version = QCoreApplication.translate("ConfigPanel", "Checking...")
+        self._latest_version = QCoreApplication.translate("MainWindow", "Checking...")
         self.latestVersionChanged.emit()
         self._set_status("")
-        worker = _UpdateCheckWorker(self)
+        old_available = self._update_available
+        self._update_available = False
+        if old_available:
+            self.updateAvailableChanged.emit()
+        worker = _UpdateCheckWorker(self._update_runner, self)
         worker.checked.connect(self._on_update_checked)
         worker.failed.connect(self._on_update_failed)
         self._update_worker = worker
@@ -114,6 +326,7 @@ class AppController(BaseSettingsController):
 
     @Slot(object)
     def _on_update_checked(self, result) -> None:
+        self._cleanup_update_worker()
         self._update_checking = False
         self.updateCheckingChanged.emit()
         latest = str(getattr(result, "latest_version", "") or "")
@@ -121,6 +334,10 @@ class AppController(BaseSettingsController):
             self._latest_version = latest
             self.latestVersionChanged.emit()
         status = str(getattr(result, "status", "") or "")
+        available = status == "available"
+        if available != self._update_available:
+            self._update_available = available
+            self.updateAvailableChanged.emit()
         if status == "available":
             self._set_status(
                 QCoreApplication.translate(
@@ -130,32 +347,192 @@ class AppController(BaseSettingsController):
             )
         elif status == "up_to_date":
             self._set_status(
-                QCoreApplication.translate("ConfigPanel", "Already up-to-date.")
+                QCoreApplication.translate("MainWindow", "Already up-to-date.")
             )
         else:
             self._set_status(status)
 
     @Slot(str)
     def _on_update_failed(self, error: str) -> None:
+        self._cleanup_update_worker()
         self._update_checking = False
         self.updateCheckingChanged.emit()
+        if self._update_available:
+            self._update_available = False
+            self.updateAvailableChanged.emit()
         self._set_status(
-            QCoreApplication.translate("ConfigPanel", "Failed to check for updates.")
+            QCoreApplication.translate("MainWindow", "Failed to check for updates.")
             + (f"\n{error}" if error else "")
         )
 
+    # ── Developer channel (commit updates) ──────────────────
+
+    @Slot(str, str, str)
+    def configureCommitUpdate(
+        self, git_path: str, branch: str, repo_path: str
+    ) -> None:
+        if git_path:
+            self._commit_git_path = str(git_path)
+        if branch:
+            self._commit_branch = str(branch)
+        if repo_path:
+            self._commit_repo_path = str(repo_path)
+
+    @Property(bool, notify=commitStateChanged)
+    def commitChecking(self) -> bool:
+        return self._commit_checking
+
+    @Property(str, notify=commitStateChanged)
+    def commitStatus(self) -> str:
+        return self._commit_status
+
+    @Property(bool, notify=commitStateChanged)
+    def commitUpdateAvailable(self) -> bool:
+        return self._commit_update_available
+
+    @Property(str, notify=commitStateChanged)
+    def commitCurrentCommit(self) -> str:
+        return self._commit_current
+
+    @Property(str, notify=commitStateChanged)
+    def commitLatestCommit(self) -> str:
+        return self._commit_latest
+
+    @Property(str, notify=commitStateChanged)
+    def commitChangelog(self) -> str:
+        return self._commit_changelog
+
+    @Property(bool, notify=commitStateChanged)
+    def commitRestartRequired(self) -> bool:
+        return self._commit_restart_required
+
+    def _run_git_command(self, args, timeout: int = 60):
+        return self._git_runner(
+            self._commit_git_path,
+            self._commit_repo_path,
+            list(args),
+            timeout,
+        )
+
+    def _start_commit_worker(self, action: str) -> None:
+        worker = _CommitUpdateWorker(
+            action,
+            self._run_git_command,
+            self._commit_branch,
+            frozen=bool(getattr(sys, "frozen", False)),
+            parent=self,
+        )
+        worker.completed.connect(self._on_commit_completed)
+        self._commit_worker = worker
+        worker.start()
+
     @Slot()
     def checkCommitUpdates(self) -> None:
-        # Legacy opens CommitUpdateDialog (git fetch / compare against the
-        # remote branch and optionally updates).  The standalone settings
-        # window is not the main application shell, so keep the entry point
-        # visible and report clearly instead of running git behind its back.
-        self._set_status(
-            QCoreApplication.translate(
-                "ConfigPanel",
-                "Developer channel checks require the main application window.",
-            )
+        if self._commit_checking:
+            return
+        self._commit_checking = True
+        self._commit_update_available = False
+        self._commit_restart_required = False
+        self._commit_changelog = ""
+        self._commit_current = ""
+        self._commit_latest = ""
+        self._commit_status = QCoreApplication.translate(
+            "CommitUpdateDialog", "Checking for updates..."
         )
+        self.commitStateChanged.emit()
+        self._start_commit_worker("check")
+
+    @Slot()
+    def applyCommitUpdate(self) -> None:
+        if self._commit_checking or not self._commit_update_available:
+            return
+        self._commit_checking = True
+        self._commit_restart_required = False
+        self._commit_status = QCoreApplication.translate(
+            "CommitUpdateDialog", "Updating..."
+        )
+        self.commitStateChanged.emit()
+        self._start_commit_worker("update")
+
+    @Slot(str, dict)
+    def _on_commit_completed(self, action: str, result: dict) -> None:
+        worker = self._commit_worker
+        self._commit_worker = None
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(2000)
+            except RuntimeError:
+                pass
+            worker.deleteLater()
+        self._commit_checking = False
+        result = result or {}
+        status = str(result.get("status", "") or "")
+        if action == "check":
+            current = str(result.get("current_commit", "") or "")
+            latest = str(result.get("latest_commit", "") or "")
+            if current:
+                self._commit_current = current
+            if latest:
+                self._commit_latest = latest
+            if status == "up_to_date":
+                self._commit_update_available = False
+                self._commit_changelog = ""
+                self._commit_status = QCoreApplication.translate(
+                    "CommitUpdateDialog",
+                    "You are running the latest version.",
+                )
+            elif status == "update_available":
+                self._commit_update_available = True
+                self._commit_changelog = str(
+                    result.get("changelog", "") or ""
+                )
+                self._commit_status = QCoreApplication.translate(
+                    "CommitUpdateDialog", "A new version is available!"
+                ) + (f" ({latest})" if latest else "")
+            else:
+                self._commit_update_available = False
+                self._commit_changelog = ""
+                error = str(result.get("error_msg", "") or "")
+                self._commit_status = QCoreApplication.translate(
+                    "CommitUpdateDialog", "Update check failed"
+                ) + (f"\n{error}" if error else "")
+        else:
+            if status == "success":
+                commit = str(result.get("commit", "") or "")
+                short = commit[:8] if commit else self._commit_latest
+                if short:
+                    self._commit_current = short
+                    self._commit_latest = short
+                self._commit_update_available = False
+                self._commit_restart_required = True
+                self._commit_status = (
+                    QCoreApplication.translate(
+                        "CommitUpdateDialog", "Update complete!"
+                    )
+                    + "\n"
+                    + QCoreApplication.translate(
+                        "CommitUpdateDialog", "Restart to apply changes?"
+                    )
+                )
+            else:
+                self._commit_restart_required = False
+                error = str(result.get("error_msg", "") or "")
+                self._commit_status = QCoreApplication.translate(
+                    "CommitUpdateDialog", "Update check failed"
+                ) + (f"\n{error}" if error else "")
+        self.commitStateChanged.emit()
+
+    @Slot()
+    def requestRestart(self) -> None:
+        if signal_has_receivers(self, "restartRequested"):
+            self.restartRequested.emit()
+            return
+        self._commit_status = QCoreApplication.translate(
+            "CommitUpdateDialog",
+            "Restart the application manually to apply changes.",
+        )
+        self.commitStateChanged.emit()
 
     # ── status / messages ───────────────────────────────────
 
@@ -246,12 +623,27 @@ class AppController(BaseSettingsController):
                 )
             )
 
+    def _import_config(self, path: str) -> dict:
+        if self._persist:
+            return import_config(path)
+        # ``persist=False`` means tests must never touch config/config.json.
+        # utils.config.import_config always calls save_config(), so suppress
+        # only that write while still applying the merge to in-memory pcfg.
+        import utils.config as config_module
+
+        original_save = config_module.save_config
+        config_module.save_config = lambda: True
+        try:
+            return config_module.import_config(path)
+        finally:
+            config_module.save_config = original_save
+
     @Slot(str)
     def importConfig(self, path_value: str) -> None:
         path = local_path(path_value)
         if not path:
             return
-        result = import_config(path)
+        result = self._import_config(path)
         if not result.get("success"):
             self._set_status(
                 QCoreApplication.translate(

@@ -43,6 +43,17 @@ ColumnLayout {
     }
 
     ConfirmDialog {
+        id: commitUpdateConfirm
+        dialogTitle: qsTranslate("CommitUpdateDialog", "Update Now")
+        message: qsTranslate("CommitUpdateDialog", "Local changes will be overwritten")
+                 + "\n\n"
+                 + qsTranslate("ConfigPanel", "Updates from the latest commit are unverified developer changes and are not guaranteed to work on every device.")
+        confirmText: qsTranslate("CommitUpdateDialog", "Update Now")
+        cancelText: qsTranslate("CommitUpdateDialog", "Cancel")
+        onConfirmed: SettingsApp.applyCommitUpdate()
+    }
+
+    ConfirmDialog {
         id: regenConfirm
         dialogTitle: qsTranslate("ConfigPanel", "Regenerate demo animations")
         message: qsTranslate("ConfigPanel", "Regenerate the {count} note demo animations now?").replace("{count}", String(SettingsApp.helpAnimTotal))
@@ -110,10 +121,28 @@ ColumnLayout {
         SettingRow {
             label: qsTranslate("ConfigPanel", "Developer channel:")
 
-            AppButton {
-                objectName: "checkCommitButton"
-                text: qsTranslate("ConfigPanel", "Check commit updates")
-                onClicked: SettingsApp.checkCommitUpdates()
+            RowLayout {
+                spacing: Theme.spaceInline
+
+                AppButton {
+                    objectName: "checkCommitButton"
+                    enabled: !SettingsApp.commitChecking
+                    text: qsTranslate("ConfigPanel", "Check commit updates")
+                    onClicked: SettingsApp.checkCommitUpdates()
+                }
+                AppButton {
+                    objectName: "commitApplyButton"
+                    variant: "primary"
+                    visible: SettingsApp.commitUpdateAvailable && !SettingsApp.commitChecking
+                    text: qsTranslate("CommitUpdateDialog", "Update Now")
+                    onClicked: commitUpdateConfirm.open()
+                }
+                AppButton {
+                    objectName: "commitRestartButton"
+                    visible: SettingsApp.commitRestartRequired
+                    text: qsTranslate("CommitUpdateDialog", "Restart Now")
+                    onClicked: SettingsApp.requestRestart()
+                }
             }
         }
 
@@ -125,6 +154,32 @@ ColumnLayout {
             font.pixelSize: Theme.fontSizeSmall
             color: Theme.warning
             wrapMode: Text.Wrap
+        }
+
+        Text {
+            objectName: "commitStatusText"
+            visible: SettingsApp.commitStatus.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.configLabelWidth + Theme.spaceRow
+            text: SettingsApp.commitStatus
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+        }
+
+        Text {
+            objectName: "commitChangelogText"
+            visible: SettingsApp.commitChangelog.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.configLabelWidth + Theme.spaceRow
+            text: SettingsApp.commitChangelog
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
         }
     }
 

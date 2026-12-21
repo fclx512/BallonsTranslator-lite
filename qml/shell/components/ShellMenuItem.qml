@@ -78,7 +78,7 @@ MenuItem {
 
     background: Rectangle {
         radius: Theme.radiusSm
-        color: control.highlighted && control.enabled ? Theme.accentSelected : "transparent"
+        color: control.highlighted && control.enabled ? Theme.accentSelected : Theme.withAlpha(Theme.accentSelected, 0)
         Behavior on color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }

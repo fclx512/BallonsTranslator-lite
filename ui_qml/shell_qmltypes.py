@@ -29,8 +29,8 @@ OUT_DIR = ROOT / "ui_qml" / "qmllint" / "Ballons" / "Shell"
 _TYPE_MAP = {
     "QString": "QString",
     "QColor": "QColor",
-    "QVariant": "var",
-    "QVariantList": "var",
+    "QVariant": "QVariant",
+    "QVariantList": "QVariantList",
     "int": "int",
     "bool": "bool",
     "double": "double",

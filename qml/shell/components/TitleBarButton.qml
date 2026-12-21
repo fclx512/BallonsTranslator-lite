@@ -14,11 +14,18 @@ Item {
 
     implicitWidth: labelText.implicitWidth + 2 * Theme.space1
     implicitHeight: Theme.space8
+    activeFocusOnTab: true
+
+    Keys.onReturnPressed: root.clicked()
+    Keys.onEnterPressed: root.clicked()
+    Keys.onSpacePressed: root.clicked()
 
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
-        color: root.menuOpen ? Theme.accent : (mouse.containsMouse ? Theme.accent : "transparent")
+        color: root.menuOpen ? Theme.accent : (mouse.containsMouse ? Theme.accent : Theme.withAlpha(Theme.accent, 0))
+        border.width: root.activeFocus ? 1 : 0
+        border.color: Theme.accent
         Behavior on color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }
@@ -39,6 +46,9 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+        onClicked: {
+            root.forceActiveFocus()
+            root.clicked()
+        }
     }
 }

@@ -304,6 +304,7 @@ ColumnLayout {
             label: qsTranslate("ConfigPanel", "Line Spacing:")
 
             AppTextField {
+                objectName: "lineSpacingPresetsField"
                 placeholderText: qsTranslate("ConfigPanel", "comma-separated values")
                 fieldValue: SettingsTypesetting.lineSpacingPresets
                 onEdited: function(text) {
@@ -316,6 +317,7 @@ ColumnLayout {
             label: qsTranslate("ConfigPanel", "Letter Spacing:")
 
             AppTextField {
+                objectName: "letterSpacingPresetsField"
                 placeholderText: qsTranslate("ConfigPanel", "comma-separated values")
                 fieldValue: SettingsTypesetting.letterSpacingPresets
                 onEdited: function(text) {
@@ -328,6 +330,7 @@ ColumnLayout {
             label: qsTranslate("ConfigPanel", "Opacity:")
 
             AppTextField {
+                objectName: "opacityPresetsField"
                 placeholderText: qsTranslate("ConfigPanel", "comma-separated values")
                 fieldValue: SettingsTypesetting.opacityPresets
                 onEdited: function(text) {
@@ -494,6 +497,7 @@ ColumnLayout {
         }
 
         Text {
+            objectName: "tcyApplyStatusText"
             visible: SettingsTypesetting.applyStatus.length > 0
             Layout.fillWidth: true
             text: SettingsTypesetting.applyStatus

@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QAbstractListModel,
     QCoreApplication,
     QModelIndex,
+    QTimer,
     Qt,
     Signal,
     Slot,
@@ -19,11 +20,13 @@ from PySide6.QtCore import (
 
 from utils.config import pcfg
 
+from .module_action_bridge import ModuleActionBridge, local_flush_options
 from .settings_common import (
     BaseSettingsController,
     StringListModel,
     local_path,
     module_registry,
+    signal_has_receivers,
     translate,
 )
 from .settings_llm_data import (
@@ -99,11 +102,15 @@ def _param_entry_value(entry: Any) -> Any:
     return entry
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    return bool(value)
+
+
 def _convert_value(current: Any, entry: Any, content: Any) -> Any:
     if isinstance(current, bool):
-        if isinstance(content, str):
-            return content.strip().lower() in ("true", "1", "yes", "on")
-        return bool(content)
+        return _as_bool(content)
     if isinstance(current, int):
         try:
             return int(float(str(content).strip()))
@@ -114,9 +121,56 @@ def _convert_value(current: Any, entry: Any, content: Any) -> Any:
             return float(str(content).strip())
         except (TypeError, ValueError):
             return current
+    if isinstance(current, dict):
+        return copy.deepcopy(content) if isinstance(content, dict) else copy.deepcopy(current)
+    if isinstance(current, list):
+        return list(content) if isinstance(content, (list, tuple)) else list(current)
     if current is None:
         return content
+    if content is None:
+        return ""
     return str(content)
+
+
+def _coerce_entry_value(entry: Any, content: Any) -> Any:
+    """Validate one parameter edit against its module-declared spec."""
+    current = _param_entry_value(entry)
+    value = _convert_value(current, entry, content)
+    if isinstance(entry, dict):
+        ptype = entry.get("type", "line_editor")
+        if ptype == "int_slider":
+            try:
+                low = int(entry.get("minimum", 0))
+                high = int(entry.get("maximum", 100))
+                value = max(low, min(high, int(value)))
+            except (TypeError, ValueError):
+                value = current
+        elif ptype == "checkbox":
+            value = _as_bool(value)
+        elif ptype == "check_group":
+            base = current if isinstance(current, dict) else {}
+            if isinstance(content, dict):
+                merged = dict(base)
+                for gkey in merged:
+                    if gkey in content:
+                        merged[gkey] = _as_bool(content[gkey])
+                value = merged
+            elif isinstance(value, dict):
+                value = {k: _as_bool(v) for k, v in value.items()}
+            else:
+                value = base
+        elif ptype == "selector":
+            options = entry.get("options") or []
+            if options and not entry.get("editable", False):
+                if value not in options:
+                    # Try type-coercing against the declared option type.
+                    coerced = None
+                    for option in options:
+                        if str(option) == str(value):
+                            coerced = option
+                            break
+                    value = coerced if coerced is not None else current
+    return value
 
 
 def _merge_params(spec_params: dict | None, saved: Any) -> dict:
@@ -131,16 +185,15 @@ def _merge_params(spec_params: dict | None, saved: Any) -> dict:
         entry = copy.deepcopy(value)
         if key in saved:
             old = saved[key]
+            new_value = (
+                old.get("value")
+                if isinstance(old, dict) and "value" in old
+                else old
+            )
             if isinstance(entry, dict):
-                new_value = old.get("value") if isinstance(old, dict) and "value" in old else old
-                if isinstance(old, dict) and "options" in old:
-                    # Keep module-declared options; only adopt a saved value.
-                    pass
-                entry["value"] = _convert_value(
-                    _param_entry_value(entry), entry, new_value
-                )
+                entry["value"] = _coerce_entry_value(entry, new_value)
             else:
-                entry = _convert_value(entry, entry, old)
+                entry = _convert_value(entry, entry, new_value)
         merged[key] = entry
     return merged
 
@@ -259,6 +312,14 @@ class PipelineController(BaseSettingsController):
     translatorParamsChanged = Signal()
     translatorProfileChanged = Signal()
     paramStatusChanged = Signal()
+    actionStateChanged = Signal()
+    actionRunningChanged = Signal()
+    # action ("flush" | "pushbtn"), stage, param key, success, message
+    actionFinished = Signal(str, str, str, bool, str)
+    # Host boundary: actions that need the running pipeline module instance.
+    # stage, param key, active module key.
+    moduleActionRequested = Signal(str, str, str)
+    moduleFlushRequested = Signal(str, str, str)
 
     def __init__(self, persist: bool = True, parent=None) -> None:
         super().__init__(persist, parent)
@@ -268,6 +329,17 @@ class PipelineController(BaseSettingsController):
         }
         self._help_notes: dict[str, dict[str, str]] = {}
         self._param_status = ""
+        self._pending_action: dict[str, Any] | None = None
+        self._action_error = ""
+        self._action_kind = ""
+        self._action_stage = ""
+        self._action_key = ""
+        self._host_action_timeout_ms = 15000
+        self._host_action_timer = QTimer(self)
+        self._host_action_timer.setSingleShot(True)
+        self._host_action_timer.timeout.connect(self._on_host_action_timeout)
+        self._action_bridge = ModuleActionBridge(self)
+        self._action_bridge.finished.connect(self._on_bridge_finished)
         for stage, state in self._stages.items():
             self._load_stage_options(state)
             self._select_module(state, initial=True)
@@ -410,22 +482,26 @@ class PipelineController(BaseSettingsController):
                 # is a checkbox in practice (e.g. ppocrv6 "extract colors").
                 if "type" not in entry and isinstance(raw_value, bool):
                     ptype = "checkbox"
-                label_key = entry.get("display_name") or key
-                label = (
-                    translate("ParamWidget", str(label_key))
-                    if entry.get("display_name")
-                    else ("Device" if key == "device" else
-                          "Max new tokens" if key == "max_new_tokens" else key)
-                )
+                if entry.get("display_name"):
+                    label = translate("ParamWidget", str(entry["display_name"]))
+                elif key == "device":
+                    label = translate("ParamWidget", "Device")
+                elif key == "max_new_tokens":
+                    label = translate("ParamWidget", "Maximum output length")
+                else:
+                    label = key
                 description = translate(
                     "ParamWidget", str(entry.get("description", "") or "")
                 )
             else:
                 raw_value = entry
                 ptype = "checkbox" if isinstance(raw_value, bool) else "line_editor"
-                label = "Device" if key == "device" else (
-                    "Max new tokens" if key == "max_new_tokens" else key
-                )
+                if key == "device":
+                    label = translate("ParamWidget", "Device")
+                elif key == "max_new_tokens":
+                    label = translate("ParamWidget", "Maximum output length")
+                else:
+                    label = key
                 description = ""
             row: dict = {
                 "key": key,
@@ -445,7 +521,7 @@ class PipelineController(BaseSettingsController):
             entry_dict = entry if isinstance(entry, dict) else {}
             if ptype == "checkbox" or isinstance(raw_value, bool):
                 row["kind"] = "bool"
-                row["boolValue"] = bool(raw_value)
+                row["boolValue"] = _as_bool(raw_value)
             elif ptype == "selector":
                 options = list(entry_dict.get("options") or [])
                 editable = bool(entry_dict.get("editable", False))
@@ -457,6 +533,16 @@ class PipelineController(BaseSettingsController):
                     row["textValue"] = str(raw_value if raw_value is not None else "")
                     row["pathFilter"] = str(entry_dict.get("path_filter", "") or "")
                     row["_option_values"] = options
+                    if option_strings:
+                        model = StringListModel(option_strings, state.params_model)
+                        state._option_models.append(model)
+                        row["optionsModel"] = model
+                        text_value = str(raw_value)
+                        row["optionIndex"] = (
+                            option_strings.index(text_value)
+                            if text_value in option_strings
+                            else 0
+                        )
                 else:
                     row["kind"] = "selector"
                     values = options if options else [raw_value]
@@ -484,7 +570,7 @@ class PipelineController(BaseSettingsController):
                 row["kind"] = "check_group"
                 group = raw_value if isinstance(raw_value, dict) else {}
                 row["groupItems"] = [
-                    {"key": gkey, "label": str(gkey), "checked": bool(gval)}
+                    {"key": gkey, "label": str(gkey), "checked": _as_bool(gval)}
                     for gkey, gval in group.items()
                 ]
             elif ptype == "pushbtn":
@@ -501,6 +587,26 @@ class PipelineController(BaseSettingsController):
     def paramStatus(self) -> str:
         return self._param_status
 
+    @Property(bool, notify=actionStateChanged)
+    def actionRunning(self) -> bool:
+        return self._pending_action is not None
+
+    @Property(str, notify=actionStateChanged)
+    def actionError(self) -> str:
+        return self._action_error
+
+    @Property(str, notify=actionStateChanged)
+    def actionKind(self) -> str:
+        return self._action_kind
+
+    @Property(str, notify=actionStateChanged)
+    def actionStage(self) -> str:
+        return self._action_stage
+
+    @Property(str, notify=actionStateChanged)
+    def actionKey(self) -> str:
+        return self._action_key
+
     def _set_param_status(self, text: str) -> None:
         text = str(text or "")
         if text == self._param_status:
@@ -508,28 +614,326 @@ class PipelineController(BaseSettingsController):
         self._param_status = text
         self.paramStatusChanged.emit()
 
-    @Slot(str, str)
-    def triggerParamButton(self, stage: str, key: str) -> None:
-        # Legacy runs the live module's updateParam(key, "") action (e.g.
-        # opening a login / test dialog).  The standalone settings window
-        # does not instantiate pipeline modules, so keep the button visible
-        # and report why nothing happened instead of failing silently.
-        self._set_param_status(
-            translate(
+    def _emit_action_state(self) -> None:
+        self.actionRunningChanged.emit()
+        self.actionStateChanged.emit()
+
+    @Slot(int)
+    def setHostActionTimeoutMs(self, timeout_ms: int) -> None:
+        self._host_action_timeout_ms = max(1, int(timeout_ms))
+
+    def setActionBridge(self, bridge) -> None:
+        """Swap the action bridge (tests / hosts); keeps ``finished`` wired."""
+        old = getattr(self, "_action_bridge", None)
+        if old is bridge:
+            return
+        if old is not None:
+            try:
+                old.finished.disconnect(self._on_bridge_finished)
+            except Exception:
+                pass
+        self._action_bridge = bridge
+        try:
+            bridge.finished.connect(self._on_bridge_finished)
+        except Exception:
+            pass
+
+    def _begin_action(self, kind: str, stage: str, key: str, module: str) -> None:
+        self._action_error = ""
+        self._action_kind = str(kind)
+        self._action_stage = str(stage)
+        self._action_key = str(key)
+        self._pending_action = {
+            "action": str(kind),
+            "stage": str(stage),
+            "key": str(key),
+            "module": str(module),
+            "host_contacted": False,
+            "host_failed": False,
+            "builtin_started": False,
+        }
+        self._host_action_timer.stop()
+        self._emit_action_state()
+
+    def _finish_action(
+        self, success: bool, message: str, *, status: str | None = None
+    ) -> None:
+        pending = self._pending_action
+        if pending is None:
+            return
+        self._pending_action = None
+        self._host_action_timer.stop()
+        action = str(pending.get("action", ""))
+        stage = str(pending.get("stage", ""))
+        key = str(pending.get("key", ""))
+        self._action_error = "" if success else str(message or "")
+        if status is not None:
+            self._set_param_status(status)
+        self._emit_action_state()
+        self.actionFinished.emit(action, stage, key, bool(success), str(message or ""))
+
+    def _module_action_context(self) -> dict[str, Any]:
+        return {
+            "source": str(getattr(pcfg.module, "translate_source", "") or ""),
+            "target": str(getattr(pcfg.module, "translate_target", "") or ""),
+        }
+
+    def _start_host_timer(self) -> None:
+        if self._pending_action is not None:
+            self._host_action_timer.start(int(self._host_action_timeout_ms))
+
+    def _on_host_action_timeout(self) -> None:
+        pending = self._pending_action
+        if pending is None or pending.get("builtin_started"):
+            return
+        if not pending.get("host_contacted") or pending.get("host_failed"):
+            return
+        message = translate("ModuleConfigParseWidget", "Module action timed out waiting for the main window.")
+        pending["host_failed"] = True
+        self._maybe_run_builtin(host_message=message)
+        if self._pending_action is not None and not pending.get("builtin_started"):
+            self._finish_action(False, message, status=message)
+
+    def _maybe_run_builtin(self, host_message: str = "") -> None:
+        pending = self._pending_action
+        if pending is None or pending.get("builtin_started"):
+            return
+        action = str(pending.get("action", ""))
+        stage = str(pending.get("stage", ""))
+        key = str(pending.get("key", ""))
+        state = self._state(stage)
+        if action == "flush":
+            local = local_flush_options(stage, state.module, key)
+            if local is not None:
+                pending["builtin_started"] = True
+                self._host_action_timer.stop()
+                if not local or not self._apply_flushed_options(stage, key, local):
+                    message = translate("ModuleConfigParseWidget", "Refresh failed")
+                    self._finish_action(False, message, status=message)
+                    return
+                message = translate("ModuleConfigParseWidget", "Options refreshed.")
+                self._finish_action(True, message, status=message)
+                return
+            registry = self._registry(stage)
+            if registry is None or registry.get(state.module) is None:
+                if pending.get("host_contacted") and not host_message:
+                    return
+                message = host_message or translate("ModuleConfigParseWidget", "Refresh failed")
+                self._finish_action(False, message, status=message)
+                return
+            pending["builtin_started"] = True
+            self._host_action_timer.stop()
+            self._set_param_status(translate("ModuleConfigParseWidget", "Refreshing options…"))
+            if not self._action_bridge.run_flush(
+                stage,
+                state.module,
+                key,
+                extra=self._module_action_context(),
+            ):
+                message = self._action_bridge.last_error or translate("ModuleConfigParseWidget", "Refresh failed")
+                self._finish_action(False, message, status=message)
+            return
+
+        entry = state.params.get(key)
+        is_push = isinstance(entry, dict) and str(entry.get("type") or "") == "pushbtn"
+        if not is_push:
+            if pending.get("host_contacted") and not host_message:
+                return
+            message = host_message or translate(
                 "ModuleConfigParseWidget",
                 "This action requires the running pipeline module; open it from the main window.",
             )
-        )
+            self._finish_action(False, message, status=message)
+            return
+        registry = self._registry(stage)
+        if registry is None or registry.get(state.module) is None:
+            message = host_message or translate(
+                "ModuleConfigParseWidget",
+                "The module is not registered, so the action cannot run.",
+            )
+            self._finish_action(False, message, status=message)
+            return
+        pending["builtin_started"] = True
+        self._host_action_timer.stop()
+        self._set_param_status(translate("ModuleConfigParseWidget", "Running module action…"))
+        params_payload = copy.deepcopy(state.params)
+        if not self._action_bridge.run_pushbtn(
+            stage,
+            state.module,
+            key,
+            content="",
+            params=params_payload,
+            extra=self._module_action_context(),
+        ):
+            message = self._action_bridge.last_error or translate("ModuleConfigParseWidget", "Action failed.")
+            self._finish_action(False, message, status=message)
+
+    @Slot(str, str)
+    def triggerParamButton(self, stage: str, key: str) -> None:
+        state = self._state(stage)
+        if key not in state.params:
+            return
+        if self._pending_action is not None:
+            self._set_param_status(
+                translate("ModuleConfigParseWidget", "Another module action is still running. Please wait.")
+            )
+            return
+        self._begin_action("pushbtn", stage, key, state.module)
+        pending = self._pending_action
+        host_connected = signal_has_receivers(self, "moduleActionRequested")
+        pending["host_contacted"] = host_connected
+        if host_connected:
+            self._set_param_status(
+                translate("ModuleConfigParseWidget", "Action requested from the main window: %1").replace(
+                    "%1", str(key)
+                )
+            )
+            self._start_host_timer()
+            self.moduleActionRequested.emit(str(stage), str(key), state.module)
+        if self._pending_action is not None and not host_connected:
+            self._maybe_run_builtin()
 
     @Slot(str, str)
     def flushParam(self, stage: str, key: str) -> None:
-        # Legacy calls module.flush(key) to re-fetch remote option lists.
-        self._set_param_status(
-            translate(
-                "ModuleConfigParseWidget",
-                "Refreshing options requires the running pipeline module; open it from the main window.",
+        state = self._state(stage)
+        if key not in state.params:
+            return
+        if self._pending_action is not None:
+            self._set_param_status(
+                translate("ModuleConfigParseWidget", "Another module action is still running. Please wait.")
             )
-        )
+            return
+        self._begin_action("flush", stage, key, state.module)
+        pending = self._pending_action
+        host_connected = signal_has_receivers(self, "moduleFlushRequested")
+        pending["host_contacted"] = host_connected
+        if host_connected:
+            self._set_param_status(
+                translate("ModuleConfigParseWidget", "Option refresh requested from the main window: %1").replace(
+                    "%1", str(key)
+                )
+            )
+            self._start_host_timer()
+            self.moduleFlushRequested.emit(str(stage), str(key), state.module)
+        if self._pending_action is not None:
+            self._maybe_run_builtin()
+
+    @Slot(str, str, bool, str)
+    def reportParamActionResult(
+        self, stage: str, key: str, success: bool, message: str = ""
+    ) -> None:
+        """Host callback to report the result of a requested module action."""
+        text = str(message or "")
+        if not text:
+            if success:
+                text = translate("ModuleConfigParseWidget", "Action completed.")
+            else:
+                text = translate("ModuleConfigParseWidget", "Action failed.")
+        pending = self._pending_action
+        if (
+            pending is not None
+            and pending.get("stage") == str(stage)
+            and pending.get("key") == str(key)
+        ):
+            if success:
+                self._set_param_status(text)
+                self._finish_action(True, text)
+                return
+            pending["host_failed"] = True
+            if pending.get("builtin_started"):
+                return
+            self._set_param_status(text)
+            self._maybe_run_builtin(host_message=text)
+            if self._pending_action is not None and not pending.get("builtin_started"):
+                self._finish_action(False, text, status=text)
+            return
+        self._set_param_status(text)
+
+    def _apply_flushed_options(self, stage: str, key: str, options) -> bool:
+        state = self._state(stage)
+        if key not in state.params:
+            return False
+        entry = state.params[key]
+        if not isinstance(entry, dict):
+            return False
+        values = [str(option) for option in (options or []) if option is not None]
+        if not values:
+            return False
+        entry["options"] = values
+        current = entry.get("value")
+        editable = bool(entry.get("editable", False) or entry.get("path_selector", False))
+        if not editable and str(current) not in values:
+            entry["value"] = values[0]
+        self._write_params(state)
+        self._rebuild_stage(state)
+        return True
+
+    @Slot(str, str, "QVariantList")
+    def applyFlushedOptions(
+        self, stage: str, key: str, options
+    ) -> None:
+        """Host callback with the refreshed option list for a flushed param."""
+        if not self._apply_flushed_options(stage, key, options):
+            self._set_param_status(translate("ModuleConfigParseWidget", "Refresh failed"))
+            return
+        message = translate("ModuleConfigParseWidget", "Options refreshed.")
+        self._set_param_status(message)
+        pending = self._pending_action
+        if (
+            pending is not None
+            and pending.get("action") == "flush"
+            and pending.get("stage") == str(stage)
+            and pending.get("key") == str(key)
+            and not pending.get("builtin_started")
+        ):
+            self._finish_action(True, message)
+
+    @Slot(str, str, str, bool, object, str)
+    def _on_bridge_finished(
+        self,
+        action: str,
+        stage: str,
+        key: str,
+        ok: bool,
+        result,
+        error: str,
+    ) -> None:
+        pending = self._pending_action
+        if (
+            pending is None
+            or pending.get("action") != action
+            or pending.get("stage") != stage
+            or pending.get("key") != key
+        ):
+            return
+        if action == "flush":
+            if not ok:
+                message = str(error or "") or translate("ModuleConfigParseWidget", "Refresh failed")
+                self._finish_action(False, message, status=message)
+                return
+            options = result
+            if isinstance(result, dict):
+                options = result.get("options") or []
+            if not isinstance(options, (list, tuple)):
+                options = []
+            values = [str(item) for item in options if item is not None]
+            if not values:
+                message = translate("ModuleConfigParseWidget", "Refresh failed")
+                self._finish_action(False, message, status=message)
+                return
+            if not self._apply_flushed_options(stage, key, values):
+                message = translate("ModuleConfigParseWidget", "Refresh failed")
+                self._finish_action(False, message, status=message)
+                return
+            message = translate("ModuleConfigParseWidget", "Options refreshed.")
+            self._finish_action(True, message, status=message)
+            return
+        if ok:
+            message = translate("ModuleConfigParseWidget", "Action completed.")
+            self._finish_action(True, message, status=message)
+        else:
+            message = str(error or "") or translate("ModuleConfigParseWidget", "Action failed.")
+            self._finish_action(False, message, status=message)
 
     # ── profile refresh (from LLM page edits) ───────────────
 
@@ -701,21 +1105,18 @@ class PipelineController(BaseSettingsController):
         state = self._state(stage)
         if key not in state.params:
             return
-        content = local_path(content) if str(content or "").startswith("file:") else content
+        if str(content or "").startswith("file:"):
+            content = local_path(content)
         entry = state.params[key]
-        old_value = _param_entry_value(entry)
+        old_value = copy.deepcopy(_param_entry_value(entry))
+        new_value = _coerce_entry_value(entry, content)
+        if new_value == old_value:
+            # notify so a rejected/invalid edit snaps back
+            self._rebuild_stage(state)
+            return
         if isinstance(entry, dict):
-            new_value = _convert_value(old_value, entry, content)
-            if new_value == old_value:
-                # notify so a rejected/invalid edit snaps back
-                self._rebuild_stage(state)
-                return
             entry["value"] = new_value
         else:
-            new_value = _convert_value(old_value, entry, content)
-            if new_value == old_value:
-                self._rebuild_stage(state)
-                return
             state.params[key] = new_value
         if key == "active_profile" and state.has_profile:
             state.profile_value = str(new_value)
@@ -751,12 +1152,12 @@ class PipelineController(BaseSettingsController):
         if not isinstance(entry, dict):
             return
         options = list(entry.get("options") or [])
-        if not options:
-            return
-        if not (0 <= int(index) < len(options)):
+        if not options or not (0 <= int(index) < len(options)):
+            self._rebuild_stage(state)
             return
         value = options[int(index)]
         if entry.get("value") == value:
+            self._rebuild_stage(state)
             return
         entry["value"] = value
         self._write_params(state)
@@ -787,10 +1188,25 @@ class PipelineController(BaseSettingsController):
         try:
             value = int(value)
         except (TypeError, ValueError):
+            self._rebuild_stage(state)
             return
         if isinstance(entry, dict):
+            try:
+                low = int(entry.get("minimum", 0))
+                high = int(entry.get("maximum", 100))
+            except (TypeError, ValueError):
+                low, high = 0, 100
+            value = max(low, min(high, value))
+            old_value = entry.get("value")
+            if old_value == value:
+                self._rebuild_stage(state)
+                return
             entry["value"] = value
         else:
+            old_value = entry
+            if old_value == value:
+                self._rebuild_stage(state)
+                return
             state.params[key] = value
         self._write_params(state)
         self._rebuild_stage(state)

@@ -78,8 +78,11 @@ def _component_block(
         f'        exports: ["Ballons.Backend/{qml_name} 1.0"]',
     ]
     meta = obj.metaObject()
+    # Scan from 0: PySide6 can report bogus ``propertyOffset()`` /
+    # ``methodOffset()`` values for larger Python QObject subclasses (they can
+    # equal the count, hiding every member).  Dedupe and skip QObject builtins.
     seen_props: set[str] = set()
-    for index in range(meta.propertyOffset(), meta.propertyCount()):
+    for index in range(meta.propertyCount()):
         prop = meta.property(index)
         prop_name = prop.name()
         if prop_name == "objectName" or prop_name in seen_props:
@@ -96,17 +99,24 @@ def _component_block(
         lines.append(line)
 
     signal_names: set[str] = set()
-    for index in range(meta.methodOffset(), meta.methodCount()):
+    slot_names: set[str] = set()
+    _skip_methods = {"destroyed", "objectNameChanged", "deleteLater"}
+    for index in range(meta.methodCount()):
         method = meta.method(index)
         method_type = method.methodType()
         raw_sig = method.methodSignature().data().decode()
         name_part = raw_sig.split("(", 1)[0]
+        if name_part in _skip_methods:
+            continue
         if method_type == method.MethodType.Signal:
             if name_part in signal_names:
                 continue
             signal_names.add(name_part)
             lines.append(f'        Signal {{ name: "{name_part}" }}')
         elif method_type == method.MethodType.Slot:
+            if name_part in slot_names:
+                continue
+            slot_names.add(name_part)
             args = raw_sig[len(name_part) + 1 : -1]
             params = []
             if args:

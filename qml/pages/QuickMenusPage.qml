@@ -12,6 +12,83 @@ ColumnLayout {
     Layout.fillWidth: true
 
     property int selectedSlot: 0
+    property int dragHoverSlot: -1
+    property bool dragActive: false
+    property real dragSceneX: 0
+    property real dragSceneY: 0
+
+    function addPaletteCommand(cmdId) {
+        var target = page.selectedSlot
+        var count = SettingsQuickMenus.previewSlotCount
+        if (target < 0 || target >= count)
+            target = 0
+        SettingsQuickMenus.addCommand(target, 99, String(cmdId || ""), -1, -1)
+    }
+
+    function dropCommand(slotIndex, cmdId) {
+        var text = String(cmdId || "")
+        if (!text)
+            return false
+        var count = SettingsQuickMenus.previewSlotCount
+        if (count <= 0)
+            return false
+        var target = Math.max(0, Math.min(Number(slotIndex), count - 1))
+        page.selectedSlot = target
+        page.dragHoverSlot = -1
+        SettingsQuickMenus.addCommand(target, 99, text, -1, -1)
+        return true
+    }
+
+    function slotIndexFromName(name) {
+        var idx = String(name || "").lastIndexOf("_")
+        if (idx < 0)
+            return -1
+        var parsed = parseInt(String(name).substring(idx + 1), 10)
+        return isNaN(parsed) ? -1 : parsed
+    }
+
+    function slotAtScene(sceneX, sceneY) {
+        var prefix = SettingsQuickMenus.currentIsList ? "quickListSlot_" : "quickRingSlot_"
+        var area = SettingsQuickMenus.currentIsList ? listArea : ringArea
+        var stack = [area]
+        while (stack.length > 0) {
+            var parent = stack.pop()
+            var kids = parent.children || []
+            for (var i = 0; i < kids.length; i++) {
+                var child = kids[i]
+                var name = String(child.objectName || "")
+                if (name.indexOf(prefix) === 0) {
+                    var local = child.mapFromItem(null, sceneX, sceneY)
+                    if (local.x >= 0 && local.x <= child.width
+                            && local.y >= 0 && local.y <= child.height) {
+                        return child
+                    }
+                } else if (child.children && child.children.length > 0) {
+                    stack.push(child)
+                }
+            }
+        }
+        return null
+    }
+
+    function updateDragHover(sceneX, sceneY) {
+        page.dragSceneX = sceneX
+        page.dragSceneY = sceneY
+        var target = page.slotAtScene(sceneX, sceneY)
+        page.dragHoverSlot = target ? page.slotIndexFromName(target.objectName) : -1
+    }
+
+    function finishDrag(cmdId) {
+        var target = page.dragHoverSlot
+        if (target < 0) {
+            var item = page.slotAtScene(page.dragSceneX, page.dragSceneY)
+            target = item ? page.slotIndexFromName(item.objectName) : -1
+        }
+        if (target >= 0)
+            page.dropCommand(target, cmdId)
+        page.dragHoverSlot = -1
+        page.dragActive = false
+    }
 
     function colorForKey(key) {
         if (key === "accentDetect")
@@ -277,6 +354,7 @@ ColumnLayout {
 
                 delegate: Rectangle {
                     id: ringSlot
+                    objectName: "quickRingSlot_" + slotIndex
                     required property int slotIndex
                     required property var commands
                     required property int slotCount
@@ -289,9 +367,12 @@ ColumnLayout {
                     x: ringArea.width / 2 + ringRadius * Math.cos(angle) - width / 2
                     y: ringArea.height / 2 + ringRadius * Math.sin(angle) - height / 2
                     radius: Theme.radiusMd
-                    color: Theme.bgCard
-                    border.width: 1
-                    border.color: page.selectedSlot === ringSlot.slotIndex ? Theme.accent : Theme.border
+                    color: page.dragHoverSlot === ringSlot.slotIndex
+                           ? Theme.accentSelected : Theme.bgCard
+                    border.width: page.dragHoverSlot === ringSlot.slotIndex ? 2 : 1
+                    border.color: (page.selectedSlot === ringSlot.slotIndex
+                                   || page.dragHoverSlot === ringSlot.slotIndex)
+                                  ? Theme.accent : Theme.border
 
                     MouseArea {
                         anchors.fill: parent
@@ -386,15 +467,19 @@ ColumnLayout {
 
                     delegate: Rectangle {
                         id: listPanel
+                        objectName: "quickListSlot_" + slotIndex
                         required property int slotIndex
                         required property var commands
 
                         width: listPanels.width
                         height: Math.max(Theme.controlHeightSm, listPanelCommands.implicitHeight + Theme.space1)
                         radius: Theme.radiusMd
-                        color: Theme.bgCard
-                        border.width: 1
-                        border.color: page.selectedSlot === listPanel.slotIndex ? Theme.accent : Theme.border
+                        color: page.dragHoverSlot === listPanel.slotIndex
+                               ? Theme.accentSelected : Theme.bgCard
+                        border.width: page.dragHoverSlot === listPanel.slotIndex ? 2 : 1
+                        border.color: (page.selectedSlot === listPanel.slotIndex
+                                       || page.dragHoverSlot === listPanel.slotIndex)
+                                      ? Theme.accent : Theme.border
 
                         MouseArea {
                             anchors.fill: parent
@@ -505,19 +590,31 @@ ColumnLayout {
                 radius: Theme.radiusMd
                 color: Theme.bgCard
                 border.width: 1
-                border.color: paletteMouse.containsMouse ? Theme.accent : Theme.border
-                opacity: paletteCard.used ? 0.45 : 1.0
+                border.color: paletteHover.hovered || paletteDrag.active
+                              ? Theme.accent : Theme.border
+                opacity: paletteCard.used ? 0.45 : (paletteDrag.active ? 0.65 : 1.0)
 
-                MouseArea {
-                    id: paletteMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: {
-                        var target = page.selectedSlot
-                        var count = SettingsQuickMenus.previewSlotCount
-                        if (target < 0 || target >= count)
-                            target = 0
-                        SettingsQuickMenus.addCommand(target, 99, paletteCard.cmdId, -1, -1)
+                HoverHandler {
+                    id: paletteHover
+                }
+                TapHandler {
+                    id: paletteTap
+                    onTapped: page.addPaletteCommand(paletteCard.cmdId)
+                }
+                DragHandler {
+                    id: paletteDrag
+                    target: null
+                    onActiveChanged: {
+                        page.dragActive = active
+                        if (active) {
+                            page.updateDragHover(centroid.scenePosition.x, centroid.scenePosition.y)
+                        } else {
+                            page.finishDrag(paletteCard.cmdId)
+                        }
+                    }
+                    onCentroidChanged: {
+                        if (active)
+                            page.updateDragHover(centroid.scenePosition.x, centroid.scenePosition.y)
                     }
                 }
 
@@ -583,19 +680,31 @@ ColumnLayout {
                 radius: Theme.radiusMd
                 color: Theme.bgCard
                 border.width: 1
-                border.color: toggleMouse.containsMouse ? Theme.accent : Theme.border
-                opacity: toggleCard.used ? 0.45 : 1.0
+                border.color: toggleHover.hovered || toggleDrag.active
+                              ? Theme.accent : Theme.border
+                opacity: toggleCard.used ? 0.45 : (toggleDrag.active ? 0.65 : 1.0)
 
-                MouseArea {
-                    id: toggleMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: {
-                        var target = page.selectedSlot
-                        var count = SettingsQuickMenus.previewSlotCount
-                        if (target < 0 || target >= count)
-                            target = 0
-                        SettingsQuickMenus.addCommand(target, 99, toggleCard.cmdId, -1, -1)
+                HoverHandler {
+                    id: toggleHover
+                }
+                TapHandler {
+                    id: toggleTap
+                    onTapped: page.addPaletteCommand(toggleCard.cmdId)
+                }
+                DragHandler {
+                    id: toggleDrag
+                    target: null
+                    onActiveChanged: {
+                        page.dragActive = active
+                        if (active) {
+                            page.updateDragHover(centroid.scenePosition.x, centroid.scenePosition.y)
+                        } else {
+                            page.finishDrag(toggleCard.cmdId)
+                        }
+                    }
+                    onCentroidChanged: {
+                        if (active)
+                            page.updateDragHover(centroid.scenePosition.x, centroid.scenePosition.y)
                     }
                 }
 

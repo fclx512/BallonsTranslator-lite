@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
+import Ballons.Pipeline 1.0
 import "shell"
 import "canvas"
 
@@ -32,10 +33,106 @@ ApplicationWindow {
     readonly property int pageListWidth: Theme.space10 * 6 + Theme.space2
     readonly property int searchPanelWidth: Theme.space10 * 7 + Theme.space5
     readonly property int rightPanelWidth: Theme.space10 * 9
+    property real pageListAnimatedWidth: MainWindow.pageListVisible ? pageListWidth : 0
+    property real searchPanelAnimatedWidth: MainWindow.searchPanelVisible ? searchPanelWidth : 0
+
+    Behavior on pageListAnimatedWidth {
+        enabled: Theme.animationEnabled
+        NumberAnimation { duration: 350; easing.type: Easing.InOutExpo }
+    }
+    Behavior on searchPanelAnimatedWidth {
+        enabled: Theme.animationEnabled
+        NumberAnimation { duration: 350; easing.type: Easing.InOutExpo }
+    }
 
     Behavior on color {
         enabled: Theme.animationEnabled
         ColorAnimation { duration: Theme.motionNormal }
+    }
+
+    // ── title-bar menu keyboard access ───────────────────────
+    // Title-bar menus live inside TitleBar.qml; expose Alt+E/V/T/H to open them
+    // and force Esc/outside-click closing from the shell root.  The button
+    // components themselves are not focusable (focus ring lives in TitleBar).
+    function _findChildItem(rootItem, name) {
+        if (!rootItem || !rootItem.children)
+            return null
+        for (var i = 0; i < rootItem.children.length; ++i) {
+            var child = rootItem.children[i]
+            if (child.objectName === name)
+                return child
+            var found = _findChildItem(child, name)
+            if (found)
+                return found
+        }
+        return null
+    }
+
+    function _titleMenus() {
+        var menus = []
+        if (!titleBar)
+            return menus
+        var resources = titleBar.resources
+        for (var i = 0; i < resources.length; ++i) {
+            var res = resources[i]
+            if (res && typeof res.open === "function" && typeof res.close === "function")
+                menus.push(res)
+        }
+        return menus
+    }
+
+    function openTitleMenu(index) {
+        var menus = _titleMenus()
+        if (index < 0 || index >= menus.length)
+            return
+        var menu = menus[index]
+        for (var i = 0; i < menus.length; ++i) {
+            if (menus[i] !== menu && menus[i].opened)
+                menus[i].close()
+        }
+        if (menu.opened) {
+            menu.close()
+            return
+        }
+        var buttonNames = ["titleEditButton", "titleViewButton", "titleToolsButton", "titleHelpButton"]
+        var button = _findChildItem(titleBar, buttonNames[index])
+        if (button) {
+            var pos = button.mapToItem(titleBar, 0, button.height)
+            menu.x = pos.x
+            menu.y = pos.y
+        }
+        menu.open()
+        if (typeof menu.forceActiveFocus === "function")
+            menu.forceActiveFocus()
+    }
+
+    Component.onCompleted: {
+        var menus = _titleMenus()
+        for (var i = 0; i < menus.length; ++i) {
+            menus[i].closePolicy = Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            menus[i].focus = true
+        }
+    }
+
+    Shortcut {
+        sequence: "Alt+E"
+        enabled: !Pipeline.isRunning
+        onActivated: window.openTitleMenu(0)
+    }
+    Shortcut {
+        sequence: "Alt+V"
+        enabled: !Pipeline.isRunning
+        onActivated: window.openTitleMenu(1)
+    }
+    Shortcut {
+        sequence: "Alt+T"
+        enabled: !Pipeline.isRunning
+        onActivated: window.openTitleMenu(2)
+    }
+    Shortcut {
+        sequence: "Alt+H"
+        enabled: !Pipeline.isRunning
+        onActivated: window.openTitleMenu(3)
     }
 
     Item {
@@ -47,11 +144,14 @@ ApplicationWindow {
             spacing: 0
 
             TitleBar {
+                id: titleBar
                 Layout.fillWidth: true
                 Layout.preferredHeight: Theme.space8
             }
 
             RowLayout {
+                objectName: "mainContentRow"
+                enabled: !Pipeline.isRunning
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
@@ -61,22 +161,22 @@ ApplicationWindow {
                 // Legacy leftStackWidget / global_search_widget are embedded in
                 // the main row (push the canvas right rather than overlaying it).
                 Item {
-                    Layout.preferredWidth: MainWindow.pageListVisible ? window.pageListWidth : 0
+                    Layout.preferredWidth: window.pageListAnimatedWidth
                     Layout.fillHeight: true
                     clip: true
+                    visible: MainWindow.pageListVisible || window.pageListAnimatedWidth > 1
                     PageListPanel {
                         anchors.fill: parent
-                        visible: MainWindow.pageListVisible
                     }
                 }
 
                 Item {
-                    Layout.preferredWidth: MainWindow.searchPanelVisible ? window.searchPanelWidth : 0
+                    Layout.preferredWidth: window.searchPanelAnimatedWidth
                     Layout.fillHeight: true
                     clip: true
+                    visible: MainWindow.searchPanelVisible || window.searchPanelAnimatedWidth > 1
                     SearchPanel {
                         anchors.fill: parent
-                        visible: MainWindow.searchPanelVisible
                     }
                 }
 
@@ -114,7 +214,65 @@ ApplicationWindow {
                 }
             }
 
-            BottomBar {}
+            BottomBar {
+                enabled: !Pipeline.isRunning
+            }
+        }
+
+        // Pipeline run scrim/progress card over the shell content below the
+        // title bar; title-bar close/minimize stay clickable while running.
+        RunProgressOverlay {
+            anchors.fill: contentRoot
+            anchors.topMargin: titleBar.height
+            z: 80
+        }
+
+        // Transient status/error banner (redetect/Photoshop prompts etc.).
+        Rectangle {
+            id: statusToast
+            objectName: "statusToast"
+            property bool active: false
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.space8 + Theme.space2
+            width: Math.min(statusToastText.implicitWidth + 2 * Theme.space3, parent.width - 2 * Theme.space4)
+            height: statusToastText.implicitHeight + 2 * Theme.space1
+            radius: Theme.radiusMd
+            color: Theme.bgCard
+            border.width: 1
+            border.color: Theme.border
+            opacity: 0.96
+            visible: active && MainWindow.statusMessage.length > 0
+            z: 90
+
+            Text {
+                id: statusToastText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, statusToast.width - 2 * Theme.space3)
+                text: MainWindow.statusMessage
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textPrimary
+                elide: Text.ElideRight
+                wrapMode: Text.NoWrap
+                horizontalAlignment: Text.AlignHCenter
+            }
+
+            Timer {
+                id: statusToastTimer
+                interval: 5000
+                repeat: false
+                onTriggered: statusToast.active = false
+            }
+
+            Connections {
+                target: MainWindow
+                function onStatusChanged() {
+                    statusToast.active = MainWindow.statusMessage.length > 0
+                    if (statusToast.active)
+                        statusToastTimer.restart()
+                }
+            }
         }
 
         // ── frameless edge resize handles ────────────────────
@@ -225,21 +383,36 @@ ApplicationWindow {
     }
 
     // ── shortcuts mirroring the legacy defaults used by the POC ──
+    // Disabled while the pipeline runs: QShortcut/QML Shortcut bypasses mouse
+    // scrims, and legacy PipelineTasks disables shortcuts during a run too.
+    Shortcut {
+        sequences: ["Ctrl+Z"]
+        enabled: MainWindow.canUndo && !Pipeline.isRunning
+        onActivated: MainWindow.triggerAction("undo")
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
+        enabled: MainWindow.canRedo && !Pipeline.isRunning
+        onActivated: MainWindow.triggerAction("redo")
+    }
     Shortcut {
         sequences: ["Ctrl++", "Ctrl+="]
+        enabled: !Pipeline.isRunning
         onActivated: MainWindow.requestZoomIn()
     }
     Shortcut {
         sequence: "Ctrl+-"
+        enabled: !Pipeline.isRunning
         onActivated: MainWindow.requestZoomOut()
     }
     Shortcut {
         sequence: "Ctrl+0"
+        enabled: !Pipeline.isRunning
         onActivated: MainWindow.requestFitToWindow()
     }
     Shortcut {
         sequence: "A"
-        enabled: MainWindow.pageCount > 1
+        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
         onActivated: {
             if (MainWindow.currentPageIndex > 0)
                 MainWindow.selectPage(MainWindow.currentPageIndex - 1)
@@ -249,7 +422,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "D"
-        enabled: MainWindow.pageCount > 1
+        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
         onActivated: {
             if (MainWindow.currentPageIndex + 1 < MainWindow.pageCount)
                 MainWindow.selectPage(MainWindow.currentPageIndex + 1)
@@ -259,7 +432,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "PgUp"
-        enabled: MainWindow.pageCount > 1
+        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
         onActivated: {
             if (MainWindow.currentPageIndex > 0)
                 MainWindow.selectPage(MainWindow.currentPageIndex - 1)
@@ -269,7 +442,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "PgDown"
-        enabled: MainWindow.pageCount > 1
+        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
         onActivated: {
             if (MainWindow.currentPageIndex + 1 < MainWindow.pageCount)
                 MainWindow.selectPage(MainWindow.currentPageIndex + 1)
@@ -279,15 +452,32 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "T"
+        enabled: !Pipeline.isRunning
         onActivated: MainWindow.setTextEditMode(!MainWindow.textEditMode)
     }
     Shortcut {
         sequence: "P"
+        enabled: !Pipeline.isRunning
         onActivated: MainWindow.setPaintMode(!MainWindow.paintMode)
     }
     Shortcut {
         sequence: "Ctrl+A"
-        enabled: MainWindow.textEditMode
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
         onActivated: MainWindow.selectAllBlocks()
+    }
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.triggerAction("page_search")
+    }
+    Shortcut {
+        sequence: "Ctrl+G"
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.triggerAction("global_search")
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: MainWindow.colorSampleMode && !Pipeline.isRunning
+        onActivated: MainWindow.cancelColorSample()
     }
 }
