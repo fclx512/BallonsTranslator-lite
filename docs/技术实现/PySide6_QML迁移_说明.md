@@ -3,7 +3,7 @@
 > 分支：`spike/pyside6-qml`（独立 git worktree `D:\ruanjian\BallonsTranslator-lite-qml`，基线 `work/progress-20261014`）。
 > 目标：在**不影响现有 PyQt6 主程序交互**的前提下，用 PySide6 + Qt Quick / QML 复刻界面与交互，供验收后再讨论体验改进。
 > 上游调研结论与约束见 `docs/技术实现/UI技术栈调研_项目概况.md`：**坚持原生桌面、禁用 Web/WebView 前端**。
-> 本分支未改动 legacy `ui/`、`modules/`、`utils/`（除新增 token 常量）、`translate/`、`config/`。
+> 本分支未改动 legacy `ui/`、`modules/`、`config/`；`utils/` 只新增 `design_tokens.py` 常量，`translate/` 与 `scripts/i18n_*` 扩展以校验/收录 QML 文案。
 
 ## 1. 当前落地范围
 
@@ -15,7 +15,8 @@
 | `qml/pages/` | Interface / Project / Typesetting / App / Workbench / Models / Pipeline / LLM Profile / Shortcuts / Quick Menus |
 | `qml/components/` | `AppButton` / `AppCheckBox` / `AppComboBox` / `AppNumberField` / `AppTextField` / `AppTextArea` / `HelpBadge` / `SectionCard` / `SettingRow` / `IconButton` / `ConfirmDialog` / `TextPromptDialog` / `FontExcludeDialog` / `NetworkSettingsDialog` / `LlmFieldRow` / `PipelineStagePane` 等 |
 | `qml/Ballons/Theme/Theme.qml` | QML 唯一 design-token 单例，转发 `ThemeBridge` 全部颜色/间距/圆角/字号/控件高度及 4 个模块强调色（`accentDetect` 等） |
-| `ui_qml/settings_*.py` | 各页 Controller（Project/Typesetting/App/Workbench/Models/Pipeline/LLM/Shortcuts/QuickMenus）包装真实 `pcfg`；`SettingsController` 保留界面/画布字段 |
+| `ui_qml/settings_*.py` | 各页 Controller（Project/Typesetting/App/Workbench/Models/Pipeline/LLM/Shortcuts/QuickMenus）包装真实 `pcfg`；`SettingsController` 保留界面/画布字段；`PipelineController` 的 flush/pushbtn 走纯 Python 快路径或 `ModuleActionBridge` 子进程，不依赖主程序 live 实例 |
+| `ui_qml/module_action_bridge.py`、`ui_qml/qml_module_worker.py` | PySide6 `QProcess` 桥 + bundled Python worker：在独立子进程里实例化 legacy 模块并执行 `flush`/`updateParam`，QML 进程不导入 qtpy/PyQt6 |
 | `ui_qml/nav_model.py::NavItemModel` | 设置导航的 `QAbstractListModel`（文案复用 `ConfigPanel` 翻译上下文） |
 | `ui_qml/theme_bridge.py::ThemeBridge` | 读取 `config/themes.json`（4 套主题）与 `utils/design_tokens.py`，输出 `QColor`/尺寸属性 |
 
@@ -28,28 +29,42 @@
 - Pipeline：四阶段模块选择与参数表单（bool/selector/path/line/editor/int_slider/check_group/pushbtn）、模型说明复用 `ui/model_intros.py`。
 - LLM Profile：内置/自定义 profile 卡片、增删改名默认、模型列表、测试连接/拉取模型、连接与生成参数、提示词。
 - Shortcuts：分组动作列表、快捷键录制/删除/清空/恢复默认、冲突提示。
-- Quick Menus：菜单标签页、名称/触发键、样式/扇区/方向、槽位选择与命令加入、实时预览。
+- Quick Menus：菜单标签页、名称/触发键、样式/扇区/方向、槽位选择/点击加入与拖拽放置、实时预览。
 
 ### 1.2 运行管线对话框（独立窗口）
 
 | 路径 | 职责 |
 |------|------|
-| `qml/pipeline/RunPipelineDialog.qml` | 复刻 `PipelineRunDialog` 主形态：任务模式（识别原文/翻译文字/修复图像/生成结果图）、页面范围（当前页/全部/指定范围 + 进度轨）、阶段行与模块选择、语言行、更多选项折叠、术语表浏览、底部摘要与开始/关闭按钮 |
+| `qml/pipeline/RunPipelineDialog.qml` | 复刻 `PipelineRunDialog` 主形态：任务模式（识别原文/翻译文字/修复图像/生成结果图）、页面范围（当前页/全部/指定范围 + 进度轨）、阶段行与模块选择、语言行、更多选项折叠、术语表浏览、底部摘要与开始/关闭按钮；开始前预检弹窗（缺模型文件/依赖警告 + 已有结果时清空确认） |
 | `qml/pipeline/components/` | `PipelineComboBox`、`SegmentButton`、`FoldButton`、`GlyphIcon`、`NumberField`、`PageRangeBar`、`StageRow` |
-| `ui_qml/run_pipeline_controller.py::RunPipelineController` | 读写 `pcfg.module` 对应字段（模块选择、探测选项、翻译上下文/术语表/语言、渲染后处理、阶段启用位），开始/取消只到宿主边界信号 |
-| `ui_qml/run_pipeline_demo.py` | 独立 demo/smoke/screenshot（QTest 8 组交互） |
+| `ui_qml/run_pipeline_controller.py::RunPipelineController` | 读写 `pcfg.module` 对应字段，提交运行选项并启动 `PipelineBridge`；维护运行状态、进度/日志/取消/完成信号与开始前预检（缺模型/包警告、清空已有结果确认）；保留 legacy `startRequested`/`cancelRequested` 边界 |
+| `ui_qml/pipeline_bridge.py::PipelineBridge` | PySide6 `QProcess` 桥：隔离配置/项目副本/环境变量，解析 worker JSONL 事件，取消协作停止 + 超时终止 |
+| `ui_qml/qml_pipeline_worker.py` | 独立子进程 worker（bundled Python/PyQt6）：基于 legacy `PipelineRunner` + `BatchWriteback` + `render_page_image` 执行真实管线，stdout 发出 started/phase/page/log/done 事件 |
+| `qml/shell/RunProgressOverlay.qml`、`qml/MainWindow.qml` | 管线运行期间的全窗口进度覆盖层（阶段/进度文本/百分比/取消按钮/停止中状态），屏蔽底栏与画布交互，结束/失败/取消后恢复 |
+| `ui_qml/window_chrome.py` | Windows DWM 窗口阴影/边框辅助（`enable_window_shadow`），无原生窗口或非 Windows 时安全返回 |
+| `ui_qml/run_pipeline_demo.py` | 独立 demo/smoke/screenshot（13 组，含 dry-run / QProcess 协议 / 预检状态机与界面 / 真实 worker `--real-smoke`） |
 
 ### 1.3 主窗口外壳 + 画布 POC
 
 | 路径 | 职责 |
 |------|------|
-| `qml/MainWindow.qml` | 无边框主窗口：自定义标题栏（拖拽 `startSystemMove()`、8 向缩放、最小化/最大化/关闭、Edit/View/Tools/Help 菜单）、左栏、页列表/搜索面板、画布、右栏、底栏 |
+| `qml/MainWindow.qml` | 无边框主窗口：自定义标题栏（拖拽 `startSystemMove()`、8 向缩放、最小化/最大化/关闭、键盘可聚焦菜单、Edit/View/Tools/Help 菜单）、左栏、页列表/搜索面板、画布、右栏、底栏 |
 | `qml/shell/` | `TitleBar`、`LeftBar`、`BottomBar`、`PageListPanel`、`SearchPanel`、`RightPanel`、`TextPanelSkeleton`、`DrawingPanelSkeleton` 及 shell 专属组件/白色图标母版 |
-| `qml/canvas/CanvasView.qml`、`qml/canvas/BlockOverlay.qml` | 图像显示/原图对照/透明度、Ctrl+滚轮缩放、普通滚轮平移/中键拖拽、适配窗口；文字块边框/手柄/序号徽标、单选/Ctrl 多选/框选、拖动/8 向缩放松手单次提交 |
-| `ui_qml/main_window_controller.py::MainWindowController` | 纯 Python 工程 JSON 解析、`PageListModel`/`TextBlockModel`、`ProjectImageProvider`/`ThumbnailProvider`/`BlockTextProvider`、无 QtWidgets 依赖 |
-| `ui_qml/main_window_demo.py::create_main_window_context` | 独立 demo/smoke/screenshot；已接入设置窗口与运行管线窗口的无缝打开（左栏设置/运行按钮） |
+| `qml/canvas/CanvasView.qml`、`qml/canvas/BlockOverlay.qml` | 图像显示/原图对照/透明度、缩放/平移/适配；文字块边框/手柄/序号徽标、单选/Ctrl 多选/框选、拖动/8 向缩放松手单次提交；蒙版叠加预览与画笔/矩形/橡皮实时绘制；绘制提交后按当前工具/自动修复开关派发修复 worker，修复中显示忙碌横幅并屏蔽绘制 |
+| `ui_qml/main_window_controller.py::MainWindowController` | 工程 JSON 加载/原子写回（保留未知字段）、完整 `FontFormat`/效果栈/变换/气泡数据、`PageListModel`/`TextBlockModel`、页面/缩略图/译文/蒙版 Provider、跨页搜索、右栏文本/格式/效果/排版编辑、蒙版写盘与统一 undo/按页分组的历史与保存点标记、TXT 导入导出、模块注册表选项；无 QtWidgets 依赖 |
+| `ui_qml/project_styles_qml.py`、`ui_qml/project_styles_mixin.py` | 项目级 `base_styles` 数据与变体/未分组发现、批量 flatten/变体/签名应用、提升为基样式、项目↔全局样式库复制、清理未使用样式与统一 undo 快照恢复 |
+| `ui_qml/block_text_renderer.py::paint_block_text_image` | PySide6 自绘译文纹理：`FontFormat` 完整效果（填充/渐变/多描边/阴影/发光/空心/透明度/内置滤镜链/Texture/Image 降级/混合模式）、文本变换（projective/bend/sine/grid/glyph slant）、块气泡轮廓/填充/尾巴与 bubble_shape 横竖流形排版、rich_text HTML/ruby/着重号/装饰线/sub-sup/white-space、连字/旧体数字、竖排对齐/标点、自适应缩放 |
+| `qml/dialogs/`、`ui_qml/workbench_ops.py`、`ui_qml/workbench_extra.py` | Tools/Help 真实弹窗：About、整理换行、整书对齐、路径重排、无文本图配对、合并文本块、简单背景修复、翻译材料、取色调板/说话人、字体样式管理（全局样式库 + 项目基样式/变体/未分组三区）；纯算法/纯数据移植在 `ui_qml` 模块，不把 legacy Qt 模块拉进 QML 进程 |
+| `ui_qml/global_styles_qml.py` | 全局样式库模板读写（`config/global_styles.json` 原子写盘），绝不自动应用到块；项目级样式由 `project_styles_qml` / `FontStyleManagerDialog` 显式复制与批量应用 |
+| `qml/shell/panels/` | 右栏 rail 面板：Symbol / Convert / Ruby / Emphasis / Appearance（Effects+Transforms）/ Bubble / History，经 `selectedRichText` / 逐块 rich_text API 写回并纳入统一 undo；软键盘开关自动联动 SymbolPanel |
+| 搜索/视图开关 | `page_search`/`global_search` 打开并聚焦 SearchPanel（当前页/全书范围）；`overflowMode` 画布外遮罩与边界线；`clipTextOverflow` 按块尺寸裁剪或扩展纹理并在溢出块显示提示边框；Soft Keyboard 联动 SymbolPanel 自动开合 |
+| `ui_qml/region_redetect_bridge.py`、`qml_region_redetect_worker.py`、`region_redetect_logic.py` | 区域再检测：CanvasView 拉框 → QProcess worker（bundled Python + legacy `RegionRedetect.plan` + OCR/检测器）→ 块替换/插入、mask 落盘、一步撤销与失败状态；纯几何/阅读顺序逻辑与 legacy 对齐 |
+| `ui_qml/inpaint_bridge.py`、`ui_qml/qml_inpaint_worker.py` | 交互式修复：QML 画笔/矩形/蒙版派发 → QProcess worker（bundled Python + legacy `INPAINTERS`，Qwen 走 `inpaint_crop`，其余走 `enlarge_window`）→ 局部结果图回写基图并写 `inpainted/<stem>.png`；蒙版命令与图像修复合并为一条可撤销命令，失败保留蒙版并报告 |
+| `ui_qml/tcy_html.py` | 纯 Python 富文本纵中横改写：保留已有标签/属性/ruby，移除旧 TCY span 并按允许字符重写 `text-combine-upright` span；横排自动清除旧 TCY；无线条命中时不写回 rich_text |
+| Photoshop / 修复图层 | `edit_in_photoshop` 写 `inpainted/<stem>.png` 并启动 Photoshop；`refresh_from_photoshop` 校尺寸写回 inpainted 层并纳入 undo；项目加载识别 `inpainted/` 结果层并用于画布显示；DrawingPanel `rail_history` 打开统一历史面板 |
+| `ui_qml/main_window_demo.py::create_main_window_context` | 独立 demo/smoke/screenshot；接入设置窗口、运行管线窗口、Tools/Help 弹窗、保存/导出/导入/Open Image、管线开始前落盘与完成后重载、设置宿主信号；左栏面板宽度 350ms 动画、历史页分组/保存点、软键盘点外收起与点击编辑器重开 |
 
-主窗口集成行为：左栏设置按钮 `toggleConfigPanel()` → 打开/隐藏 `SettingsWindow.qml`；左栏运行按钮 → 刷新当前工程页列表后打开 `RunPipelineDialog.qml`；运行窗口 `Cancel` 隐藏自身。两窗口与主窗口共享同一 `ThemeBridge` 与 `pcfg`。
+主窗口集成行为：左栏设置按钮打开/隐藏设置窗口，运行按钮刷新工程页后打开运行管线窗口；运行窗口开始前主窗口落盘当前工程，`finished/failed/cancelled` 回写主窗口状态并重载项目/页进度；左栏菜单执行另存为、导出/导入 TXT、Open Image；右栏文本/格式/效果/变换/气泡编辑、绘制面板与画布蒙版绘制均写入项目并可撤销；搜索面板跨页定位块；设置宿主边界接入纵中横 Apply、重启、模型卸载；Tools/Help 菜单接真实 QML 弹窗。两窗口与主窗口共享同一 `ThemeBridge` 与 `pcfg`。
 
 ## 2. 迁移约束与已踩到的坑
 
@@ -60,12 +75,14 @@
 - **MultiEffect 需要纯白图标母版**：实测 Qt 6.11 `MultiEffect.colorizationColor` 与源图 RGB 相乘，旧 `icons/*.svg` 会被乘暗；QML 路径统一用各自 assets 目录的纯白 SVG + `MultiEffect(colorization: 1.0, colorizationColor: Theme.*)`，不再原地改写图标。
 - **离屏软件渲染不画 MultiEffect**：`offscreen + software` 下勾选/箭头缺失；`smoke` 默认离屏只验布局/主题色/绑定，视觉验收用 `QT_QPA_PLATFORM=windows`。
 - **自动化会话动画不自行推进**：裸 `QEventLoop` 下 QML `Behavior` 动画帧不会 tick；smoke 在截图/主题断言期间临时关闭动画并恢复（见 `ui_qml/smoke.py`、`main_window_demo.py`）。
+- **hover 渐变不要从 `"transparent"` 起步**：QML 的 `transparent` 实际是透明黑；`ColorAnimation` 从透明黑插值到浅色 `bgHover` / `accentSelected` 会先经过深灰再变亮，表现为移入瞬间猛变深。静止态用 `Theme.withAlpha(目标色, 0)`（保留目标色 RGB、alpha=0），且不要叠加瞬时的 `opacity` 变化。
 - **列表用 `QAbstractListModel`**：导航、页列表、文字块列表、选项模型等均用角色/增量更新，不把整 Python list 作为 model 属性。
 - **单向数据流**：QML 只读 Property + 调用 `@Slot`；修改 `pcfg` 后 `save_config()`（`persist=False` 用于测试）；不使用 `setContextProperty` 散布对象，统一 `qmlRegisterSingletonInstance` 并在 context 持强引用。
 - **qmllint 类型元数据**：`ui_qml/gen_qmltypes.py`、`pipeline_qmltypes.py`、`shell_qmltypes.py` 分别生成仅 lint 用的 `ui_qml/qmllint/Ballons/{Backend,Pipeline,Shell}/`；qmldir 需 `depends QtQuick`、Component 带 `prototype: "QObject"`。
 - **delegate 访问外层 id**：加 `pragma ComponentBehavior: Bound` + `required property`，避免 qmllint unqualified 警告。
-- **翻译复用**：现有文案通过 `qsTranslate("ConfigPanel"/"TitleBar"/"PipelineRunDialog"/"RunPipelineDialog"..., 原 source)` 复用 `translate/zh_CN.qm`；未改动 `.ts` 文件；未收录的新中文文案需后续统一补 QML 上下文。
+- **翻译复用与 QML 文案**：legacy 文案与 `ui_qml`/`qml` 的显式 `QCoreApplication.translate`/`qsTranslate` 字面量都由 `scripts/i18n_common.py::gather_tr_calls` 提取校验；新增 QML 文案需同步补入 `translate/zh_CN.ts` 并重编 `.qm`（`scripts/qm_compile.py`）。不要用 `"transparent"` 或运行时拼接字符串绕过检查。
 - **环境**：venv 放在测试树外，避免 `check_audit` 扫 `site-packages` 误报。
+- **本机依赖链接**：测试树通过目录 junction 把 `ballontrans_pylibs_win` 指向主仓库同名目录，`data/models` 与 `data/libs` 中的模型/原生库以 junction/硬链接补齐；外部 venv 的 `_ballontrans_bundle.pth` 追加主仓库 `ballontrans_pylibs_win/Lib/site-packages`，让依赖检测、设备选项与真实运行时一致。链接均被 `.gitignore` 忽略，不入库；重建 worktree 后需重新建立。
 
 ## 3. 启动与验证命令
 
@@ -73,9 +90,12 @@
 cd D:/ruanjian/BallonsTranslator-lite-qml
 QML_PY=../BallonsTranslator-lite-qml-env/Scripts/python.exe
 
-# 统一入口（--window 默认 settings）
-$QML_PY -m ui_qml --window settings --lang zh_CN
+# Windows 双击启动（推荐）
+#   launch_qml.bat          -> 主窗口（左栏按钮再打开设置 / 运行管线）
+#   launch_qml_settings.bat -> 独立设置窗口
+# 等价命令行：
 $QML_PY -m ui_qml --window main --lang zh_CN
+$QML_PY -m ui_qml --window settings --lang zh_CN
 $QML_PY -m ui_qml --window run-pipeline --lang zh_CN
 
 # 静态检查 / 交互回归
@@ -87,26 +107,25 @@ QT_QPA_PLATFORM=windows $QML_PY -m ui_qml.run_pipeline_demo --lang zh_CN --smoke
 QT_QPA_PLATFORM=windows $QML_PY -m ui_qml.integration_smoke --out-dir tmp/review_integration
 ```
 
-当前验证基线（2026-12-20）：
-- `qmllint`：54 个 QML 文件，0 error / 0 warning。
-- 设置 smoke：四主题 + 10 页 light/dark 渲染 + 控制器↔QML 绑定，无 QML 警告；截图 `tmp/settings_agent/`。
-- `settings_qtest`：6 组 UI→pcfg→UI 真实交互通过。
-- 运行管线 smoke：8 组交互通过（任务模式、阶段/模块、页面范围、更多选项、开始/关闭边界），截图 `tmp/runpipeline_agent/`。
-- 主窗口 smoke：33 项检查通过（切页、缩放/平移、块选中/移动/缩放松手提交、面板切换、滑块），截图 `tmp/mainshell_agent/`。
-- 跨窗口集成 smoke：6 项检查通过（主窗口 → 设置窗口/运行管线窗口，无 QML 警告），截图 `tmp/review_integration/`。
-- 测试树内 `scripts/verify.py` 全部通过（临时桥接捆绑 Python 后运行，桥接已移除）；legacy 目录与主仓库工作区保持干净。
+当前验证基线（2026-12-21）：
+- `qmllint`：75 个 QML 文件，0 error / 0 warning。
+- 设置 smoke / `settings_qtest`：Models 本地 HTTP 下载/解压/删除、依赖安装/失败徽章刷新、Quick Menus 拖拽放置、Pipeline flush/pushbtn worker、LLM 本地连接/拉取、App/Typesetting 等 UI 交互全绿；中文文案由 `zh_CN.qm` 覆盖。
+- 运行管线 smoke：13 组通过（dry-run、QProcess 协议、状态机、预检清空/缺模型确认、失败/取消/隔离；`--real-smoke` 已用 bundled worker 跑通隔离 demo 项目副本）。
+- 主窗口 smoke：113 项通过（切页/缩放/几何/文本样式/绘制蒙版/统一 undo 与历史跳转/搜索范围/写回/导入导出 TXT/Open Image/Tools 全部弹窗/完整格式效果变换气泡/滤镜与混合/纹理图像效果/bubble 流形/grid 控制点拖拽/缩进排版与竖排标点/多选 rich_text/调色板采样/翻译材料/全局样式/项目样式树/软键盘点外收起/overflow+clip/区域再检测 worker/Photoshop/交互式修复 worker 与撤销合并/历史保存点/TCY 与自动 TCY 富文本保留/多选转换/inpainted 图层显示），截图 `tmp/check_render/`、`tmp/review_integration/current/`。
+- 富文本自检：`tmp/block_render_check/out/` 与 `tmp/rich_effects_check/`。
+- 跨窗口集成 smoke：17 项检查通过（主窗口 → 设置窗口/运行管线窗口/进度覆盖层/键盘菜单/窗口阴影，无 QML 警告）。
+- 测试树内 `scripts/verify.py` 全部通过；legacy 目录与主仓库工作区保持干净。
 
 ## 4. 已知缺口（验收后按优先级继续）
 
-1. **设置页需要主程序上下文的行为**：Pipeline `pushbtn`/`flush_btn`（运行中模块实例）、Models 依赖安装/卸载 live 模型、App 开发者提交更新、Typesetting 纵中横 Apply 需项目画布；当前保留控件并显示明确状态，没有伪装执行。
-2. **Models 下载/删除**：已接入 `QThread` + `requests` 与 zip 解压路径，未做真实联网下载/回收站删除端到端测试；venv 未装 `py7zr`。
-3. **运行管线执行边界**：点击开始只提交 `pcfg` 并发出 `startRequested`，没有启动真实检测/OCR/翻译/修复管线；需接主程序后台任务链。
-4. **主窗口工程/画布**：工程 JSON 解析为精简 `BlockRecord`，未支持 `not_found_pages`/`image_info` 完成码/`mask/`/`result/`/`base_styles`；保存/导出/导入 TXT/Open Image 菜单等为占位动作；模块选择为占位列表；右栏文本/格式/绘图面板为骨架（占位格式控件、真实块列表与选中联动已通）。
-5. **富文本渲染**：画布译文为 `BlockTextProvider` 生成的横/竖排占位纹理，不含 `rich_text`、ruby、着重号、描边/阴影/渐变、气泡轮廓排版与行距/字距；后续接 legacy `ui/text_engine/` 纹理或 `QQuickPaintedItem`。
-6. **撤销栈**：主窗口 `commitBlockMove`/`resizeBlock` 是几何提交点并发出 `geometryCommitted("move"/"resize")`，尚未接 undo/redo 栈；当前仅置“未保存”标题状态。
-7. **交互近似**：Quick Menus 用“先选槽位再点命令”代替 legacy 拖拽放置；快捷键录制为 QML 键盘捕获；LLM 模型列表编辑用等价对话框；主窗口左面板无 legacy 350ms 宽度动画、无 DWM 阴影/原生窗口菜单拦截；原图对照用 `inpainted` 底图+透明度近似。
-8. **其他**：`RunPipelineDialog` 基类独立 `Pipeline`/`Render Only` 标签页在主入口被隐藏（主入口用任务下拉的 `Render result images`）；`Run without update textstyle` 隐藏项未暴露；多窗口主题/语言动态切换联调后再扩展。
+1. **真实模型/外部应用依赖**：区域再检测、Photoshop 启动、OCR/管线模型加载目前用 fake/注入缝/隔离 demo 测试；真实重量级模型推理依赖 bundled Python 与模型文件；Photoshop 不存在时按设置路径/注册表提示，不自动安装。
+2. **设置/运行态边界**：Models 依赖安装已走 `utils.package_installer.install` seam 并补本地 fake installer 验证；真实外网下载/回收站删除/真实回收站与 bundled py7zr 缺失提示仍只做本地/临时目录验证；live 模型卸载由宿主回调确认。运行进度覆盖层已接入 `RunProgressOverlay`。
+3. **工程/画布**：项目级 `base_styles` 编辑/变体/未分组/批量应用/清理/持久化与撤销已接入；`not_found_pages`/`image_info` 随工程 JSON 保留，管线完成码已传入运行对话框与主窗口刷新；`result/` 由 worker 写出，QML 画布暂未提供结果图对照视图；绘制覆盖画笔/矩形/橡皮/清空并持久化 `mask/`，画笔/矩形/橡皮/清空与交互式修复已接入 worker（自动修复随工具开关派发，手动 Inpaint 修复当前蒙版包围盒，忙碌时屏蔽重复触发；真实 LaMa 已验证，Qwen 2.1 Turbo 走 `inpaint_crop` 待真实模型复测）；overflow 为视觉遮罩/边界线近似（QML 画布可自由平移，无 legacy 30% 场景限制），clipTextOverflow 按字体度量估算并只扩展纹理尺寸；原图对照用 `inpainted` 底图+透明度近似。
+4. **富文本/效果边界**：已实现 FilterEffect 内置滤镜链、TexturePaint/ImageEffect/UnknownEffect 降级、混合模式（含自定义 4 种）、bubble_shape 横竖流形排版、grid 控制点读写/拖拽/撤销、垂直对齐/OpenType 连字与旧体数字/竖排标点。近似项：滤镜受块图片边界裁剪无 halo；缺资源时纹理用确定性程序纹理/图像跳过；grid 仅编辑选中块首个 grid 且无网格连线；竖排流式列在形状内居中；连字回退基于显式序列与 Qt font feature，非完整 HarfBuzz。
+5. **Tate-chu-yoko Apply**：TCY 图标已按选区/整块写 `text-combine-upright` rich_text 并可撤销；`applyAutoTateChuYoko` 已通过 `ui_qml/tcy_html.py` 保留并重写已有 rich_text 的 TCY span（不跨元素/ruby），横排只清除旧 TCY，无命中时不写回。
+6. **交互近似**：Quick Menus 已支持拖拽放置并保留点击加入路径；快捷键录制为 QML 键盘捕获；LLM 模型列表编辑用等价对话框；主窗口左面板宽度动画（350ms `Easing.InOutExpo`）已对齐；DWM 阴影与标题栏菜单键盘焦点已接入；HistoryPanel 已按页分组并标记保存点；软键盘已支持焦点转移与点击外部收起，点击编辑器可重开；区域再检测的 mask 按 legacy 语义不进撤销。
+7. **其他**：`RunPipelineDialog` 基类独立 `Pipeline`/`Render Only` 标签页在主入口被隐藏（主入口用任务下拉的 `Render result images`）；`Run without update textstyle` 隐藏项未暴露；`Display Language` 菜单只更新勾选状态，尚未接 `pcfg.display_lang` 持久化与 legacy「重启生效」提示（主窗口入口由 `launch_qml.bat --lang zh_CN` 固定语言）；翻译材料的 AI 草稿/说话人建议按当前范围决定保持禁用（不联网/AI），手动编辑/读写保留；Font Style Manager 已覆盖全局模板库与项目级样式/变体/批量应用。
 
 ## 5. 下一步建议
 
-先按本测试树验收（推荐启动 `python -m ui_qml --window main --lang zh_CN`，从主窗口点设置/运行，或分别用 `--window settings` / `--window run-pipeline` 单独看）。验收后再讨论体验改进；若要继续迁移，优先接真实 `ui/text_engine/` 渲染与撤销栈，再补设置页需要主程序上下文的行为。
+功能主体已恢复；当前按“优先对齐上游已有能力”收口，AI 草稿/说话人建议等额外能力暂不实现。后续按验收反馈做最终视觉/交互统一，并补齐剩余真实模型/结果视图/高级蒙版联调。代码层保持控制器/桥接/渲染器解耦，文档只保留地图与契约。
