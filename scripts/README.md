@@ -49,6 +49,8 @@ pytest（未安装时自动跳过）。上游巡检只提醒不阻断。pytest �
 | `scripts/style_showcase.py` | 控件样式展示台（人工目视，Tab1 原生 vs 封装、Tab2 按面板分区，含样式来源徽章/搜索/主题/状态矩阵）；`--selftest` 无界面自检；系统 Python 启动会自动切便携解释器 |
 | `scripts/style_showcase.bat` | 展示台一键启动（可透传参数如 `--selftest`）；非零退出码才 pause |
 | `scripts/pie_menu_test.py` | 饼菜单/快捷菜单离线功能测试（独立进程沙箱配置） |
+| `scripts/ui_parity.py` | 逐画面复刻对照台：对同一 fixture 工程分别跑原架构（自带 Python/PyQt6）与 QML（外部 venv/PySide6）抓图与可见控件清单，输出并排对比图与 `report.md` 标签/快捷键差异；场景含主窗文本/无选/多选/画板各工具/搜索/菜单；需先配好 `BallonsTranslator-lite-qml-env`，可用 `--scenes` 只跑指定画面 |
+| `scripts/legacy_parity_capture.py` | 对照台原架构抓图端（由 `ui_parity.py` 以自带解释器调用；驱动真实 `ui/mainwindow.py::MainWindow`，配置走沙箱，单场景输出 PNG+JSON 清单；不建议单独运行） |
 | `scripts/region_redetect_order.py` | 区域再检测落点回归台（无 CI，改判据必跑）：`--detect` 真跑检测写缓存 `tmp/region_redetect_plans.json`（分钟级），默认读缓存离线判；`--candidates` 对比候选判据。口径与实测见 `docs/技术实现/区域再检测_设计与实现_存档.md` §5 |
 | `scripts/mw_repro.py` | MainWindow 在线演练台（必须窗口模式，offscreen 起不来 FramelessWindow）：`--scenario group-undo\|stroke-switch\|fmt-sync\|none`；默认安装弹窗守卫无人值守跑到底，`--interactive-dialogs` 还原真实弹窗；faulthandler 常开 |
 | `scripts/workbench_recalc.py` | 泛用工作台只读参数复算台：`merge`（`--sweep` 阈值扫描）/`c1`/`queue`/`review`/`hook`/`list`；改判据前后对比用；实测口径见 `docs/技术实现/AI辅助功能_设计与实现.md` |
