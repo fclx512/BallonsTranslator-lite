@@ -83,6 +83,92 @@ PAGES_SPEC = [
 ]
 
 
+def _quad_from_xyxy(xyxy: list[int]) -> list[list[int]]:
+    x1, y1, x2, y2 = xyxy
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+
+def fake_model_packages() -> list[dict]:
+    """Stable fake model-file rows shared by both parity capture sides.
+
+    The Models settings page normally reflects what weights happen to exist on
+    this host and which Python packages are installed in the running
+    interpreter (bundled PyQt6 vs. external QML venv differ).  Both capture
+    scripts inject this deterministic list instead so screenshots and label
+    inventories do not drift with the machine's model cache.
+    """
+    return [
+        {
+            "module_type": "textdetector",
+            "key": "ysgyolo",
+            "display_name": "YOLO Text Detector",
+            "package_dir": "data/models",
+            "size_hint": "about 100 MB",
+            "size_bytes": 104857600,
+            "missing": [],
+            "missing_packages": [],
+            "files": ["data/models/ysgyolo_demo.pt"],
+            "download_file_list": [],
+            "requires_gpu": False,
+        },
+        {
+            "module_type": "ocr",
+            "key": "paddleocr_v6_onnx",
+            "display_name": "PaddleOCR v6 (ONNX)",
+            "package_dir": "data/models/paddleocr",
+            "size_hint": "about 200 MB",
+            "size_bytes": 209715200,
+            "missing": ["data/models/paddleocr/det.onnx"],
+            "missing_packages": [],
+            "files": [
+                "data/models/paddleocr/det.onnx",
+                "data/models/paddleocr/rec.onnx",
+            ],
+            "download_file_list": [],
+            "requires_gpu": False,
+        },
+        {
+            "module_type": "translator",
+            "key": "manga_ocr_translator",
+            "display_name": "Manga OCR Translator",
+            "package_dir": None,
+            "size_hint": None,
+            "size_bytes": 0,
+            "missing": ["data/models/translator_demo.bin"],
+            "missing_packages": [],
+            "files": ["data/models/translator_demo.bin"],
+            "download_file_list": [],
+            "requires_gpu": False,
+        },
+        {
+            "module_type": "inpainter",
+            "key": "lama_large_512px",
+            "display_name": "LaMa Large",
+            "package_dir": "data/models",
+            "size_hint": None,
+            "size_bytes": 0,
+            "missing": [],
+            "missing_packages": [],
+            "files": ["data/models/lama_large_512px.ckpt"],
+            "download_file_list": [],
+            "requires_gpu": False,
+        },
+        {
+            "module_type": "inpainter",
+            "key": "patchmatch",
+            "display_name": "PatchMatch",
+            "package_dir": None,
+            "size_hint": "about 5 MB",
+            "size_bytes": 5242880,
+            "missing": [],
+            "missing_packages": [],
+            "files": ["release_assets/patchmatch_inpaint.dll"],
+            "download_file_list": [],
+            "requires_gpu": False,
+        },
+    ]
+
+
 def ensure_parity_project(directory: str | Path) -> Path:
     """Create the fixture project if missing and return its directory."""
     from PIL import Image, ImageDraw, ImageFont
@@ -90,6 +176,24 @@ def ensure_parity_project(directory: str | Path) -> Path:
     out = Path(directory)
     project_json = out / f"imgtrans_{out.name}.json"
     if project_json.exists():
+        # Older fixture copies were generated with empty ``lines``; legacy
+        # TextBlock.bounding_rect() requires at least one polygon, so backfill
+        # it from ``xyxy`` in place instead of crashing the legacy capture.
+        try:
+            payload = json.loads(project_json.read_text(encoding="utf-8"))
+            changed = False
+            for blocks in payload.get("pages", {}).values():
+                for blk in blocks:
+                    if not blk.get("lines") and blk.get("xyxy"):
+                        blk["lines"] = [_quad_from_xyxy(blk["xyxy"])]
+                        changed = True
+            if changed:
+                project_json.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+        except Exception:
+            pass
         return out
     out.mkdir(parents=True, exist_ok=True)
     (out / "inpainted").mkdir(exist_ok=True)
@@ -156,7 +260,7 @@ def ensure_parity_project(directory: str | Path) -> Path:
             raw_blocks.append(
                 {
                     "xyxy": list(spec["xyxy"]),
-                    "lines": [],
+                    "lines": [_quad_from_xyxy(spec["xyxy"])],
                     "language": "ja",
                     "angle": 0,
                     "text": list(spec["text"]),

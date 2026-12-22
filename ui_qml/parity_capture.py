@@ -23,7 +23,16 @@ from PySide6.QtCore import QEventLoop, QObject, QPointF, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 
-from .main_window_demo import create_main_window_context
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+# Never read or write the developer's real config/config.json.
+from scripts.test_config_sandbox import install_config_sandbox  # noqa: E402
+
+_SANDBOX = install_config_sandbox()
+
+from .main_window_demo import create_main_window_context  # noqa: E402
 
 TEXT_PROPS = (
     "text",
@@ -52,6 +61,10 @@ def _reset_modes(ctx) -> None:
     c.setSearchPanelVisible(False)
     c.setPaintMode(False)
     c.setTextEditMode(False)
+    try:
+        c.setStatus("")
+    except Exception:
+        pass
     _wait(80)
 
 
@@ -114,6 +127,117 @@ def _setup_paint_tool(ctx, tool: str) -> None:
     _wait(350)
 
 
+SETTINGS_SIZE = (1000, 700)
+RUN_PIPELINE_SIZE = (480, 580)
+ABOUT_SIZE = (520, 320)
+NORMALIZE_BREAKS_SIZE = (460, 540)
+WHOLE_BOOK_ALIGN_SIZE = (500, 540)
+PATH_REORDER_SIZE = (720, 640)
+PAIR_NO_TEXT_SIZE = (640, 520)
+WORKBENCH_SIZE = (680, 580)
+COLOR_PALETTE_SIZE = (680, 580)
+TRANSLATION_PREP_SIZE = (680, 580)
+FONT_STYLE_SIZE = (900, 640)
+
+SETTINGS_PAGE_KEYS = {
+    "settings.interface": "interface",
+    "settings.project": "project",
+    "settings.typesetting": "typesetting",
+    "settings.models": "models",
+    "settings.pipeline": "pipeline",
+    "settings.llm_profile": "llm_profile",
+    "settings.app": "config_mgmt",
+    "settings.workbench": "workbench_temp",
+    "settings.shortcuts": "shortcuts",
+    "settings.quick_menus": "quick_menus",
+}
+
+SKIP_SCENES: dict[str, str] = {}
+
+
+def _wait_child_window(ctx, object_name: str, *, timeout_ms: int = 3000):
+    """Wait for a lazily loaded child window and return it."""
+    deadline = timeout_ms
+    while deadline > 0:
+        child = ctx.find_child_window(object_name)
+        if child is not None:
+            return child
+        _wait(50)
+        deadline -= 50
+    raise RuntimeError(
+        f"child window {object_name!r} did not load; warnings: {ctx.warnings}"
+    )
+
+
+def _size_child_window(window, size: tuple[int, int]):
+    window.setWidth(size[0])
+    window.setHeight(size[1])
+    window.show()
+    window.requestUpdate()
+    _wait(450)
+    return window
+
+
+def _reset_scroll_top(window) -> None:
+    try:
+        scroll = window.findChild(QObject, "pageScroll")
+    except Exception:
+        scroll = None
+    if scroll is None:
+        return
+    targets = [scroll]
+    try:
+        content = scroll.property("contentItem")
+        if content is not None:
+            targets.insert(0, content)
+    except Exception:
+        pass
+    for target in targets:
+        try:
+            target.setProperty("contentY", 0)
+        except Exception:
+            pass
+
+
+def _setup_settings_page(ctx, page_key: str):
+    ctx.controller.setConfigPanelOpen(True)
+    child = _wait_child_window(ctx, "settingsWindow")
+    try:
+        child.setProperty("currentPage", page_key)
+    except Exception:
+        pass
+    _reset_scroll_top(child)
+    child = _size_child_window(child, SETTINGS_SIZE)
+    _reset_scroll_top(child)
+    _wait(180)
+    return child
+
+
+def _setup_run_pipeline_main(ctx):
+    ctx.controller.triggerAction("run")
+    child = _wait_child_window(ctx, "runPipelineWindow")
+    controller = ctx.run_pipeline
+    if controller is not None:
+        try:
+            controller.setTaskMode("recognize")
+            controller.setScope("all")
+        except Exception:
+            pass
+    return _size_child_window(child, RUN_PIPELINE_SIZE)
+
+
+def _setup_about(ctx):
+    ctx.controller.triggerAction("about")
+    child = _wait_child_window(ctx, "aboutWindow")
+    return _size_child_window(child, ABOUT_SIZE)
+
+
+def _setup_dialog(ctx, action_id: str, object_name: str, size: tuple[int, int]):
+    ctx.controller.triggerAction(action_id)
+    child = _wait_child_window(ctx, object_name)
+    return _size_child_window(child, size)
+
+
 SCENES = {
     "main.text_edit": _setup_text_edit,
     "main.no_selection": _setup_no_selection,
@@ -124,7 +248,38 @@ SCENES = {
     "main.paint.ai": lambda ctx: _setup_paint_tool(ctx, "ai"),
     "main.search": _setup_search,
     "menus.all": _setup_text_edit,
+    "run_pipeline.main": _setup_run_pipeline_main,
+    "dialogs.about": _setup_about,
+    "dialogs.normalize_breaks": lambda ctx: _setup_dialog(
+        ctx, "normalize_breaks", "normalizeBreaksWindow", NORMALIZE_BREAKS_SIZE
+    ),
+    "dialogs.whole_book_align": lambda ctx: _setup_dialog(
+        ctx, "whole_book_align", "wholeBookAlignWindow", WHOLE_BOOK_ALIGN_SIZE
+    ),
+    "dialogs.path_reorder": lambda ctx: _setup_dialog(
+        ctx, "path_reorder", "pathReorderWindow", PATH_REORDER_SIZE
+    ),
+    "dialogs.pair_no_text": lambda ctx: _setup_dialog(
+        ctx, "pair_no_text", "pairNoTextWindow", PAIR_NO_TEXT_SIZE
+    ),
+    "dialogs.workbench_merge": lambda ctx: _setup_dialog(
+        ctx, "workbench_merge", "workbenchMergeWindow", WORKBENCH_SIZE
+    ),
+    "dialogs.workbench_simple_inpaint": lambda ctx: _setup_dialog(
+        ctx, "workbench_simple_inpaint", "workbenchSimpleInpaintWindow", WORKBENCH_SIZE
+    ),
+    "dialogs.color_palette": lambda ctx: _setup_dialog(
+        ctx, "workbench_fg_palette", "colorPaletteWindow", COLOR_PALETTE_SIZE
+    ),
+    "dialogs.translation_prep": lambda ctx: _setup_dialog(
+        ctx, "workbench_translation_prep", "translationPrepWindow", TRANSLATION_PREP_SIZE
+    ),
+    "dialogs.font_style_manager": lambda ctx: _setup_dialog(
+        ctx, "font_style_manager", "fontStyleManagerWindow", FONT_STYLE_SIZE
+    ),
 }
+for _scene, _page_key in SETTINGS_PAGE_KEYS.items():
+    SCENES[_scene] = lambda ctx, key=_page_key: _setup_settings_page(ctx, key)
 
 
 def _string_value(obj: QObject, name: str) -> str:
@@ -284,10 +439,17 @@ def _collect_inventory(window, include_closed_menus: bool = False) -> list[dict]
             except Exception:
                 pass
         if "Shortcut" in cls:
+            def _sequence_text(value) -> str:
+                text = value.toString() if hasattr(value, "toString") else str(value or "")
+                text = text.strip()
+                if text.lower() in ("none", "null", "undefined"):
+                    return ""
+                return text
+
             sequences: list[str] = []
             try:
                 sequence = obj.property("sequence")
-                text = sequence.toString() if hasattr(sequence, "toString") else str(sequence or "")
+                text = _sequence_text(sequence)
                 if text:
                     sequences.append(text)
             except Exception:
@@ -295,7 +457,7 @@ def _collect_inventory(window, include_closed_menus: bool = False) -> list[dict]
             try:
                 many = obj.property("sequences") or []
                 for item in many:
-                    text = item.toString() if hasattr(item, "toString") else str(item or "")
+                    text = _sequence_text(item)
                     if text and text not in sequences:
                         sequences.append(text)
             except Exception:
@@ -389,6 +551,17 @@ def _collect_menu_union(window) -> list[dict]:
     return list(merged.values())
 
 
+def _write_skip(out: Path, scene: str, reason: str) -> None:
+    (out / f"{scene}.skip.json").write_text(
+        json.dumps(
+            {"scene": scene, "skipped": True, "reason": str(reason)},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True)
@@ -400,15 +573,41 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args(argv)
     if args.list:
-        print("\n".join(SCENES))
+        print(
+            "\n".join(
+                list(SCENES) + [s for s in SKIP_SCENES if s not in SCENES]
+            )
+        )
         return 0
 
     requested = [s.strip() for s in args.scenes.split(",") if s.strip()]
-    unknown = [s for s in requested if s not in SCENES]
+    unknown = [
+        s for s in requested if s not in SCENES and s not in SKIP_SCENES
+    ]
     if unknown:
         raise SystemExit(f"unknown scenes: {', '.join(unknown)}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+
+    # Mirror the legacy capture's deterministic config state so settings pages
+    # and dialogs do not diverge because of harness defaults.  Never saved.
+    from utils.config import pcfg
+
+    pcfg.open_recent_on_startup = False
+    pcfg.check_update_on_startup = False
+    pcfg.display_lang = "zh_CN"
+    pcfg.darkmode = bool(args.dark)
+    pcfg.light_theme = "antheia-light"
+    pcfg.dark_theme = "antheia-dark"
+    pcfg.animation_fps = -1
+    try:
+        # Keep the Models settings page independent of this host's model cache.
+        from . import settings_models as settings_models_mod
+        from .parity_fixture import fake_model_packages
+
+        settings_models_mod._collect_packages = fake_model_packages
+    except Exception as exc:  # pragma: no cover - diagnostic only
+        print(f"qml fake model list skipped: {exc}", flush=True)
 
     ctx = create_main_window_context(
         ["--lang", "zh_CN"],
@@ -427,40 +626,60 @@ def main(argv: list[str] | None = None) -> int:
     _wait(300)
 
     for scene in requested:
-        SCENES[scene](ctx)
-        window.requestUpdate()
-        _wait(180)
-        image = window.grabWindow()
-        if image.isNull():
-            raise RuntimeError(f"{scene}: grabWindow returned null")
-        shot_name = f"{scene}.png"
-        image.save(str(out / shot_name))
-        canvas = window.findChild(QObject, "canvasView")
-        canvas_state = {}
-        if canvas is not None:
-            for prop in ("zoom", "panX", "panY", "width", "height"):
+        if scene in SKIP_SCENES:
+            _write_skip(out, scene, SKIP_SCENES[scene])
+            print(f"skipped qml {scene}: {SKIP_SCENES[scene]}", flush=True)
+            continue
+        target = window
+        try:
+            target = SCENES[scene](ctx) or window
+            target.requestUpdate()
+            _wait(180)
+            image = target.grabWindow()
+            if image.isNull():
+                raise RuntimeError("grabWindow returned null")
+            shot_name = f"{scene}.png"
+            image.save(str(out / shot_name))
+            canvas = target.findChild(QObject, "canvasView")
+            canvas_state = {}
+            if canvas is not None:
+                for prop in ("zoom", "panX", "panY", "width", "height"):
+                    try:
+                        canvas_state[prop] = float(canvas.property(prop))
+                    except Exception:
+                        pass
+            payload = {
+                "scene": scene,
+                "shot": shot_name,
+                "target": target.objectName(),
+                "size": [int(round(target.width())), int(round(target.height()))],
+                "pixelSize": [image.width(), image.height()],
+                "dpr": round(float(target.devicePixelRatio()), 4),
+                "warnings": list(ctx.warnings),
+                "canvas": canvas_state,
+                "inventory": (
+                    _collect_menu_union(target)
+                    if scene == "menus.all"
+                    else _collect_inventory(target)
+                ),
+            }
+            (out / f"{scene}.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            print(f"captured qml {scene} -> {out / shot_name}")
+        except Exception as exc:
+            reason = f"capture failed: {type(exc).__name__}: {exc}"
+            _write_skip(out, scene, reason)
+            print(f"skipped qml {scene}: {reason}", flush=True)
+        finally:
+            if target is not window:
                 try:
-                    canvas_state[prop] = float(canvas.property(prop))
+                    target.hide()
+                    if scene.startswith("settings."):
+                        ctx.controller.setConfigPanelOpen(False)
+                    _wait(120)
                 except Exception:
                     pass
-        payload = {
-            "scene": scene,
-            "shot": shot_name,
-            "size": [args.width, args.height],
-            "pixelSize": [image.width(), image.height()],
-            "dpr": round(float(window.devicePixelRatio()), 4),
-            "warnings": list(ctx.warnings),
-            "canvas": canvas_state,
-            "inventory": (
-                _collect_menu_union(window)
-                if scene == "menus.all"
-                else _collect_inventory(window)
-            ),
-        }
-        (out / f"{scene}.json").write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(f"captured qml {scene} -> {out / shot_name}")
     window.close()
     _wait(120)
     return 0

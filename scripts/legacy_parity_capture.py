@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,10 +34,12 @@ from qtpy.QtWidgets import (  # noqa: E402
     QAbstractButton,
     QApplication,
     QComboBox,
+    QDialog,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QTextEdit,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -76,6 +79,14 @@ def _setup_app(args):
         init_module_registries()
     except Exception as exc:  # pragma: no cover - diagnostic only
         print(f"legacy registry init skipped: {exc}", flush=True)
+    try:
+        # Keep the Models settings page independent of this host's model cache.
+        import modules as modules_mod
+        from ui_qml.parity_fixture import fake_model_packages
+
+        modules_mod.GET_MODEL_PACKAGES = fake_model_packages
+    except Exception as exc:  # pragma: no cover - diagnostic only
+        print(f"legacy fake model list skipped: {exc}", flush=True)
 
     translator = QTranslator()
     if translator.load("zh_CN", shared.TRANSLATE_DIR):
@@ -181,6 +192,180 @@ def _setup_paint_tool(win, tool: str) -> None:
     _wait(350)
 
 
+SETTINGS_SIZE = (1000, 700)
+RUN_PIPELINE_SIZE = (480, 580)
+ABOUT_SIZE = (520, 320)
+NORMALIZE_BREAKS_SIZE = (460, 540)
+WHOLE_BOOK_ALIGN_SIZE = (500, 540)
+WORKBENCH_SIZE = (680, 580)
+COLOR_PALETTE_SIZE = (560, 560)
+TRANSLATION_PREP_SIZE = (760, 640)
+FONT_STYLE_SIZE = (900, 640)
+
+# Scene id -> ConfigPanel nav section key (legacy and QML share these keys).
+SETTINGS_PAGE_KEYS = {
+    "settings.interface": "interface",
+    "settings.project": "project",
+    "settings.typesetting": "typesetting",
+    "settings.models": "models",
+    "settings.pipeline": "pipeline",
+    "settings.llm_profile": "llm_profile",
+    "settings.app": "config_mgmt",
+    "settings.workbench": "workbench_temp",
+    "settings.shortcuts": "shortcuts",
+    "settings.quick_menus": "quick_menus",
+}
+
+SKIP_SCENES = {
+    "dialogs.path_reorder": (
+        "legacy Path Reorder has no standalone dialog window; it is a canvas "
+        "mode plus a modal QMessageBox after the stroke"
+    ),
+    "dialogs.pair_no_text": (
+        "legacy launches the external tools/无字图配对工具.py process from the "
+        "menu instead of an in-window dialog"
+    ),
+}
+
+
+def _show_aux_window(widget: QWidget, size: tuple[int, int]) -> QWidget:
+    widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    try:
+        widget.setWindowOpacity(1.0)
+    except Exception:
+        pass
+    widget.resize(*size)
+    widget.show()
+    widget.raise_()
+    _wait(300)
+    return widget
+
+
+def _git_app_info() -> tuple[str, str]:
+    commit = "?"
+    branch = "main"
+    for argv, key in (
+        (["git", "rev-parse", "--short=8", "HEAD"], "commit"),
+        (["git", "rev-parse", "--abbrev-ref", "HEAD"], "branch"),
+    ):
+        try:
+            result = subprocess.run(
+                argv, cwd=str(ROOT), capture_output=True, text=True, timeout=4
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                if key == "commit":
+                    commit = result.stdout.strip()
+                else:
+                    branch = result.stdout.strip()
+        except Exception:
+            pass
+    return commit, branch
+
+
+def _setup_settings_page(win, section_key: str):
+    panel = win.configPanel
+    _show_aux_window(panel, SETTINGS_SIZE)
+    item = panel.configNav.section_items.get(section_key)
+    if item is not None:
+        item.click()
+        _wait(220)
+    try:
+        area = panel.pageStack.currentWidget()
+        if hasattr(area, "verticalScrollBar"):
+            area.verticalScrollBar().setValue(0)
+    except Exception:
+        pass
+    _wait(120)
+    return panel
+
+
+def _setup_run_pipeline_main(win):
+    dialog = win.run_pipeline_dialog
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    try:
+        index = dialog.task_combo.findData("recognize")
+        if index >= 0:
+            dialog.task_combo.setCurrentIndex(index)
+        dialog.activate_task_mode()
+    except Exception:
+        pass
+    dialog.refresh_project_state()
+    dialog.set_scope("all")
+    if not dialog.isVisible():
+        dialog.sync_runtime_options()
+    try:
+        win._sync_run_dialog_translator(dialog)
+    except Exception:
+        pass
+    return _show_aux_window(dialog, RUN_PIPELINE_SIZE)
+
+
+def _setup_about(win):
+    from ui.update_checker import AboutDialog
+    from utils.version import APP_VERSION
+
+    dialog = getattr(win, "_parity_about_dialog", None)
+    if dialog is None:
+        commit, branch = _git_app_info()
+        dialog = AboutDialog(win, version=APP_VERSION, commit=commit, branch=branch)
+        win._parity_about_dialog = dialog
+    return _show_aux_window(dialog, ABOUT_SIZE)
+
+
+def _setup_normalize_breaks(win):
+    _ensure_project(win, win._parity_project)
+    try:
+        win.st_manager.updateTextBlkList()
+    except Exception:
+        pass
+    from ui.normalize_breaks_dialog import NormalizeBreaksDialog
+
+    dialog = NormalizeBreaksDialog(win.imgtrans_proj, win.st_manager, win)
+    win._parity_normalize_dialog = dialog
+    return _show_aux_window(dialog, NORMALIZE_BREAKS_SIZE)
+
+
+def _setup_whole_book_align(win):
+    _ensure_project(win, win._parity_project)
+    from ui.point_align_dialog import PointAlignDialog
+
+    dialog = PointAlignDialog(
+        win.imgtrans_proj, win.st_manager, win.canvas, win
+    )
+    win._parity_align_dialog = dialog
+    return _show_aux_window(dialog, WHOLE_BOOK_ALIGN_SIZE)
+
+
+def _setup_workbench_tool(win, task_id: str):
+    _ensure_project(win, win._parity_project)
+    dialog = win._workbench_tool_dialog
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    try:
+        dialog.setWindowOpacity(1.0)
+    except Exception:
+        pass
+    dialog.resize(*WORKBENCH_SIZE)
+    win.open_workbench_tool(task_id)
+    _wait(450)
+    return dialog
+
+
+def _setup_font_style_manager(win):
+    _ensure_project(win, win._parity_project)
+    from ui.fontstyle_manager import FontStyleManager
+
+    dialog = QDialog(win)
+    dialog.setWindowTitle(win.tr("Font Style Manager"))
+    fsm = FontStyleManager(dialog)
+    fsm.set_project(win.imgtrans_proj, win.st_manager)
+    fsm.refresh()
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(fsm)
+    win._parity_fsm_dialog = dialog
+    return _show_aux_window(dialog, FONT_STYLE_SIZE)
+
+
 SCENES = {
     "main.text_edit": _setup_text_edit,
     "main.no_selection": _setup_no_selection,
@@ -191,7 +376,35 @@ SCENES = {
     "main.paint.ai": lambda win: _setup_paint_tool(win, "ai"),
     "main.search": _setup_search,
     "menus.all": _setup_text_edit,
+    "run_pipeline.main": _setup_run_pipeline_main,
+    "dialogs.about": _setup_about,
+    "dialogs.normalize_breaks": _setup_normalize_breaks,
+    "dialogs.whole_book_align": _setup_whole_book_align,
+    "dialogs.workbench_merge": lambda win: _setup_workbench_tool(win, "merge"),
+    "dialogs.workbench_simple_inpaint": lambda win: _setup_workbench_tool(
+        win, "simple_inpaint"
+    ),
+    "dialogs.color_palette": lambda win: _setup_workbench_tool(win, "fg_palette"),
+    "dialogs.translation_prep": lambda win: _setup_workbench_tool(
+        win, "translation_prep"
+    ),
+    "dialogs.font_style_manager": _setup_font_style_manager,
 }
+for _scene, _section_key in SETTINGS_PAGE_KEYS.items():
+    SCENES[_scene] = (
+        lambda win, key=_section_key: _setup_settings_page(win, key)
+    )
+
+
+def _write_skip(out: Path, scene: str, reason: str) -> None:
+    (out / f"{scene}.skip.json").write_text(
+        json.dumps(
+            {"scene": scene, "skipped": True, "reason": str(reason)},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
 
 def _widget_text(widget: QWidget) -> str:
@@ -215,10 +428,10 @@ def _widget_text(widget: QWidget) -> str:
     return " | ".join(t for t in texts if t)
 
 
-def _collect_inventory(win) -> list[dict]:
+def _collect_inventory(root: QWidget) -> list[dict]:
     entries: list[dict] = []
-    widgets: list[QWidget] = [win]
-    widgets.extend(win.findChildren(QWidget))
+    widgets: list[QWidget] = [root]
+    widgets.extend(root.findChildren(QWidget))
     seen: set[int] = set()
     for widget in widgets:
         if id(widget) in seen:
@@ -227,7 +440,7 @@ def _collect_inventory(win) -> list[dict]:
         try:
             visible = bool(widget.isVisible())
             enabled = bool(widget.isEnabled())
-            same_window = (widget is win) or (widget.window() is win)
+            same_window = (widget is root) or (widget.window() is root)
         except Exception:
             continue
         if not visible or not same_window:
@@ -252,7 +465,7 @@ def _collect_inventory(win) -> list[dict]:
             if placeholder:
                 record["placeholderText"] = placeholder
         try:
-            local = widget.mapTo(win, QPoint(0, 0))
+            local = widget.mapTo(root, QPoint(0, 0))
             geom = widget.geometry()
             if geom.width() <= 0 or geom.height() <= 0:
                 continue
@@ -262,7 +475,7 @@ def _collect_inventory(win) -> list[dict]:
                 geom.width(),
                 geom.height(),
             ]
-            win_rect = win.rect()
+            win_rect = root.rect()
             if not win_rect.intersects(
                 __import__("qtpy.QtCore", fromlist=["QRect"]).QRect(local, geom.size())
             ):
@@ -272,7 +485,7 @@ def _collect_inventory(win) -> list[dict]:
         entries.append(record)
 
     actions: list[QAction] = []
-    actions.extend(win.findChildren(QAction))
+    actions.extend(root.findChildren(QAction))
     for action in actions:
         try:
             if action.isSeparator():
@@ -300,7 +513,7 @@ def _collect_inventory(win) -> list[dict]:
             entries.append(record)
         except Exception:
             continue
-    shortcuts: list[QShortcut] = win.findChildren(QShortcut)
+    shortcuts: list[QShortcut] = root.findChildren(QShortcut)
     for shortcut in shortcuts:
         try:
             keys = shortcut.key().toString()
@@ -331,11 +544,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args(argv)
     if args.list:
-        print("\n".join(SCENES))
+        print(
+            "\n".join(
+                list(SCENES) + [s for s in SKIP_SCENES if s not in SCENES]
+            )
+        )
         return 0
 
     requested = [s.strip() for s in args.scenes.split(",") if s.strip()]
-    unknown = [s for s in requested if s not in SCENES]
+    unknown = [
+        s for s in requested if s not in SCENES and s not in SKIP_SCENES
+    ]
     if unknown:
         raise SystemExit(f"unknown scenes: {', '.join(unknown)}")
     out = Path(args.out)
@@ -353,26 +572,49 @@ def main(argv: list[str] | None = None) -> int:
     _wait(300)
 
     for scene in requested:
-        SCENES[scene](win)
-        app.processEvents()
-        _wait(180)
-        pixmap = win.grab()
-        if pixmap.isNull():
-            raise RuntimeError(f"{scene}: grab returned null")
-        shot_name = f"{scene}.png"
-        pixmap.save(str(out / shot_name))
-        payload = {
-            "scene": scene,
-            "shot": shot_name,
-            "size": [args.width, args.height],
-            "pixelSize": [pixmap.width(), pixmap.height()],
-            "dpr": round(float(pixmap.devicePixelRatio()), 4),
-            "inventory": _collect_inventory(win),
-        }
-        (out / f"{scene}.json").write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(f"captured legacy {scene} -> {out / shot_name}", flush=True)
+        if scene in SKIP_SCENES:
+            _write_skip(out, scene, SKIP_SCENES[scene])
+            print(f"skipped legacy {scene}: {SKIP_SCENES[scene]}", flush=True)
+            continue
+        target = None
+        try:
+            target = SCENES[scene](win) or win
+            app.processEvents()
+            _wait(180)
+            pixmap = target.grab()
+            if pixmap.isNull():
+                raise RuntimeError("grab returned null")
+            shot_name = f"{scene}.png"
+            pixmap.save(str(out / shot_name))
+            payload = {
+                "scene": scene,
+                "shot": shot_name,
+                "size": [target.width(), target.height()],
+                "pixelSize": [pixmap.width(), pixmap.height()],
+                "dpr": round(float(pixmap.devicePixelRatio()), 4),
+                "inventory": _collect_inventory(target),
+            }
+            (out / f"{scene}.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            print(
+                f"captured legacy {scene} -> {out / shot_name}", flush=True
+            )
+        except Exception as exc:
+            reason = f"capture failed: {type(exc).__name__}: {exc}"
+            _write_skip(out, scene, reason)
+            print(f"skipped legacy {scene}: {reason}", flush=True)
+        finally:
+            if target is not None and target is not win:
+                try:
+                    if isinstance(target, QDialog):
+                        target.reject()
+                    else:
+                        target.hide()
+                    app.processEvents()
+                    _wait(120)
+                except Exception:
+                    pass
 
     sys.stdout.flush()
     sys.stderr.flush()
