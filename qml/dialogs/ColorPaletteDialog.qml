@@ -15,42 +15,50 @@ ApplicationWindow {
 
     objectName: "colorPaletteWindow"
     visible: false
-    width: 560
-    height: 560
-    minimumWidth: 460
-    minimumHeight: 420
-    title: qsTranslate("TitleBar", "Colors and speakers…")
+    width: 680
+    height: 580
+    minimumWidth: 560
+    minimumHeight: 480
+    title: qsTranslate("GlossaryAgentPanel", "Colors and speakers")
     color: Theme.bgWindow
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeBody
 
-    property string statusText: MainWindow.paletteMessage.length > 0
-                               ? MainWindow.paletteMessage
-                               : MainWindow.colorSampleMessage
+    property string lastStatus: ""
+
+    function pushStatus() {
+        var message = MainWindow.paletteMessage.length > 0
+                      ? MainWindow.paletteMessage
+                      : MainWindow.colorSampleMessage
+        if (message.length === 0 || message === window.lastStatus)
+            return
+        window.lastStatus = message
+        activityBar.push(message)
+    }
 
     onVisibleChanged: {
         if (!visible && MainWindow.colorSampleMode)
             MainWindow.setColorSampleMode(false)
+        if (visible) {
+            window.lastStatus = ""
+            activityBar.clear()
+        }
     }
 
     Connections {
         target: MainWindow
         function onPaletteChanged() {
-            window.statusText = MainWindow.paletteMessage.length > 0
-                                ? MainWindow.paletteMessage
-                                : MainWindow.colorSampleMessage
+            window.pushStatus()
         }
         function onColorSampleChanged() {
-            window.statusText = MainWindow.paletteMessage.length > 0
-                                ? MainWindow.paletteMessage
-                                : MainWindow.colorSampleMessage
+            window.pushStatus()
         }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.space4
-        spacing: Theme.space3
+        anchors.margins: Theme.space3
+        spacing: Theme.space2
 
         Text {
             Layout.fillWidth: true
@@ -93,31 +101,33 @@ ApplicationWindow {
             wrapMode: Text.WordWrap
         }
 
-        Text {
-            Layout.fillWidth: true
-            visible: MainWindow.fgPalette.length === 0
-            text: qsTranslate("FgPalettePage", "No colors yet. Turn on sampling and click text on the canvas.")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeBody
-            color: Theme.textMuted
-            wrapMode: Text.WordWrap
-        }
-
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: MainWindow.fgPalette.length > 0
             color: Theme.bgRecessed
             radius: Theme.radiusMd
             border.width: 1
             border.color: Theme.border
             clip: true
 
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - Theme.space6
+                visible: MainWindow.fgPalette.length === 0
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTranslate("FgPalettePage", "No colors yet. Turn on sampling and click text on the canvas.")
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeBody
+                color: Theme.textMuted
+                wrapMode: Text.WordWrap
+            }
+
             ListView {
                 id: paletteList
                 objectName: "paletteList"
                 anchors.fill: parent
                 anchors.margins: Theme.space1
+                visible: MainWindow.fgPalette.length > 0
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 spacing: Theme.space1
@@ -142,8 +152,8 @@ ApplicationWindow {
                         spacing: Theme.space2
 
                         Rectangle {
-                            Layout.preferredWidth: Theme.space10
-                            Layout.preferredHeight: Theme.space5
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 18
                             radius: Theme.radiusSm
                             color: paletteRow.modelData.hex
                             border.width: 1
@@ -167,6 +177,7 @@ ApplicationWindow {
                         }
                         AppButton {
                             objectName: "paletteRemoveButton" + paletteRow.index
+                            Layout.preferredHeight: Theme.controlHeightSm
                             text: qsTranslate("_PaletteRow", "Remove")
                             tip: qsTranslate("_PaletteRow", "Remove this color")
                             onClicked: MainWindow.removePaletteColor(paletteRow.index)
@@ -174,17 +185,6 @@ ApplicationWindow {
                     }
                 }
             }
-        }
-
-        Text {
-            objectName: "paletteMessage"
-            Layout.fillWidth: true
-            visible: window.statusText.length > 0
-            text: window.statusText
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.textSecondary
-            wrapMode: Text.WordWrap
         }
 
         RowLayout {
@@ -197,12 +197,24 @@ ApplicationWindow {
                 onClicked: MainWindow.clearPalette()
             }
             Item { Layout.fillWidth: true }
-            AppButton {
-                objectName: "paletteCloseButton"
-                variant: "primary"
-                text: qsTranslate("ModelCheckDialog", "Close")
-                onClicked: window.close()
-            }
+        }
+
+        // AI role-name suggestions are intentionally disabled in the QML
+        // shell: the legacy action calls the AI service, which this fork's
+        // QML migration does not wire up.  Keep the entry visible/disabled
+        // so the manual palette workflow remains clear.
+        AppButton {
+            objectName: "paletteSuggestSpeakersButton"
+            Layout.fillWidth: true
+            enabled: false
+            text: qsTranslate("GlossaryAgentPanel", "Suggest speaker names…")
+            tip: qsTranslate("GlossaryAgentPanel", "Ask the AI to propose real character names for the palette's placeholder speakers (Speaker A, …), using their lines and the glossary. Suggestions go to the log; edit the palette rows yourself.")
+        }
+
+        ActivityLogBar {
+            id: activityBar
+            Layout.fillWidth: true
+            toggleObjectName: "paletteActivityToggle"
         }
     }
 
@@ -210,6 +222,12 @@ ApplicationWindow {
         id: colorDialog
         title: qsTranslate("FontFormatPanel", "Text Color")
         selectedColor: "#ffffff"
-        onAccepted: MainWindow.addPaletteColor(selectedColor)
+        onAccepted: {
+            var message = MainWindow.addPaletteColor(selectedColor)
+            if (message.length > 0) {
+                window.lastStatus = message
+                activityBar.push(message)
+            }
+        }
     }
 }

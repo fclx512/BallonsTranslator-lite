@@ -188,6 +188,7 @@ class ProfileListModel(QAbstractListModel):
         "ocrDetailLevelIndex": int(Qt.ItemDataRole.UserRole) + 30,
         "ocrMaxResponseTokens": int(Qt.ItemDataRole.UserRole) + 31,
         "imagePrompt": int(Qt.ItemDataRole.UserRole) + 32,
+        "statusTip": int(Qt.ItemDataRole.UserRole) + 33,
     }
 
     def __init__(self, parent=None) -> None:
@@ -371,6 +372,31 @@ class LlmProfileController(BaseSettingsController):
 
     # ── row building ────────────────────────────────────────
 
+    @staticmethod
+    def _model_options_values(options, placeholder: str) -> list[str]:
+        values = [str(o) for o in (options or []) if str(o).strip()]
+        # Empty option lists keep a disabled-looking guide entry so the combo
+        # shows the legacy "Model name" placeholder instead of a blank field.
+        return values if values else [placeholder]
+
+    @staticmethod
+    def _status_tip(profile: dict) -> str:
+        if profile_is_usable(profile):
+            return translate("LLMProfileCardWidget", "Ready to send requests.")
+        missing: list[str] = []
+        host = str(profile.get("api_host") or "").strip()
+        if not host:
+            missing.append(translate("LLMProfileCardWidget", "host"))
+        if not str(profile.get("model") or "").strip():
+            missing.append(translate("LLMProfileCardWidget", "model"))
+        key = str(profile.get("api_key") or "").strip()
+        is_local = "localhost" in host or "127.0.0.1" in host
+        if (not key or key in PLACEHOLDER_API_KEYS) and not is_local:
+            missing.append(translate("LLMProfileCardWidget", "API key"))
+        return translate("LLMProfileCardWidget", "Missing: {fields}").replace(
+            "{fields}", ", ".join(missing)
+        )
+
     def _row_for(self, profile: dict) -> dict:
         name = str(profile.get("name", ""))
         options = profile.get("model_options")
@@ -381,9 +407,14 @@ class LlmProfileController(BaseSettingsController):
             image_options = []
         model_current = str(profile.get("model", "") or "")
         image_current = str(profile.get("image_model", "") or "")
-        model_model = StringListModel([str(o) for o in options], self._model)
+        model_placeholder = translate("LLMProfileCardWidget", "Model name")
+        image_placeholder = translate("LLMProfileCardWidget", "Image model name")
+        model_model = StringListModel(
+            self._model_options_values(options, model_placeholder), self._model
+        )
         image_model_model = StringListModel(
-            [str(o) for o in image_options], self._model
+            self._model_options_values(image_options, image_placeholder),
+            self._model,
         )
         self._option_models.extend([model_model, image_model_model])
         model_index = (
@@ -404,6 +435,7 @@ class LlmProfileController(BaseSettingsController):
             "visionSupport": bool(profile.get("vision_support", False)),
             "imageSupport": bool(profile.get("image_support", False)),
             "usable": profile_is_usable(profile),
+            "statusTip": self._status_tip(profile),
             "host": host,
             "hasKey": bool(key.strip()),
             "active": bool(name) and name == get_default_profile_name(),
@@ -467,10 +499,18 @@ class LlmProfileController(BaseSettingsController):
         model_model = new_row["modelOptionsModel"]
         image_model_model = new_row["imageModelOptionsModel"]
         if isinstance(model_model, StringListModel):
-            model_model.set_values(profile.get("model_options") or [])
+            model_model.set_values(
+                self._model_options_values(
+                    profile.get("model_options") or [],
+                    translate("LLMProfileCardWidget", "Model name"),
+                )
+            )
         if isinstance(image_model_model, StringListModel):
             image_model_model.set_values(
-                profile.get("image_model_options") or []
+                self._model_options_values(
+                    profile.get("image_model_options") or [],
+                    translate("LLMProfileCardWidget", "Image model name"),
+                )
             )
         row.update(new_row)
         self._model.notify_row(name)
@@ -487,6 +527,7 @@ class LlmProfileController(BaseSettingsController):
             if row is not None:
                 row["active"] = bool(name) and name == get_default_profile_name()
                 row["usable"] = profile_is_usable(profile)
+                row["statusTip"] = self._status_tip(profile)
                 self._model.notify_row(name)
         self.modelChanged.emit()
 
@@ -540,6 +581,7 @@ class LlmProfileController(BaseSettingsController):
             if row is not None:
                 row["active"] = profile.get("name") == name
                 row["usable"] = profile_is_usable(profile)
+                row["statusTip"] = self._status_tip(profile)
                 self._model.notify_row(profile.get("name", ""))
         self.profilesChanged.emit()
         self.modelChanged.emit()

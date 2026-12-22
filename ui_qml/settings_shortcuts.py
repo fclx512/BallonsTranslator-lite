@@ -143,6 +143,35 @@ def native_key_display(seq: str) -> str:
         return seq
 
 
+_MODIFIER_KEYS = frozenset(
+    int(key.value)
+    for key in (
+        Qt.Key.Key_Control,
+        Qt.Key.Key_Shift,
+        Qt.Key.Key_Alt,
+        Qt.Key.Key_Meta,
+        Qt.Key.Key_AltGr,
+    )
+)
+
+
+def sequence_from_key_event(key, modifiers) -> str:
+    """Build a PortableText sequence from a QML KeyEvent key/modifiers pair.
+
+    PySide6 exposes ``Qt.Key`` / ``Qt.KeyboardModifier`` as Python enums that
+    reject ``int(...)``; read ``.value`` (falling back to plain ints) so the
+    recording path works on both PySide6 and plain Qt values.
+    """
+    key_value = int(getattr(key, "value", key))
+    mods_value = int(getattr(modifiers, "value", modifiers))
+    try:
+        return QKeySequence(key_value | mods_value).toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+    except Exception:
+        return ""
+
+
 class ShortcutGroupModel(QAbstractListModel):
     TitleRole = int(Qt.ItemDataRole.UserRole) + 1
     ActionsRole = int(Qt.ItemDataRole.UserRole) + 2
@@ -280,20 +309,20 @@ class ShortcutsController(BaseSettingsController):
 
     @Slot(int, int)
     def commitRecording(self, key: int, modifiers: int) -> None:
+        try:
+            key_value = int(getattr(key, "value", key))
+        except Exception:
+            return
+        # Ignore bare modifier presses; keep waiting for the real key so
+        # Ctrl+Shift+I style shortcuts can be recorded.
+        if key_value in _MODIFIER_KEYS:
+            return
         action_id = self._recording_action
         self._recording_action = ""
         self.recordingActionChanged.emit()
         if not action_id:
             return
-        if int(key) in (int(Qt.Key.Key_Control), int(Qt.Key.Key_Shift),
-                        int(Qt.Key.Key_Alt), int(Qt.Key.Key_Meta)):
-            return
-        try:
-            seq = QKeySequence(int(key) | int(modifiers)).toString(
-                QKeySequence.SequenceFormat.PortableText
-            )
-        except Exception:
-            seq = ""
+        seq = sequence_from_key_event(key, modifiers)
         if not seq:
             return
         if not isinstance(pcfg.shortcuts, dict):

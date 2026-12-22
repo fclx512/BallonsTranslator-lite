@@ -555,7 +555,7 @@ class AppController(BaseSettingsController):
 
     @Slot(str)
     def setPhotoshopPath(self, path: str) -> None:
-        path = str(path or "")
+        path = local_path(path)
         if path == str(getattr(pcfg.drawpanel, "photoshop_path", "") or ""):
             return
         pcfg.drawpanel.photoshop_path = path

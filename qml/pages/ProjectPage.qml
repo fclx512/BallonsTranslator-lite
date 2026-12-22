@@ -12,6 +12,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Startup")
 
         SettingRow {
@@ -29,6 +31,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Output")
 
         SettingRow {
@@ -37,7 +41,7 @@ ColumnLayout {
 
             AppComboBox {
                 objectName: "formatCombo"
-                Layout.preferredWidth: Theme.comboWidthMedium
+                Layout.preferredWidth: Theme.comboWidthShort
                 enabled: !SettingsProject.imgsaveAutoFormat
                 model: ["PNG", "JPG", "WEBP", "JXL"]
                 currentIndex: SettingsProject.imgsaveFormat
@@ -81,7 +85,7 @@ ColumnLayout {
 
             AppComboBox {
                 objectName: "intermediateFormatCombo"
-                Layout.preferredWidth: Theme.comboWidthMedium
+                Layout.preferredWidth: Theme.comboWidthShort
                 model: ["PNG", "JXL"]
                 currentIndex: SettingsProject.intermediateFormat
                 onActivated: function(index) {
@@ -93,6 +97,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Backup")
 
         SettingRow {
@@ -113,6 +119,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Temporary Projects")
 
         SettingRow {

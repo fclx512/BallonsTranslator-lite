@@ -115,39 +115,71 @@ ApplicationWindow {
         anchors.margins: Theme.space4
         spacing: Theme.space3
 
-        Text {
-            Layout.fillWidth: true
-            text: qsTranslate("PipelineRunDialog", "Translation pipeline")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizePageTitle
-            font.weight: Font.DemiBold
-            color: Theme.textPrimary
-            wrapMode: Text.WordWrap
-        }
-
-        Text {
-            objectName: "emptyHint"
-            visible: !Pipeline.hasPages
-            Layout.fillWidth: true
-            text: qsTranslate("PipelineRunDialog", "Open a project to configure a task.")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeBody
-            color: Theme.textSecondary
-            wrapMode: Text.WordWrap
-        }
-
-        ScrollView {
-            id: formScroll
-            objectName: "formScroll"
-            visible: Pipeline.hasPages
+        Rectangle {
+            id: pageCard
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            contentWidth: availableWidth
+            color: Theme.bgWindow
 
             ColumnLayout {
-                width: formScroll.availableWidth
-                spacing: Theme.space3
+                anchors.fill: parent
+                spacing: 0
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 33
+
+                    Text {
+                        x: 5
+                        y: 0
+                        width: parent.width - 5
+                        text: qsTranslate("PipelineRunDialog", "Translation pipeline")
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 17
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Text {
+                    objectName: "emptyHint"
+                    visible: !Pipeline.hasPages
+                    Layout.fillWidth: true
+                    text: qsTranslate("PipelineRunDialog", "Open a project to configure a task.")
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeBody
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                }
+
+                Item {
+                    visible: Pipeline.hasPages
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 6
+                }
+
+                ScrollView {
+                    id: formScroll
+                    objectName: "formScroll"
+                    visible: Pipeline.hasPages
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: availableWidth
+                    background: null
+
+                    Item {
+                        width: formScroll.availableWidth
+                        implicitHeight: formColumn.implicitHeight + Theme.space2
+                        height: implicitHeight
+
+                        ColumnLayout {
+                            id: formColumn
+                            x: 0
+                            y: Theme.space2
+                            width: parent.width
+                            spacing: Theme.space3
 
                 Text {
                     Layout.fillWidth: true
@@ -181,26 +213,41 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: Theme.space1
 
-                    SegmentButton {
-                        objectName: "scopeCurrentButton"
+                    Item {
                         Layout.fillWidth: true
-                        text: qsTranslate("PipelineRunDialog", "Current page")
-                        checked: Pipeline.scope === "current"
-                        onClicked: Pipeline.setScope("current")
+                        Layout.preferredHeight: 42
+
+                        SegmentButton {
+                            objectName: "scopeCurrentButton"
+                            anchors.fill: parent
+                            text: qsTranslate("PipelineRunDialog", "Current page")
+                            checked: Pipeline.scope === "current"
+                            onClicked: Pipeline.setScope("current")
+                        }
                     }
-                    SegmentButton {
-                        objectName: "scopeAllButton"
+                    Item {
                         Layout.fillWidth: true
-                        text: qsTranslate("PipelineRunDialog", "All pages")
-                        checked: Pipeline.scope === "all"
-                        onClicked: Pipeline.setScope("all")
+                        Layout.preferredHeight: 42
+
+                        SegmentButton {
+                            objectName: "scopeAllButton"
+                            anchors.fill: parent
+                            text: qsTranslate("PipelineRunDialog", "All pages")
+                            checked: Pipeline.scope === "all"
+                            onClicked: Pipeline.setScope("all")
+                        }
                     }
-                    SegmentButton {
-                        objectName: "scopeRangeButton"
+                    Item {
                         Layout.fillWidth: true
-                        text: qsTranslate("PipelineRunDialog", "Page range")
-                        checked: Pipeline.scope === "range"
-                        onClicked: Pipeline.setScope("range")
+                        Layout.preferredHeight: 42
+
+                        SegmentButton {
+                            objectName: "scopeRangeButton"
+                            anchors.fill: parent
+                            text: qsTranslate("PipelineRunDialog", "Page range")
+                            checked: Pipeline.scope === "range"
+                            onClicked: Pipeline.setScope("range")
+                        }
                     }
                 }
 
@@ -308,7 +355,7 @@ ApplicationWindow {
                 ColumnLayout {
                     objectName: "stageList"
                     Layout.fillWidth: true
-                    spacing: 0
+                    spacing: Theme.space1
 
                     Repeater {
                         model: Pipeline.stages
@@ -568,22 +615,34 @@ ApplicationWindow {
                     }
                 }
             }
+                    }
+                }
+            }
         }
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.border
-        }
+            Layout.preferredHeight: 45
+            color: "transparent"
 
-        Text {
-            objectName: "summaryText"
-            Layout.fillWidth: true
-            text: window.summaryText
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.textPrimary
-            wrapMode: Text.WordWrap
+            Rectangle {
+                anchors.top: parent.top
+                width: parent.width
+                height: 1
+                color: Theme.border
+            }
+
+            Text {
+                objectName: "summaryText"
+                x: 3
+                y: 10
+                width: parent.width - 3
+                text: window.summaryText
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
         }
 
         Text {
@@ -660,7 +719,8 @@ ApplicationWindow {
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.space2
+            Layout.preferredHeight: 42
+            spacing: Theme.space3
 
             Item {
                 Layout.fillWidth: true
@@ -669,6 +729,13 @@ ApplicationWindow {
             AppButton {
                 objectName: "startButton"
                 variant: "primary"
+                implicitHeight: 40
+                leftPadding: Theme.space2
+                rightPadding: Theme.space2
+                font.pixelSize: Theme.fontSizeSmall
+                font.weight: Font.DemiBold
+                primaryColor: Theme.textPrimary
+                primaryTextColor: Theme.bgCard
                 enabled: Pipeline.canStart
                 text: window.startButtonText
                 onClicked: Pipeline.start()
@@ -676,6 +743,11 @@ ApplicationWindow {
 
             AppButton {
                 objectName: "closeButton"
+                implicitWidth: 42
+                implicitHeight: 42
+                leftPadding: Theme.space2
+                rightPadding: Theme.space2
+                font.pixelSize: Theme.fontSizeSmall
                 text: Pipeline.isRunning
                       ? qsTranslate("RunPipelineDialog", "Cancel")
                       : qsTranslate("PipelineRunDialog", "Close")

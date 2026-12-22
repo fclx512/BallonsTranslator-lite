@@ -8,6 +8,10 @@ Module {
         isSingleton: true
         prototype: "QObject"
         exports: ["Ballons.Shell/MainWindow 1.0"]
+        Property { name: "shortcutMap"; type: "QVariantMap"; isReadonly: true; notify: "shortcutsChanged" }
+        Property { name: "pieMenuRevision"; type: "int"; isReadonly: true; notify: "pieMenusChanged" }
+        Property { name: "pieMenuState"; type: "QString"; isReadonly: true; notify: "pieMenuChanged" }
+        Property { name: "pieMenuData"; type: "QVariantMap"; isReadonly: true; notify: "pieMenuChanged" }
         Property { name: "textRevision"; type: "int"; isReadonly: true; notify: "projectOpenChanged" }
         Property { name: "projectOpen"; type: "bool"; isReadonly: true; notify: "projectOpenChanged" }
         Property { name: "projectPath"; type: "QString"; isReadonly: true; notify: "projectPathChanged" }
@@ -49,6 +53,12 @@ Module {
         Property { name: "singleSelectedBlockId"; type: "int"; isReadonly: true; notify: "selectionChanged" }
         Property { name: "selectedBlockId"; type: "int"; isReadonly: true; notify: "selectionChanged" }
         Property { name: "displayLang"; type: "QString"; isReadonly: true; notify: "displayLangChanged" }
+        Property { name: "recentProjectCount"; type: "int"; isReadonly: true; notify: "recentChanged" }
+        Property { name: "formatPanelTitle"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "effectsCountLabel"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "transformsCountLabel"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "stylePresets"; type: "QVariantList"; isReadonly: true; notify: "stylePresetsChanged" }
+        Property { name: "activeStyleIndex"; type: "int"; isReadonly: true; notify: "stylePresetsChanged" }
         Property { name: "selectedSourceText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedTranslationText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedRichText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
@@ -124,7 +134,18 @@ Module {
         Property { name: "brushShape"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "maskRevision"; type: "int"; isReadonly: true; notify: "maskChanged" }
         Property { name: "inpaintBusy"; type: "bool"; isReadonly: true; notify: "inpaintStateChanged" }
+        Property { name: "rectDilate"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "rectMethod"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "rectAutoInpaint"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "aiProfile"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "aiImageModel"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "aiMaskMode"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "aiCropRatio"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "aiCropMode"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "qwenPaddingVisible"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "qwenAreaRatio"; type: "double"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "qwenPaddingMin"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "qwenPaddingMax"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "maskImageUrl"; type: "QString"; isReadonly: true; notify: "maskChanged" }
         Property { name: "currentMaskPath"; type: "QString"; isReadonly: true; notify: "maskChanged" }
         Property { name: "importMessage"; type: "QString"; isReadonly: true; notify: "statusChanged" }
@@ -132,7 +153,22 @@ Module {
         Property { name: "searchRevision"; type: "int"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchResultCount"; type: "int"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchScope"; type: "QString"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchReplace"; type: "QString"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchCase"; type: "bool"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchWholeWord"; type: "bool"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchRegex"; type: "bool"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchRange"; type: "int"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchInvalidRegex"; type: "bool"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchFindFormat"; type: "QVariantMap"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchReplaceFormat"; type: "QVariantMap"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchReplaceMode"; type: "int"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchReplaceBaseStyle"; type: "int"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchFocusRevision"; type: "int"; isReadonly: true; notify: "searchFocusChanged" }
+        Property { name: "searchReplaceVersion"; type: "int"; isReadonly: true; notify: "searchRollbackChanged" }
+        Property { name: "searchReplaceUndoAvailable"; type: "bool"; isReadonly: true; notify: "searchRollbackChanged" }
+        Property { name: "searchReplaceBlockCount"; type: "int"; isReadonly: true; notify: "searchRollbackChanged" }
+        Property { name: "searchReplacePageCount"; type: "int"; isReadonly: true; notify: "searchRollbackChanged" }
+        Property { name: "searchReplaceSummary"; type: "QString"; isReadonly: true; notify: "searchRollbackChanged" }
         Property { name: "canUndo"; type: "bool"; isReadonly: true; notify: "undoStateChanged" }
         Property { name: "canRedo"; type: "bool"; isReadonly: true; notify: "undoStateChanged" }
         Property { name: "historyEntries"; type: "QVariantList"; isReadonly: true; notify: "undoStateChanged" }
@@ -205,6 +241,7 @@ Module {
         Signal { name: "maskChanged" }
         Signal { name: "searchChanged" }
         Signal { name: "searchFocusChanged" }
+        Signal { name: "searchRollbackChanged" }
         Signal { name: "paletteChanged" }
         Signal { name: "colorSampleChanged" }
         Signal { name: "translationPrepChanged" }
@@ -217,6 +254,32 @@ Module {
         Signal { name: "redetectStateChanged" }
         Signal { name: "inpaintHistoryChanged" }
         Signal { name: "inpaintStateChanged" }
+        Signal { name: "stylePresetsChanged" }
+        Signal { name: "shortcutsChanged" }
+        Signal { name: "pieMenuChanged" }
+        Signal { name: "pieMenusChanged" }
+        Method {
+            name: "shortcutKeys"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "refreshShortcuts" }
+        Method { name: "onTextRenderConfigChanged" }
+        Method {
+            name: "setInlineEditing"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method { name: "refreshPieMenus" }
+        Method {
+            name: "setPieMenuHover"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method { name: "cancelPieMenu" }
+        Method {
+            name: "activatePieCommand"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
         Method {
             name: "loadProject"
             type: "bool"
@@ -327,6 +390,11 @@ Module {
             name: "setOriginalCompare"
             Parameter { name: "arg0"; type: "int" }
         }
+        Method { name: "toggleOriginalOpacity" }
+        Method {
+            name: "deleteSelectedBlocks"
+            Parameter { name: "arg0"; type: "int" }
+        }
         Method {
             name: "setTextLayerOpacity"
             Parameter { name: "arg0"; type: "int" }
@@ -421,6 +489,41 @@ Module {
             name: "recentProjects"
             type: "QVariantList"
         }
+        Method { name: "clearRecentProjects" }
+        Method {
+            name: "revealPageFile"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "addStylePreset"
+            type: "int"
+        }
+        Method {
+            name: "renameStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "deleteStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "clearStylePresets" }
+        Method {
+            name: "activateStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "applyStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method { name: "resetGlobalFormat" }
+        Method { name: "beginFormatSpacingDrag" }
+        Method {
+            name: "previewSelectedSpacing"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method { name: "commitSelectedSpacing" }
         Method {
             name: "applyAutoTateChuYoko"
             type: "int"
@@ -428,6 +531,18 @@ Module {
         Method {
             name: "setSelectedSourceText"
             Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setBlockSourceText"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "setBlockTranslationText"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
         }
         Method {
             name: "setSelectedTranslationText"
@@ -730,12 +845,60 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
+            name: "setRectDilate"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setRectMethod"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
             name: "setRectAutoInpaint"
             Parameter { name: "arg0"; type: "bool" }
         }
         Method {
             name: "setAutoInpaintEnabled"
             Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "aiProfileNames"
+            type: "QVariantList"
+        }
+        Method {
+            name: "setAiProfile"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "aiImageModelOptions"
+            type: "QVariantList"
+        }
+        Method {
+            name: "setAiImageModel"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setAiMaskMode"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setAiCropRatio"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setAiCropMode"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setQwenAreaRatio"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setQwenPaddingMin"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setQwenPaddingMax"
+            Parameter { name: "arg0"; type: "int" }
         }
         Method {
             name: "setInpaintBridge"
@@ -768,11 +931,59 @@ Module {
             type: "bool"
         }
         Method {
+            name: "setSearchReplace"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setSearchCase"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSearchWholeWord"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSearchRegex"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSearchRange"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setSearchFindFormatField"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QVariant" }
+        }
+        Method { name: "clearSearchFindFormat" }
+        Method {
+            name: "setSearchReplaceFormatField"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QVariant" }
+        }
+        Method { name: "clearSearchReplaceFormat" }
+        Method {
+            name: "setSearchReplaceMode"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setSearchReplaceBaseStyle"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "searchBaseStyles"
+            type: "QVariantList"
+        }
+        Method {
             name: "openSearchScope"
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
             name: "searchResults"
+            type: "QVariantList"
+        }
+        Method {
+            name: "searchGroups"
             type: "QVariantList"
         }
         Method {
@@ -793,6 +1004,14 @@ Module {
         Method {
             name: "activateSearchResult"
             Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "replaceAllSearch"
+            type: "int"
+        }
+        Method {
+            name: "rollbackSearchReplace"
+            type: "bool"
         }
         Method {
             name: "blockAt"
@@ -1014,6 +1233,7 @@ Module {
             type: "QString"
             Parameter { name: "arg0"; type: "QVariantList" }
             Parameter { name: "arg1"; type: "bool" }
+            Parameter { name: "arg2"; type: "QVariantList" }
         }
         Method { name: "planWorkbenchSimpleInpaint" }
         Method {

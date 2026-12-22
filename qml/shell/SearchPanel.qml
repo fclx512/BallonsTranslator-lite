@@ -14,7 +14,7 @@ Rectangle {
     id: root
 
     objectName: "searchPanel"
-    color: Theme.bgRecessed
+    color: Theme.bgCard
     radius: Theme.radiusMd
     border.width: 1
     border.color: Theme.border
@@ -36,6 +36,51 @@ Rectangle {
         "lineSpacing": 1.2,
         "letterSpacing": 1.15
     })
+
+    readonly property string findFormatLabel: qsTranslate("GlobalSearchWidget", "Format Conditions")
+        + (Object.keys(MainWindow.searchFindFormat).length > 0
+           ? " (" + Object.keys(MainWindow.searchFindFormat).length + ")" : "")
+    readonly property string replaceFormatLabel: qsTranslate("GlobalSearchWidget", "Replace Format")
+        + (Object.keys(MainWindow.searchReplaceFormat).length > 0
+           ? " (" + Object.keys(MainWindow.searchReplaceFormat).length + ")" : "")
+    property int styleListRevision: 0
+    // Legacy FloatDropPanel: anchored beside the 300px search column (left
+    // edge pinned to its right side), top aligned below the format button.
+    readonly property real formatFloatWidth: {
+        var overlay = Overlay.overlay
+        var winW = overlay && overlay.width > 0 ? overlay.width : root.width + 600
+        var globalX = root.mapToItem(null, 0, 0).x
+        var avail = winW - globalX - root.width - 4 - 8
+        return Math.max(260, Math.min(420, avail))
+    }
+    function formatFloatHeight(anchorRootY) {
+        var overlay = Overlay.overlay
+        var winH = overlay && overlay.height > 0 ? overlay.height : root.height
+        var globalY = root.mapToItem(null, 0, 0).y
+        var avail = Math.max(240, winH - globalY - anchorRootY - 8)
+        return Math.min(480, avail)
+    }
+    function formatFloatX() {
+        var overlay = Overlay.overlay
+        var winW = overlay && overlay.width > 0 ? overlay.width : root.width + 600
+        var globalX = root.mapToItem(null, 0, 0).x
+        var maxX = Math.max(8, winW - globalX - formatFloatWidth - 8)
+        return Math.min(root.width + 4, maxX)
+    }
+    function formatFloatY(anchorRootY, popupHeight) {
+        var overlay = Overlay.overlay
+        var winH = overlay && overlay.height > 0 ? overlay.height : root.height
+        var globalY = root.mapToItem(null, 0, 0).y
+        var maxY = Math.max(8, winH - globalY - popupHeight - 8)
+        return Math.min(anchorRootY, maxY)
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            findFormatPopup.close()
+            replaceFormatPopup.close()
+        }
+    }
 
     function mergedFormatFields(source) {
         var out = {}
@@ -68,20 +113,104 @@ Rectangle {
             + escapeHtml(s.slice(b))
     }
 
+    // Legacy CaseSensitive/WholeWord/Regex toggle (24px SVG indicator).
+    component SearchToggle: Item {
+        id: searchToggle
+        property bool active: false
+        property string normalSource: ""
+        property string activeSource: ""
+        property string tip: ""
+        signal clicked()
+
+        implicitWidth: 32
+        implicitHeight: 32
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            width: 24
+            height: 24
+            radius: Theme.radiusSm
+            color: toggleMouse.containsMouse
+                   ? Qt.rgba(0.5, 0.5, 0.5, 0.2) : "transparent"
+        }
+        Image {
+            anchors.centerIn: parent
+            width: 24
+            height: 24
+            source: searchToggle.active ? searchToggle.activeSource : searchToggle.normalSource
+            sourceSize.width: 24
+            sourceSize.height: 24
+        }
+        MouseArea {
+            id: toggleMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: searchToggle.clicked()
+        }
+        ToolTip.visible: searchToggle.tip.length > 0 && toggleMouse.containsMouse
+        ToolTip.text: searchToggle.tip
+        ToolTip.delay: 400
+    }
+
+    // Legacy FormatToggleBtn (QToolButton with 3px 8px padding, no fill).
+    component FormatToggleButton: Item {
+        id: formatToggle
+        property string label: ""
+        property bool active: false
+        property string tip: ""
+        signal clicked()
+
+        implicitWidth: 93
+        implicitHeight: 35
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusSm
+            color: formatToggle.active
+                   ? Theme.accentSelected
+                   : (formatMouse.containsMouse
+                      ? Qt.rgba(0.5, 0.5, 0.5, 0.2) : "transparent")
+            border.width: 1
+            border.color: formatToggle.active ? Theme.accent : Theme.border
+        }
+        Text {
+            anchors.fill: parent
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: formatToggle.label
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeBody
+            color: Theme.textPrimary
+            elide: Text.ElideRight
+        }
+        MouseArea {
+            id: formatMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: formatToggle.clicked()
+        }
+        ToolTip.visible: formatToggle.tip.length > 0 && formatMouse.containsMouse
+        ToolTip.text: formatToggle.tip
+        ToolTip.delay: 400
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.space3
-        spacing: Theme.space2
+        anchors.margins: 9
+        spacing: 7
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.space1
+            spacing: 7
 
             TextField {
                 id: searchInput
                 objectName: "searchInput"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.controlHeightSm
+                Layout.preferredHeight: 32
                 leftPadding: Theme.space2
                 rightPadding: Theme.space2
                 topPadding: 0
@@ -91,13 +220,13 @@ Rectangle {
                 placeholderText: qsTranslate("GlobalSearchWidget", "Find")
                 placeholderTextColor: Theme.textMuted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
+                font.pixelSize: Theme.fontSizeBody
                 color: Theme.textPrimary
                 selectedTextColor: Theme.inverseText
                 selectionColor: Theme.accent
                 text: MainWindow.searchQuery
                 background: Rectangle {
-                    radius: Theme.radiusMd
+                    radius: Theme.radiusSm
                     color: Theme.bgInput
                     border.width: 1
                     border.color: searchInput.activeFocus ? Theme.accent : Theme.border
@@ -108,53 +237,46 @@ Rectangle {
                 }
             }
 
-            AppButton {
-                objectName: "caseSensitiveToggle"
-                Layout.preferredWidth: Theme.space8
-                Layout.preferredHeight: Theme.controlHeightSm
-                leftPadding: 0
-                rightPadding: 0
-                text: "Aa"
-                variant: "ghost"
-                selected: MainWindow.searchCase
-                tip: qsTranslate("GlobalSearchWidget", "Match Case")
-                onClicked: MainWindow.setSearchCase(!MainWindow.searchCase)
-            }
-            AppButton {
-                objectName: "wholeWordToggle"
-                Layout.preferredWidth: Theme.space8
-                Layout.preferredHeight: Theme.controlHeightSm
-                leftPadding: 0
-                rightPadding: 0
-                text: "ab"
-                variant: "ghost"
-                selected: MainWindow.searchWholeWord
-                tip: qsTranslate("GlobalSearchWidget", "Match Whole Word")
-                onClicked: MainWindow.setSearchWholeWord(!MainWindow.searchWholeWord)
-            }
-            AppButton {
-                objectName: "regexToggle"
-                Layout.preferredWidth: Theme.space8
-                Layout.preferredHeight: Theme.controlHeightSm
-                leftPadding: 0
-                rightPadding: 0
-                text: ".*"
-                variant: "ghost"
-                selected: MainWindow.searchRegex
-                tip: qsTranslate("GlobalSearchWidget", "Use Regular Expression")
-                onClicked: MainWindow.setSearchRegex(!MainWindow.searchRegex)
+            RowLayout {
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 5
+
+                SearchToggle {
+                    objectName: "caseSensitiveToggle"
+                    active: MainWindow.searchCase
+                    normalSource: "../../icons/case-sensitive.svg"
+                    activeSource: "../../icons/case-sensitive_activated.svg"
+                    tip: qsTranslate("GlobalSearchWidget", "Match Case")
+                    onClicked: MainWindow.setSearchCase(!MainWindow.searchCase)
+                }
+                SearchToggle {
+                    objectName: "wholeWordToggle"
+                    active: MainWindow.searchWholeWord
+                    normalSource: "../../icons/whole-word.svg"
+                    activeSource: "../../icons/whole-word_activate.svg"
+                    tip: qsTranslate("GlobalSearchWidget", "Match Whole Word")
+                    onClicked: MainWindow.setSearchWholeWord(!MainWindow.searchWholeWord)
+                }
+                SearchToggle {
+                    objectName: "regexToggle"
+                    active: MainWindow.searchRegex
+                    normalSource: "../../icons/regex.svg"
+                    activeSource: "../../icons/regex_activate.svg"
+                    tip: qsTranslate("GlobalSearchWidget", "Use Regular Expression")
+                    onClicked: MainWindow.setSearchRegex(!MainWindow.searchRegex)
+                }
             }
         }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: Theme.space1
+            spacing: 5
 
             TextField {
                 id: replaceInput
                 objectName: "replaceInput"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.controlHeightSm
+                Layout.preferredHeight: 32
                 leftPadding: Theme.space2
                 rightPadding: Theme.space2
                 topPadding: 0
@@ -164,13 +286,13 @@ Rectangle {
                 placeholderText: qsTranslate("GlobalSearchWidget", "Replace")
                 placeholderTextColor: Theme.textMuted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
+                font.pixelSize: Theme.fontSizeBody
                 color: Theme.textPrimary
                 selectedTextColor: Theme.inverseText
                 selectionColor: Theme.accent
                 text: MainWindow.searchReplace
                 background: Rectangle {
-                    radius: Theme.radiusMd
+                    radius: Theme.radiusSm
                     color: Theme.bgInput
                     border.width: 1
                     border.color: replaceInput.activeFocus ? Theme.accent : Theme.border
@@ -182,17 +304,25 @@ Rectangle {
             }
 
             Text {
+                Layout.preferredWidth: 20
+                Layout.alignment: Qt.AlignVCenter
                 text: qsTranslate("GlobalSearchWidget", " in")
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
+                font.pixelSize: Theme.fontSizeBody
                 color: Theme.textPrimary
             }
 
             AppComboBox {
                 id: rangeCombo
                 objectName: "searchRangeCombo"
-                Layout.preferredWidth: Theme.comboWidthShort
-                Layout.preferredHeight: Theme.controlHeightSm
+                Layout.preferredWidth: 55
+                Layout.preferredHeight: 30
+                Layout.alignment: Qt.AlignVCenter
+                textLeftPadding: Theme.space2
+                textRightPadding: -Theme.space2
+                indicatorSize: Theme.iconSizeSm
+                indicatorRightMargin: Theme.spaceHalf
+                font.pixelSize: Theme.fontSizeSmall
                 model: [
                     qsTranslate("GlobalSearchWidget", "Translation"),
                     qsTranslate("GlobalSearchWidget", "Source"),
@@ -206,20 +336,15 @@ Rectangle {
         }
 
         RowLayout {
+            id: formatButtonRow
             Layout.fillWidth: true
-            spacing: Theme.space1
+            spacing: 5
 
-            AppButton {
+            FormatToggleButton {
                 id: findFormatButton
                 objectName: "findFormatButton"
-                Layout.preferredHeight: Theme.controlHeightSm
-                leftPadding: Theme.space2
-                rightPadding: Theme.space2
-                text: qsTranslate("GlobalSearchWidget", "Format Conditions")
-                      + (Object.keys(MainWindow.searchFindFormat).length > 0
-                         ? " (" + Object.keys(MainWindow.searchFindFormat).length + ")" : "")
-                variant: "secondary"
-                selected: findFormatPopup.opened
+                label: root.findFormatLabel
+                active: findFormatPopup.opened
                 onClicked: {
                     replaceFormatPopup.close()
                     if (findFormatPopup.opened)
@@ -228,17 +353,11 @@ Rectangle {
                         findFormatPopup.open()
                 }
             }
-            AppButton {
+            FormatToggleButton {
                 id: replaceFormatButton
                 objectName: "replaceFormatButton"
-                Layout.preferredHeight: Theme.controlHeightSm
-                leftPadding: Theme.space2
-                rightPadding: Theme.space2
-                text: qsTranslate("GlobalSearchWidget", "Replace Format")
-                      + (Object.keys(MainWindow.searchReplaceFormat).length > 0
-                         ? " (" + Object.keys(MainWindow.searchReplaceFormat).length + ")" : "")
-                variant: "secondary"
-                selected: replaceFormatPopup.opened
+                label: root.replaceFormatLabel
+                active: replaceFormatPopup.opened
                 onClicked: {
                     findFormatPopup.close()
                     if (replaceFormatPopup.opened)
@@ -252,6 +371,8 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
+            Layout.preferredHeight: 24
+            verticalAlignment: Text.AlignVCenter
             text: {
                 MainWindow.searchRevision
                 if (MainWindow.searchInvalidRegex)
@@ -262,7 +383,7 @@ Rectangle {
                 return qsTranslate("GlobalSearchWidget", "No results found. ")
             }
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
+            font.pixelSize: Theme.fontSizeBody
             color: Theme.textPrimary
             wrapMode: Text.Wrap
         }
@@ -271,7 +392,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Theme.radiusMd
-            color: Theme.bgInput
+            color: Theme.bgRecessed
             border.width: 1
             border.color: Theme.border
             clip: true
@@ -363,14 +484,61 @@ Rectangle {
             }
         }
 
+        Rectangle {
+            id: rollbackStrip
+            objectName: "searchRollbackStrip"
+            visible: MainWindow.searchReplaceUndoAvailable
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible
+                ? Math.max(Theme.controlHeight, rollbackLabel.implicitHeight) + Theme.space2
+                : 0
+            radius: Theme.radiusSm
+            color: Theme.bgRecessed
+            border.width: 1
+            border.color: Theme.border
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.space2
+                anchors.rightMargin: Theme.space2
+                spacing: Theme.space1
+
+                Text {
+                    id: rollbackLabel
+                    objectName: "searchRollbackLabel"
+                    Layout.fillWidth: true
+                    text: MainWindow.searchReplaceSummary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.textPrimary
+                    wrapMode: Text.Wrap
+                    verticalAlignment: Text.AlignVCenter
+                }
+                AppButton {
+                    id: rollbackButton
+                    objectName: "searchRollbackButton"
+                    Layout.preferredHeight: Theme.controlHeightSm
+                    text: qsTranslate("GlobalSearchWidget", "Undo This Replace")
+                    variant: "secondary"
+                    onClicked: rollbackConfirm.open()
+                }
+            }
+        }
+
         AppButton {
+            id: replaceAllButton
             objectName: "replaceAllButton"
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.controlHeightSm
+            Layout.preferredHeight: 32
             enabled: MainWindow.searchResultCount > 0
                      && !MainWindow.searchInvalidRegex
             text: qsTranslate("GlobalSearchWidget", "Replace All")
             variant: "secondary"
+            background: Rectangle {
+                radius: Theme.radiusMd
+                color: replaceAllButton.pressed ? Theme.bgPressed
+                     : replaceAllButton.hovered ? Theme.bgHover : Theme.bgButton
+            }
             onClicked: replaceConfirm.open()
         }
     }
@@ -378,9 +546,14 @@ Rectangle {
     Popup {
         id: findFormatPopup
         objectName: "findFormatPopup"
-        anchors.centerIn: Overlay.overlay
-        width: Theme.space10 * 7 + Theme.space5
-        height: Math.min(root.height - Theme.space8 * 2, Theme.space10 * 12)
+        parent: root
+        modal: false
+        focus: true
+        readonly property real anchorRootY: formatButtonRow.y + formatButtonRow.height + 4
+        width: root.formatFloatWidth
+        height: root.formatFloatHeight(anchorRootY)
+        x: root.formatFloatX()
+        y: root.formatFloatY(anchorRootY, height)
         padding: Theme.space3
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -396,19 +569,29 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: Theme.space2
                 Text {
                     Layout.fillWidth: true
-                    text: qsTranslate("GlobalSearchWidget", "Format Conditions")
+                    text: root.findFormatLabel
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeCardTitle
                     font.weight: Font.DemiBold
                     color: Theme.textPrimary
+                    elide: Text.ElideRight
                 }
                 AppButton {
                     Layout.preferredHeight: Theme.controlHeightSm
                     text: qsTranslate("GlobalSearchWidget", "Clear")
                     variant: "secondary"
                     onClicked: MainWindow.clearSearchFindFormat()
+                }
+                IconButton {
+                    Layout.preferredWidth: Theme.controlHeightSm
+                    Layout.preferredHeight: Theme.controlHeightSm
+                    iconSource: "../assets/icons/close.svg"
+                    iconTint: Theme.textPrimary
+                    tip: qsTranslate("FloatDropPanel", "Close")
+                    onClicked: findFormatPopup.close()
                 }
             }
 
@@ -434,9 +617,14 @@ Rectangle {
     Popup {
         id: replaceFormatPopup
         objectName: "replaceFormatPopup"
-        anchors.centerIn: Overlay.overlay
-        width: Theme.space10 * 7 + Theme.space5
-        height: Math.min(root.height - Theme.space8 * 2, Theme.space10 * 12)
+        parent: root
+        modal: false
+        focus: true
+        readonly property real anchorRootY: formatButtonRow.y + formatButtonRow.height + 4
+        width: root.formatFloatWidth
+        height: root.formatFloatHeight(anchorRootY)
+        x: root.formatFloatX()
+        y: root.formatFloatY(anchorRootY, height)
         padding: Theme.space3
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -452,24 +640,43 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
-                AppComboBox {
-                    id: replaceModeCombo
+                spacing: Theme.space2
+                Text {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.controlHeightSm
-                    model: [
-                        qsTranslate("GlobalSearchWidget", "Patch Fields"),
-                        qsTranslate("GlobalSearchWidget", "Apply Base Style")
-                    ]
-                    currentIndex: MainWindow.searchReplaceMode
-                    onActivated: function(index) {
-                        MainWindow.setSearchReplaceMode(index)
-                    }
+                    text: root.replaceFormatLabel
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeCardTitle
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                    elide: Text.ElideRight
                 }
                 AppButton {
                     Layout.preferredHeight: Theme.controlHeightSm
                     text: qsTranslate("GlobalSearchWidget", "Clear")
                     variant: "secondary"
                     onClicked: MainWindow.clearSearchReplaceFormat()
+                }
+                IconButton {
+                    Layout.preferredWidth: Theme.controlHeightSm
+                    Layout.preferredHeight: Theme.controlHeightSm
+                    iconSource: "../assets/icons/close.svg"
+                    iconTint: Theme.textPrimary
+                    tip: qsTranslate("FloatDropPanel", "Close")
+                    onClicked: replaceFormatPopup.close()
+                }
+            }
+
+            AppComboBox {
+                id: replaceModeCombo
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.controlHeightSm
+                model: [
+                    qsTranslate("GlobalSearchWidget", "Patch Fields"),
+                    qsTranslate("GlobalSearchWidget", "Apply Base Style")
+                ]
+                currentIndex: MainWindow.searchReplaceMode
+                onActivated: function(index) {
+                    MainWindow.setSearchReplaceMode(index)
                 }
             }
 
@@ -480,6 +687,7 @@ Rectangle {
                 Layout.preferredHeight: Theme.controlHeightSm
                 visible: MainWindow.searchReplaceMode === 1
                 model: {
+                    root.styleListRevision
                     MainWindow.searchRevision
                     var styles = MainWindow.searchBaseStyles()
                     return styles.map(function(item) { return item.name })
@@ -514,7 +722,18 @@ Rectangle {
         id: replaceConfirm
         dialogTitle: qsTranslate("GlobalSearchWidget", "Replace All")
         message: qsTranslate("GlobalSearchWidget", "Replace all occurrences?")
+        confirmText: qsTranslate("ConfigPanel", "Yes")
+        cancelText: qsTranslate("ConfigPanel", "No")
         onConfirmed: MainWindow.replaceAllSearch()
+    }
+
+    ConfirmDialog {
+        id: rollbackConfirm
+        dialogTitle: qsTranslate("GlobalSearchWidget", "Undo This Replace")
+        message: qsTranslate("GlobalSearchWidget", "Roll back the last batch replace? All edits made after it will be discarded.")
+        confirmText: qsTranslate("ConfigPanel", "Yes")
+        cancelText: qsTranslate("ConfigPanel", "No")
+        onConfirmed: MainWindow.rollbackSearchReplace()
     }
 
     Connections {
@@ -528,6 +747,9 @@ Rectangle {
         function onSearchFocusChanged() {
             searchInput.forceActiveFocus()
             searchInput.selectAll()
+        }
+        function onProjectStylesChanged() {
+            root.styleListRevision += 1
         }
     }
 }

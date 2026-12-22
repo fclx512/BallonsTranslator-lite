@@ -145,7 +145,7 @@ ColumnLayout {
             id: filesList
             objectName: "modelFilesList"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, (Theme.controlHeight + Theme.space6) * 5)
+            Layout.preferredHeight: Math.min(contentHeight, (Theme.controlHeight + Theme.space6) * 5 + Theme.space1 * 4)
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
@@ -166,12 +166,17 @@ ColumnLayout {
 
                 width: ListView.view.width
                 height: Theme.controlHeight + Theme.space6
-                radius: Theme.radiusMd
-                color: Theme.bgRecessed
+                radius: Theme.radiusLg
+                color: rowHover.hovered ? Theme.bgHover : Theme.bgInput
                 border.width: 1
-                border.color: rowHover.hovered ? Theme.border : "transparent"
+                border.color: "transparent"
 
                 HoverHandler { id: rowHover }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: SettingsModels.setFileChecked(rowCard.stage, rowCard.key, !rowCard.checked)
+                }
 
                 RowLayout {
                     anchors.fill: parent
@@ -208,14 +213,15 @@ ColumnLayout {
                     }
 
                     Rectangle {
+                        id: badgePill
+                        property color toneColor: rowCard.tone === "warning" ? Theme.warning
+                                                : rowCard.tone === "accent" ? Theme.accent
+                                                : Theme.textMuted
                         Layout.alignment: Qt.AlignVCenter
-                        radius: Theme.radiusSm
-                        color: Theme.bgCard
-                        border.width: 1
-                        border.color: rowCard.tone === "warning" ? Theme.warning
-                                    : rowCard.tone === "accent" ? Theme.accent
-                                    : Theme.border
-                        implicitWidth: badgeText.implicitWidth + Theme.space3
+                        radius: height / 2
+                        color: Theme.withAlpha(toneColor, rowCard.tone === "muted" ? 0.08 : 0.12)
+                        border.width: 0
+                        implicitWidth: badgeText.implicitWidth + Theme.space4
                         implicitHeight: badgeText.implicitHeight + Theme.space1
 
                         Text {
@@ -225,9 +231,7 @@ ColumnLayout {
                             text: rowCard.badge
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeSmall
-                            color: rowCard.tone === "warning" ? Theme.warning
-                                 : rowCard.tone === "accent" ? Theme.accent
-                                 : Theme.textMuted
+                            color: badgePill.toneColor
                         }
                     }
                 }
@@ -262,25 +266,28 @@ ColumnLayout {
                 variant: "primary"
                 enabled: SettingsModels.canDownload
                 text: qsTranslate("ModelFilesSection", "Download")
-                tip: qsTranslate("ModelFilesSection", "Downloads the ticked models in the background; progress is printed in the terminal.")
+                tip: SettingsModels.downloadTip
                 onClicked: SettingsModels.downloadSelected()
             }
             AppButton {
                 objectName: "modelFilesCancelButton"
                 visible: SettingsModels.canCancel
                 text: qsTranslate("ModelFilesSection", "Cancel")
+                tip: SettingsModels.cancelTip
                 onClicked: SettingsModels.cancelSelected()
             }
             AppButton {
                 objectName: "modelFilesDeleteButton"
                 enabled: SettingsModels.canDelete
                 text: qsTranslate("ModelFilesSection", "Delete")
+                tip: SettingsModels.deleteTip
                 onClicked: SettingsModels.deleteSelected()
             }
             AppButton {
                 objectName: "modelFilesOpenButton"
                 enabled: SettingsModels.canOpenFolder
                 text: qsTranslate("ModelFilesSection", "Open folder")
+                tip: SettingsModels.openFolderTip
                 onClicked: SettingsModels.openSelectedFolder()
             }
             Item { Layout.fillWidth: true }

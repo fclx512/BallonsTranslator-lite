@@ -622,6 +622,10 @@ Module {
         Property { name: "canCancel"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
         Property { name: "canDelete"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
         Property { name: "canOpenFolder"; type: "bool"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "downloadTip"; type: "QString"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "cancelTip"; type: "QString"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "deleteTip"; type: "QString"; isReadonly: true; notify: "actionsChanged" }
+        Property { name: "openFolderTip"; type: "QString"; isReadonly: true; notify: "actionsChanged" }
         Property { name: "deleteConfirmTitle"; type: "QString"; isReadonly: true; notify: "filesChanged" }
         Property { name: "deleteConfirmText"; type: "QString"; isReadonly: true; notify: "filesChanged" }
         Signal { name: "loadModelOnDemandChanged" }
@@ -749,6 +753,10 @@ Module {
         Property { name: "ocrIntro"; type: "QString"; isReadonly: true; notify: "ocrIntroChanged" }
         Property { name: "inpaintIntro"; type: "QString"; isReadonly: true; notify: "inpaintIntroChanged" }
         Property { name: "translatorIntro"; type: "QString"; isReadonly: true; notify: "translatorIntroChanged" }
+        Property { name: "detectHelpNote"; type: "QString"; isReadonly: true; notify: "detectIntroChanged" }
+        Property { name: "ocrHelpNote"; type: "QString"; isReadonly: true; notify: "ocrIntroChanged" }
+        Property { name: "inpaintHelpNote"; type: "QString"; isReadonly: true; notify: "inpaintIntroChanged" }
+        Property { name: "translatorHelpNote"; type: "QString"; isReadonly: true; notify: "translatorIntroChanged" }
         Property { name: "translatorProfileIndex"; type: "int"; isReadonly: true; notify: "translatorProfileChanged" }
         Property { name: "translatorHasProfile"; type: "bool"; isReadonly: true; notify: "translatorProfileChanged" }
         Property { name: "ocrManageProfiles"; type: "bool"; isReadonly: true; notify: "ocrManageProfilesChanged" }
@@ -1075,6 +1083,8 @@ Module {
         Property { name: "currentIndex"; type: "int"; isReadonly: true; notify: "currentChanged" }
         Property { name: "currentHasMenu"; type: "bool"; isReadonly: true; notify: "currentChanged" }
         Property { name: "currentName"; type: "QString"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "currentDisplayName"; type: "QString"; isReadonly: true; notify: "currentChanged" }
+        Property { name: "triggerPlaceholder"; type: "QString"; isReadonly: true }
         Property { name: "currentTriggerDisplay"; type: "QString"; isReadonly: true; notify: "currentChanged" }
         Property { name: "currentStyleIndex"; type: "int"; isReadonly: true; notify: "currentChanged" }
         Property { name: "currentIsList"; type: "bool"; isReadonly: true; notify: "currentChanged" }

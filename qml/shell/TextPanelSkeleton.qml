@@ -32,8 +32,8 @@ Item {
     property bool showStylePresets: true
 
     // Currently focused row editor (ListView delegates are created per block).
-    property Item sourceEditor: null
-    property Item translationEditor: null
+    property var sourceEditor: null
+    property var translationEditor: null
 
     // Rail popups + legacy input assist.
     property string activeRailPanel: ""
@@ -312,142 +312,283 @@ Item {
     }
 
     function numberOptions(base, value) {
-        var options = base.slice()
+        var options = []
+        for (var i = 0; i < base.length; ++i) {
+            var item = String(Number(base[i]))
+            if (options.indexOf(item) < 0)
+                options.push(item)
+        }
         var text = String(Math.round(value * 100) / 100)
         if (options.indexOf(text) < 0)
             options.push(text)
         return options
     }
 
-    RowLayout {
-        anchors.fill: parent
-        spacing: 0
+    // Legacy format-row toggle (AlignmentChecker / QFontChecker): 30px cells,
+    // dark accent fill with a light glyph when checked.
+    component FormatIconButton: Item {
+        id: fmtButton
+        property string iconSource: ""
+        property bool checked: false
+        property bool grouped: false
+        property string tip: ""
+        signal clicked()
 
-        // Panel rail: symbol, convert | annotation, emphasis | transform,
-        // bubble, history (same order as TextPanel.__init__).
-        Item {
-            Layout.preferredWidth: root.railWidth
-            Layout.fillHeight: true
+        implicitWidth: grouped ? 30 : 31
+        implicitHeight: grouped ? 26 : 30
 
-            ColumnLayout {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.topMargin: Theme.space1
-                spacing: Theme.space1
-
-                IconButton {
-                    id: symbolRailButton
-                    objectName: "railSymbolButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_symbol.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "Soft Keyboard")
-                    checked: root.activeRailPanel === "symbol"
-                    checkable: false
-                    onClicked: root.openRailPanel("symbol", symbolRailButton)
-                }
-                IconButton {
-                    id: convertRailButton
-                    objectName: "railConvertButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_convert.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "Auto Symbol Conversion")
-                    checked: root.activeRailPanel === "convert"
-                    checkable: false
-                    onClicked: root.openRailPanel("convert", convertRailButton)
-                }
-                Item { Layout.preferredHeight: Theme.space3 }
-                IconButton {
-                    id: annotationRailButton
-                    objectName: "railAnnotationButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_annotation.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "Annotations")
-                    checked: root.activeRailPanel === "annotation"
-                    checkable: false
-                    onClicked: root.openRailPanel("annotation", annotationRailButton)
-                }
-                IconButton {
-                    id: emphasisRailButton
-                    objectName: "railEmphasisButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_emphasis.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "Emphasis Marks")
-                    checked: root.activeRailPanel === "emphasis"
-                    checkable: false
-                    onClicked: root.openRailPanel("emphasis", emphasisRailButton)
-                }
-                Item { Layout.preferredHeight: Theme.space3 }
-                IconButton {
-                    id: transformRailButton
-                    objectName: "railTransformButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_transform.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "Text Appearance: Effects and Transforms")
-                    checked: root.activeRailPanel === "effects" || root.activeRailPanel === "transform"
-                    checkable: false
-                    onClicked: root.openRailPanel("effects", transformRailButton)
-                }
-                IconButton {
-                    id: bubbleRailButton
-                    objectName: "railBubbleButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_bubble.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "Bubble")
-                    checked: root.activeRailPanel === "bubble"
-                    checkable: false
-                    onClicked: root.openRailPanel("bubble", bubbleRailButton)
-                }
-                IconButton {
-                    id: historyRailButton
-                    objectName: "railHistoryButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: root.railButton
-                    Layout.preferredHeight: root.railButton
-                    iconSource: Qt.resolvedUrl("assets/rail_history.svg")
-                    iconSize: Theme.space5
-                    tip: qsTranslate("FontFormatPanel", "History")
-                    checked: root.activeRailPanel === "history"
-                    checkable: false
-                    onClicked: root.openRailPanel("history", historyRailButton)
-                }
-                Item { Layout.fillHeight: true }
-            }
+        Rectangle {
+            anchors.fill: parent
+            color: fmtButton.checked ? Theme.accent : "transparent"
+            border.width: fmtButton.grouped ? 0 : 2
+            border.color: fmtButton.checked
+                          ? Theme.accent
+                          : (fmtHover.containsMouse ? Theme.accent : "transparent")
         }
+        Image {
+            id: fmtIcon
+            anchors.centerIn: parent
+            width: 16
+            height: 16
+            source: fmtButton.iconSource
+            sourceSize.width: 16
+            sourceSize.height: 16
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: fmtIcon
+            source: fmtIcon
+            colorization: 1.0
+            colorizationColor: fmtButton.checked
+                               ? Theme.inverseText : Theme.iconActive
+        }
+        MouseArea {
+            id: fmtHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: fmtButton.clicked()
+        }
+        ToolTip.visible: fmtButton.tip.length > 0 && fmtHover.containsMouse
+        ToolTip.text: fmtButton.tip
+        ToolTip.delay: 400
+    }
 
-        ColumnLayout {
+    // Legacy TextAreaStyleButton (+ / × circular preset buttons).
+    component PresetIconButton: Item {
+        id: presetButton
+        property string iconSource: ""
+        property bool destructive: false
+        property string tip: ""
+        signal clicked()
+
+        implicitWidth: 27
+        implicitHeight: 27
+
+        Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: presetHover.containsMouse
+                   ? (presetButton.destructive ? Theme.danger : Theme.bgHover)
+                   : Theme.bgCard
+        }
+        Image {
+            id: presetIcon
+            anchors.centerIn: parent
+            width: 14
+            height: 14
+            source: presetButton.iconSource
+            sourceSize.width: 14
+            sourceSize.height: 14
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: presetIcon
+            source: presetIcon
+            colorization: 1.0
+            colorizationColor: presetHover.containsMouse && presetButton.destructive
+                               ? Theme.inverseText : Theme.iconActive
+        }
+        MouseArea {
+            id: presetHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: presetButton.clicked()
+        }
+        ToolTip.visible: presetButton.tip.length > 0 && presetHover.containsMouse
+        ToolTip.text: presetButton.tip
+        ToolTip.delay: 400
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: Theme.space2
+
+        // ── Top row: left rail + format frame (legacy format_row) ─────
+        RowLayout {
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.topMargin: Theme.space1
-            Layout.bottomMargin: Theme.space1
-            Layout.leftMargin: Theme.space1
-            Layout.rightMargin: Theme.space1
-            spacing: Theme.space2
+            Layout.preferredHeight: formatFrame.implicitHeight
+            spacing: 0
+
+            // Panel rail: symbol, convert | annotation, emphasis | transform,
+            // bubble, history (same order as TextPanel.__init__).
+            Item {
+                Layout.preferredWidth: root.railWidth
+                Layout.preferredHeight: parent.height
+
+                ColumnLayout {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: Theme.space1 + Theme.spaceHalf
+                    spacing: Theme.space2
+
+                    IconButton {
+                        id: symbolRailButton
+                        objectName: "railSymbolButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_symbol.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "Soft Keyboard")
+                        checked: root.activeRailPanel === "symbol"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("symbol", symbolRailButton)
+                    }
+                    IconButton {
+                        id: convertRailButton
+                        objectName: "railConvertButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_convert.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "Auto Symbol Conversion")
+                        checked: root.activeRailPanel === "convert"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("convert", convertRailButton)
+                    }
+                    Item { Layout.preferredHeight: Theme.space1 }
+                    IconButton {
+                        id: annotationRailButton
+                        objectName: "railAnnotationButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_annotation.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "Annotations")
+                        checked: root.activeRailPanel === "annotation"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("annotation", annotationRailButton)
+                    }
+                    IconButton {
+                        id: emphasisRailButton
+                        objectName: "railEmphasisButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_emphasis.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "Emphasis Marks")
+                        checked: root.activeRailPanel === "emphasis"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("emphasis", emphasisRailButton)
+                    }
+                    Item { Layout.preferredHeight: Theme.space1 }
+                    IconButton {
+                        id: transformRailButton
+                        objectName: "railTransformButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_transform.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "Text Appearance: Effects and Transforms")
+                        checked: root.activeRailPanel === "effects" || root.activeRailPanel === "transform"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("effects", transformRailButton)
+                    }
+                    IconButton {
+                        id: bubbleRailButton
+                        objectName: "railBubbleButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_bubble.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "Bubble")
+                        checked: root.activeRailPanel === "bubble"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("bubble", bubbleRailButton)
+                    }
+                    IconButton {
+                        id: historyRailButton
+                        objectName: "railHistoryButton"
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: root.railButton
+                        Layout.preferredHeight: root.railButton
+                        iconSource: Qt.resolvedUrl("assets/rail_history.svg")
+                        iconSize: Theme.space5
+                        tip: qsTranslate("FontFormatPanel", "History")
+                        checked: root.activeRailPanel === "history"
+                        checkable: false
+                        outlineOnHover: true
+                        normalIconColor: Theme.textPrimary
+                        hoverIconColor: Theme.textPrimary
+                        checkedBackground: Theme.accent
+                        checkedBorderColor: Theme.accent
+                        checkedIconColor: Theme.inverseText
+                        onClicked: root.openRailPanel("history", historyRailButton)
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+            }
 
             // ── Format frame (FontFormatPanel skeleton) ──────────
             Rectangle {
                 id: formatFrame
                 Layout.fillWidth: true
-                Layout.preferredHeight: formatColumn.implicitHeight + 2 * Theme.space1
-                implicitHeight: formatColumn.implicitHeight + 2 * Theme.space1
+                Layout.preferredHeight: formatColumn.implicitHeight + 14
+                implicitHeight: formatColumn.implicitHeight + 14
                 color: Theme.bgCard
                 radius: Theme.radiusMd
                 border.width: 1
@@ -458,938 +599,986 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: Theme.space1
+                    anchors.leftMargin: 5
+                    anchors.rightMargin: 5
+                    anchors.topMargin: 5
                     spacing: Theme.space2
 
-                    // Zone A: style preset title capsule + new/clear/reset row.
+                    // Zone A: style preset title capsule + new/clear row.
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.space2
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            radius: Theme.radiusSm
-                            color: Theme.bgInput
-                            border.width: 1
-                            border.color: Theme.border
-
-                            Text {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.leftMargin: Theme.space2
-                                anchors.rightMargin: Theme.space2
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: MainWindow.formatPanelTitle
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
-                                color: Theme.textPrimary
-                                elide: Text.ElideRight
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.showStylePresets = !root.showStylePresets
-                            }
-                        }
-                        Shared.AppButton {
-                            objectName: "resetGlobalFormatButton"
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            text: qsTranslate("FontFormatPanel", "Reset")
-                            tip: qsTranslate("FontFormatPanel", "Reset the new-block default format")
-                            variant: "ghost"
-                            leftPadding: Theme.space2
-                            rightPadding: Theme.space2
-                            onClicked: MainWindow.resetGlobalFormat()
-                        }
-                    }
-
-                    ColumnLayout {
-                        visible: root.showStylePresets
-                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.max(20, titleLeft.implicitHeight)
                         spacing: Theme.space1
 
-                        RowLayout {
+                        ColumnLayout {
+                            id: titleLeft
                             Layout.fillWidth: true
-                            spacing: Theme.space1
+                            spacing: 0
 
-                            Shared.AppButton {
-                                objectName: "newStyleButton"
-                                Layout.preferredWidth: Theme.controlHeightSm
-                                Layout.preferredHeight: Theme.controlHeightSm
-                                leftPadding: 0
-                                rightPadding: 0
-                                text: "+"
-                                tip: qsTranslate("TextStylePresetPanel", "New Text Style")
-                                variant: "secondary"
-                                onClicked: MainWindow.addStylePreset()
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 20
+                                radius: Theme.radiusSm
+                                color: capsuleHover.containsMouse
+                                       ? Theme.accentSelected
+                                       : Qt.rgba(0.5, 0.5, 0.5, 0.08)
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: Theme.space1
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 2 * Theme.space1
+                                    text: MainWindow.formatPanelTitle
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSizeBody
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                }
+                                MouseArea {
+                                    id: capsuleHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.showStylePresets = !root.showStylePresets
+                                }
                             }
-                            Shared.AppButton {
-                                objectName: "clearStyleButton"
-                                Layout.preferredWidth: Theme.controlHeightSm
-                                Layout.preferredHeight: Theme.controlHeightSm
-                                leftPadding: 0
-                                rightPadding: 0
-                                text: "×"
-                                tip: qsTranslate("TextStylePresetPanel", "Remove All")
-                                variant: "secondary"
-                                onClicked: clearStylesConfirm.open()
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
 
-                        Flow {
-                            id: stylePresetFlow
-                            objectName: "stylePresetFlow"
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: childrenRect.height
-                            spacing: Theme.space1
+                            ColumnLayout {
+                                visible: root.showStylePresets
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 9
+                                Layout.rightMargin: 9
+                                Layout.topMargin: 9
+                                Layout.bottomMargin: 9
+                                spacing: Theme.space1
 
-                            Repeater {
-                                model: MainWindow.stylePresets
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
 
-                                Rectangle {
-                                    id: presetBadge
-                                    required property var modelData
-                                    width: presetRow.implicitWidth + Theme.space2
-                                    height: Theme.controlHeightSm
-                                    radius: Theme.radiusSm
-                                    color: presetBadge.modelData.active
-                                           ? Theme.accentSelected : Theme.bgInput
-                                    border.width: 1
-                                    border.color: presetBadge.modelData.active
-                                                  ? Theme.accent : Theme.border
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        z: -1
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: MainWindow.activateStylePreset(
-                                            presetBadge.modelData.index
-                                        )
+                                    PresetIconButton {
+                                        objectName: "newStyleButton"
+                                        iconSource: Qt.resolvedUrl("../assets/icons/add.svg")
+                                        tip: qsTranslate("TextStylePresetPanel", "New Text Style")
+                                        onClicked: MainWindow.addStylePreset()
                                     }
+                                    PresetIconButton {
+                                        objectName: "clearStyleButton"
+                                        iconSource: Qt.resolvedUrl("assets/titlebar_close.svg")
+                                        tip: qsTranslate("TextStylePresetPanel", "Remove All")
+                                        destructive: true
+                                        onClicked: clearStylesConfirm.open()
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
 
-                                    RowLayout {
-                                        id: presetRow
-                                        anchors.fill: parent
-                                        anchors.leftMargin: Theme.space1
-                                        anchors.rightMargin: Theme.space1
-                                        spacing: Theme.space1
+                                Flow {
+                                    id: stylePresetFlow
+                                    objectName: "stylePresetFlow"
+                                    visible: root.showStylePresets && childrenRect.height > 0
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: childrenRect.height
+                                    spacing: Theme.space1
+
+                                    Repeater {
+                                        model: MainWindow.stylePresets
 
                                         Rectangle {
-                                            Layout.preferredWidth: Theme.space3
-                                            Layout.preferredHeight: Theme.space3
-                                            radius: width / 2
-                                            color: presetBadge.modelData.color
+                                            id: presetBadge
+                                            required property var modelData
+                                            width: presetRow.implicitWidth + Theme.space2
+                                            height: Theme.controlHeightSm
+                                            radius: Theme.radiusSm
+                                            color: presetBadge.modelData.active
+                                                   ? Theme.accentSelected : Theme.bgInput
                                             border.width: 1
-                                            border.color: Theme.border
+                                            border.color: presetBadge.modelData.active
+                                                          ? Theme.accent : Theme.border
 
                                             MouseArea {
                                                 anchors.fill: parent
+                                                z: -1
                                                 cursorShape: Qt.PointingHandCursor
                                                 onClicked: MainWindow.activateStylePreset(
                                                     presetBadge.modelData.index
                                                 )
                                             }
-                                        }
-                                        TextInput {
-                                            objectName: "stylePresetName"
-                                            Layout.preferredWidth: Math.max(
-                                                Theme.space10,
-                                                String(presetBadge.modelData.name).length
-                                                    * Theme.fontSizeSmall + Theme.space2
-                                            )
-                                            Layout.preferredHeight: Theme.controlHeightSm - Theme.space1
-                                            verticalAlignment: TextInput.AlignVCenter
-                                            text: presetBadge.modelData.name
-                                            selectByMouse: true
-                                            clip: true
-                                            color: Theme.textPrimary
-                                            selectionColor: Theme.accent
-                                            selectedTextColor: Theme.inverseText
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            onEditingFinished: {
-                                                if (text !== presetBadge.modelData.name)
-                                                    MainWindow.renameStylePreset(
-                                                        presetBadge.modelData.index, text
-                                                    )
-                                            }
-                                            Keys.onReturnPressed: function(event) {
-                                                focus = false
-                                                event.accepted = true
-                                            }
-                                        }
-                                        Text {
-                                            text: "×"
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            color: Theme.textSecondary
-                                            MouseArea {
+
+                                            RowLayout {
+                                                id: presetRow
                                                 anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: MainWindow.deleteStylePreset(
-                                                    presetBadge.modelData.index
-                                                )
+                                                anchors.leftMargin: Theme.space1
+                                                anchors.rightMargin: Theme.space1
+                                                spacing: Theme.space1
+
+                                                Rectangle {
+                                                    Layout.preferredWidth: Theme.space3
+                                                    Layout.preferredHeight: Theme.space3
+                                                    radius: width / 2
+                                                    color: presetBadge.modelData.color
+                                                    border.width: 1
+                                                    border.color: Theme.border
+
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: MainWindow.activateStylePreset(
+                                                            presetBadge.modelData.index
+                                                        )
+                                                    }
+                                                }
+                                                TextInput {
+                                                    objectName: "stylePresetName"
+                                                    Layout.preferredWidth: Math.max(
+                                                        Theme.space10,
+                                                        String(presetBadge.modelData.name).length
+                                                            * Theme.fontSizeSmall + Theme.space2
+                                                    )
+                                                    Layout.preferredHeight: Theme.controlHeightSm - Theme.space1
+                                                    verticalAlignment: TextInput.AlignVCenter
+                                                    text: presetBadge.modelData.name
+                                                    selectByMouse: true
+                                                    clip: true
+                                                    color: Theme.textPrimary
+                                                    selectionColor: Theme.accent
+                                                    selectedTextColor: Theme.inverseText
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    onEditingFinished: {
+                                                        if (text !== presetBadge.modelData.name)
+                                                            MainWindow.renameStylePreset(
+                                                                presetBadge.modelData.index, text
+                                                            )
+                                                    }
+                                                    Keys.onReturnPressed: function(event) {
+                                                        focus = false
+                                                        event.accepted = true
+                                                    }
+                                                }
+                                                Text {
+                                                    text: "×"
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: Theme.textSecondary
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: MainWindow.deleteStylePreset(
+                                                            presetBadge.modelData.index
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+
+                        Shared.AppButton {
+                            objectName: "resetGlobalFormatButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 32
+                            leftPadding: Theme.space1
+                            rightPadding: Theme.space1
+                            text: qsTranslate("FontFormatPanel", "Reset")
+                            tip: qsTranslate("FontFormatPanel", "Reset the new-block default format")
+                            variant: "ghost"
+                            onClicked: MainWindow.resetGlobalFormat()
+                        }
                     }
 
-                    // Row 1: color | family | style
-                    RowLayout {
+                    // Zone B: basic options (flat rows, 30px high).
+                    ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.leftMargin: Theme.space1
+                        Layout.rightMargin: Theme.space1
+                        Layout.topMargin: Theme.space1
+                        Layout.bottomMargin: Theme.space1
                         spacing: Theme.space2
 
-                        Rectangle {
-                            objectName: "textColorSwatch"
-                            Layout.preferredWidth: Theme.space6
-                            Layout.preferredHeight: Theme.space6
-                            radius: Theme.radiusSm
-                            color: MainWindow.selectedTextColor
-                            border.width: 1
-                            border.color: Theme.border
+                        // Row 1: color | palette | family (3) | style (2)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            spacing: Theme.space2
 
-                            MouseArea {
-                                id: colorSwatchMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: colorDialog.open()
+                            Rectangle {
+                                objectName: "textColorSwatch"
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                Layout.alignment: Qt.AlignVCenter
+                                radius: Theme.radiusMd
+                                color: MainWindow.selectedTextColor
+                                border.width: 1
+                                border.color: Theme.border
+
+                                MouseArea {
+                                    id: colorSwatchMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: colorDialog.open()
+                                }
+                                ToolTip.visible: colorSwatchMouse.containsMouse
+                                ToolTip.text: qsTranslate("FontFormatPanel", "Change font color")
+                                ToolTip.delay: 400
                             }
-                            ToolTip.visible: colorSwatchMouse.containsMouse
-                            ToolTip.text: qsTranslate("FontFormatPanel", "Change font color")
-                            ToolTip.delay: 400
+
+                            Item {
+                                id: paletteButton
+                                objectName: "paletteButton"
+                                property string tip: qsTranslate("FontFormatPanel", "Colors and speakers…")
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 30
+                                Layout.alignment: Qt.AlignVCenter
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgButton
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "…"
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSizeBody
+                                    color: Theme.textPrimary
+                                }
+                                MouseArea {
+                                    id: paletteMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: MainWindow.triggerAction("workbench_fg_palette")
+                                }
+                                ToolTip.visible: paletteMouse.containsMouse
+                                ToolTip.text: paletteButton.tip
+                                ToolTip.delay: 400
+                            }
+
+                            Shared.AppComboBox {
+                                id: fontFamilyCombo
+                                objectName: "fontFamilyCombo"
+                                Layout.preferredWidth: 148
+                                Layout.preferredHeight: 28
+                                Layout.alignment: Qt.AlignVCenter
+                                textLeftPadding: Theme.space2
+                                textRightPadding: -10
+                                indicatorRightMargin: Theme.space1
+                                tip: qsTranslate("FontFormatPanel", "Font Family")
+                                font.pixelSize: 14
+                                model: {
+                                    var current = MainWindow.selectedFontFamily
+                                    var options = MainWindow.fontFamilyOptions()
+                                    if (current.length > 0 && options.indexOf(current) < 0)
+                                        options.unshift(current)
+                                    return options
+                                }
+                                currentIndex: Math.max(0, fontFamilyCombo.model.indexOf(MainWindow.selectedFontFamily))
+                                onActivated: function(index) {
+                                    MainWindow.setSelectedFontFamily(fontFamilyCombo.model[index])
+                                }
+                            }
+                            Shared.AppComboBox {
+                                id: styleCombo
+                                objectName: "fontStyleCombo"
+                                Layout.preferredWidth: 92
+                                Layout.preferredHeight: 30
+                                Layout.alignment: Qt.AlignVCenter
+                                textLeftPadding: Theme.space2
+                                textRightPadding: -Theme.space1
+                                indicatorRightMargin: Theme.space2
+                                tip: qsTranslate("FontFormatPanel", "Font Style")
+                                model: ["Regular", "Bold", "Italic"]
+                                currentIndex: MainWindow.selectedItalic ? 2
+                                             : (MainWindow.selectedBold ? 1 : 0)
+                                onActivated: function(index) {
+                                    if (index === 0) {
+                                        MainWindow.setSelectedBold(false)
+                                        MainWindow.setSelectedItalic(false)
+                                    } else if (index === 1) {
+                                        MainWindow.setSelectedBold(true)
+                                        MainWindow.setSelectedItalic(false)
+                                    } else {
+                                        MainWindow.setSelectedBold(false)
+                                        MainWindow.setSelectedItalic(true)
+                                    }
+                                }
+                            }
                         }
 
-                        Rectangle {
-                            objectName: "paletteButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space6
-                            radius: Theme.radiusSm
-                            color: "transparent"
-                            border.width: 1
-                            border.color: Theme.border
+                        // Row 2: align | strike/italic/underline | vertical/tcy/roman
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            spacing: Theme.space2
+
+                            Rectangle {
+                                Layout.preferredWidth: 94
+                                Layout.preferredHeight: 30
+                                color: "transparent"
+                                border.width: 2
+                                border.color: Theme.border
+
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.spaceHalf
+                                    spacing: 0
+
+                                    FormatIconButton {
+                                        objectName: "alignLeftButton"
+                                        grouped: true
+                                        iconSource: Qt.resolvedUrl("assets/fontfmt_alignl.svg")
+                                        checked: MainWindow.selectedAlignment === 0
+                                        onClicked: MainWindow.setSelectedAlignment(0)
+                                    }
+                                    FormatIconButton {
+                                        objectName: "alignCenterButton"
+                                        grouped: true
+                                        iconSource: Qt.resolvedUrl("assets/fontfmt_alignc.svg")
+                                        checked: MainWindow.selectedAlignment === 1
+                                        onClicked: MainWindow.setSelectedAlignment(1)
+                                    }
+                                    FormatIconButton {
+                                        objectName: "alignRightButton"
+                                        grouped: true
+                                        iconSource: Qt.resolvedUrl("assets/fontfmt_alignr.svg")
+                                        checked: MainWindow.selectedAlignment === 2
+                                        onClicked: MainWindow.setSelectedAlignment(2)
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 1
+                                Layout.preferredHeight: 16
+                                Layout.alignment: Qt.AlignVCenter
+                                color: Qt.rgba(0.5, 0.5, 0.5, 0.25)
+                            }
+                            Row {
+                                spacing: 0
+                                FormatIconButton {
+                                    objectName: "strikeoutButton"
+                                    iconSource: Qt.resolvedUrl("assets/fontfmt_strikeout.svg")
+                                    tip: qsTranslate("FormatGroupBtn", "Strike-through")
+                                    checked: MainWindow.selectedStrikeout
+                                    onClicked: MainWindow.setSelectedStrikeout(!MainWindow.selectedStrikeout)
+                                }
+                                FormatIconButton {
+                                    objectName: "italicButton"
+                                    iconSource: Qt.resolvedUrl("assets/fontfmt_italic.svg")
+                                    checked: MainWindow.selectedItalic
+                                    onClicked: MainWindow.setSelectedItalic(!MainWindow.selectedItalic)
+                                }
+                                FormatIconButton {
+                                    objectName: "underlineButton"
+                                    iconSource: Qt.resolvedUrl("assets/fontfmt_underline.svg")
+                                    checked: MainWindow.selectedUnderline
+                                    onClicked: MainWindow.setSelectedUnderline(!MainWindow.selectedUnderline)
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 1
+                                Layout.preferredHeight: 16
+                                Layout.alignment: Qt.AlignVCenter
+                                color: Qt.rgba(0.5, 0.5, 0.5, 0.25)
+                            }
+                            Row {
+                                spacing: 0
+                                FormatIconButton {
+                                    objectName: "verticalButton"
+                                    iconSource: Qt.resolvedUrl("assets/fontfmt_vertical.svg")
+                                    checked: MainWindow.selectedVertical
+                                    onClicked: MainWindow.setSelectedVertical(!MainWindow.selectedVertical)
+                                }
+                                FormatIconButton {
+                                    objectName: "tcyButton"
+                                    iconSource: Qt.resolvedUrl("assets/fontfmt_tate_chu_yoko.svg")
+                                    tip: qsTranslate("FontFormatPanel", "Combine the selected text into one upright vertical cell")
+                                    checked: MainWindow.selectedTcyEnabled
+                                    onClicked: root.toggleTcy()
+                                }
+                                FormatIconButton {
+                                    objectName: "romanAlignmentButton"
+                                    iconSource: Qt.resolvedUrl("assets/fontfmt_roman_alignment.svg")
+                                    tip: qsTranslate("FontFormatPanel", "Standard Vertical Roman Alignment")
+                                    checked: MainWindow.selectedRomanAlignment
+                                    onClicked: MainWindow.setSelectedRomanAlignment(!MainWindow.selectedRomanAlignment)
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        // Row 3: font size / line spacing / letter spacing
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            spacing: Theme.space2
+
+                            Shared.AppComboBox {
+                                id: fontSizeCombo
+                                objectName: "fontSizeCombo"
+                                Layout.preferredWidth: 70
+                                Layout.preferredHeight: 30
+                                Layout.alignment: Qt.AlignVCenter
+                                textLeftPadding: Theme.space1
+                                textRightPadding: -Theme.space2
+                                indicatorSize: Theme.iconSizeSm
+                                indicatorRightMargin: Theme.spaceHalf
+                                tip: qsTranslate("FontFormatPanel", "Change font size")
+                                font.pixelSize: Theme.fontSizeSmall
+                                model: root.numberOptions(
+                                    ["12", "16", "20", "24", "28", "32", "36", "42", "48", "56", "64"],
+                                    MainWindow.selectedFontSize
+                                )
+                                currentIndex: root.indexOfNumber(fontSizeCombo.model, MainWindow.selectedFontSize)
+                                onActivated: function(index) {
+                                    MainWindow.setSelectedFontSize(parseFloat(fontSizeCombo.model[index]))
+                                }
+                            }
+                            Item {
+                                id: lineSpacingDragHandle
+                                objectName: "lineSpacingLabel"
+                                Layout.preferredWidth: 25
+                                Layout.preferredHeight: 25
+                                Layout.alignment: Qt.AlignVCenter
+                                ToolTip.visible: lineSpacingDragMouse.containsMouse
+                                             && !lineSpacingDragMouse.pressed
+                                ToolTip.text: qsTranslate("FontFormatPanel", "Change line spacing")
+                                ToolTip.delay: 400
+
+                                Image {
+                                    id: lineSpacingIcon
+                                    anchors.centerIn: parent
+                                    source: Qt.resolvedUrl("assets/fontfmt_linespacing.svg")
+                                    sourceSize.width: 25
+                                    sourceSize.height: 25
+                                    visible: false
+                                }
+                                MultiEffect {
+                                    anchors.fill: lineSpacingIcon
+                                    source: lineSpacingIcon
+                                    colorization: 1.0
+                                    colorizationColor: Theme.iconActive
+                                }
+                                MouseArea {
+                                    id: lineSpacingDragMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    cursorShape: Qt.SizeVerCursor
+                                    property real startMouseY: 0
+                                    property real startValue: 0
+                                    onPressed: function(mouse) {
+                                        startMouseY = mouse.y
+                                        startValue = MainWindow.selectedLineSpacing
+                                        MainWindow.beginFormatSpacingDrag()
+                                    }
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed)
+                                            return
+                                        var value = Math.max(
+                                            0.1,
+                                            startValue + (startMouseY - mouse.y) * 0.01
+                                        )
+                                        MainWindow.previewSelectedSpacing(0, value)
+                                    }
+                                    onReleased: MainWindow.commitSelectedSpacing()
+                                    onCanceled: MainWindow.commitSelectedSpacing()
+                                }
+                            }
+                            Shared.AppComboBox {
+                                id: lineSpacingCombo
+                                objectName: "lineSpacingCombo"
+                                Layout.preferredWidth: 70
+                                Layout.preferredHeight: 30
+                                Layout.alignment: Qt.AlignVCenter
+                                textLeftPadding: Theme.space1
+                                textRightPadding: -Theme.space2
+                                indicatorSize: Theme.iconSizeSm
+                                indicatorRightMargin: Theme.spaceHalf
+                                tip: qsTranslate("FontFormatPanel", "Change line spacing")
+                                font.pixelSize: Theme.fontSizeSmall
+                                model: root.numberOptions(
+                                    ["1", "1.1", "1.2", "1.5", "2"],
+                                    MainWindow.selectedLineSpacing
+                                )
+                                currentIndex: root.indexOfNumber(lineSpacingCombo.model, MainWindow.selectedLineSpacing)
+                                onActivated: function(index) {
+                                    MainWindow.setSelectedLineSpacing(parseFloat(lineSpacingCombo.model[index]))
+                                }
+                            }
+                            Item {
+                                id: letterSpacingDragHandle
+                                objectName: "letterSpacingLabel"
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                Layout.alignment: Qt.AlignVCenter
+                                ToolTip.visible: letterSpacingDragMouse.containsMouse
+                                             && !letterSpacingDragMouse.pressed
+                                ToolTip.text: qsTranslate("FontFormatPanel", "Change letter spacing")
+                                ToolTip.delay: 400
+
+                                Image {
+                                    id: letterSpacingIcon
+                                    anchors.centerIn: parent
+                                    source: Qt.resolvedUrl("assets/fontfmt_letterspacing.svg")
+                                    sourceSize.width: 25
+                                    sourceSize.height: 25
+                                    visible: false
+                                }
+                                MultiEffect {
+                                    anchors.fill: letterSpacingIcon
+                                    source: letterSpacingIcon
+                                    colorization: 1.0
+                                    colorizationColor: Theme.iconActive
+                                }
+                                MouseArea {
+                                    id: letterSpacingDragMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    cursorShape: Qt.SizeHorCursor
+                                    property real startMouseX: 0
+                                    property real startValue: 0
+                                    onPressed: function(mouse) {
+                                        startMouseX = mouse.x
+                                        startValue = MainWindow.selectedLetterSpacing
+                                        MainWindow.beginFormatSpacingDrag()
+                                    }
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed)
+                                            return
+                                        var value = Math.max(
+                                            0.1,
+                                            startValue + (mouse.x - startMouseX) * 0.01
+                                        )
+                                        MainWindow.previewSelectedSpacing(1, value)
+                                    }
+                                    onReleased: MainWindow.commitSelectedSpacing()
+                                    onCanceled: MainWindow.commitSelectedSpacing()
+                                }
+                            }
+                            Shared.AppComboBox {
+                                id: letterSpacingCombo
+                                objectName: "letterSpacingCombo"
+                                Layout.preferredWidth: 70
+                                Layout.preferredHeight: 30
+                                Layout.alignment: Qt.AlignVCenter
+                                textLeftPadding: Theme.space1
+                                textRightPadding: -Theme.space2
+                                indicatorSize: Theme.iconSizeSm
+                                indicatorRightMargin: Theme.spaceHalf
+                                tip: qsTranslate("FontFormatPanel", "Change letter spacing")
+                                font.pixelSize: Theme.fontSizeSmall
+                                model: root.numberOptions(
+                                    ["0", "0.5", "1", "1.5", "2"],
+                                    MainWindow.selectedLetterSpacing
+                                )
+                                currentIndex: root.indexOfNumber(letterSpacingCombo.model, MainWindow.selectedLetterSpacing)
+                                onActivated: function(index) {
+                                    MainWindow.setSelectedLetterSpacing(parseFloat(letterSpacingCombo.model[index]))
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        // Row 4: line-spacing type + bubble constraint
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            spacing: Theme.space2
 
                             Text {
-                                anchors.centerIn: parent
-                                text: "…"
+                                Layout.preferredWidth: 48
+                                Layout.alignment: Qt.AlignVCenter
+                                text: qsTranslate("FontFormatPanel", "Line Spacing Type")
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
+                                font.pixelSize: Theme.fontSizeSmall
                                 color: Theme.textPrimary
                             }
-                            MouseArea {
-                                id: paletteMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: MainWindow.triggerAction("workbench_fg_palette")
-                            }
-                            ToolTip.visible: paletteMouse.containsMouse
-                            ToolTip.text: qsTranslate("FontFormatPanel", "Colors and speakers…")
-                            ToolTip.delay: 400
-                        }
-
-                        Shared.AppComboBox {
-                            id: fontFamilyCombo
-                            objectName: "fontFamilyCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            tip: qsTranslate("FontFormatPanel", "Font Family")
-                            model: {
-                                var current = MainWindow.selectedFontFamily
-                                var options = MainWindow.fontFamilyOptions()
-                                if (current.length > 0 && options.indexOf(current) < 0)
-                                    options.unshift(current)
-                                return options
-                            }
-                            currentIndex: Math.max(0, fontFamilyCombo.model.indexOf(MainWindow.selectedFontFamily))
-                            onActivated: function(index) {
-                                MainWindow.setSelectedFontFamily(fontFamilyCombo.model[index])
-                            }
-                        }
-                        Shared.AppComboBox {
-                            id: styleCombo
-                            objectName: "fontStyleCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            tip: qsTranslate("FontFormatPanel", "Font Style")
-                            model: ["Regular", "Bold", "Italic"]
-                            currentIndex: MainWindow.selectedItalic ? 2
-                                         : (MainWindow.selectedBold ? 1 : 0)
-                            onActivated: function(index) {
-                                if (index === 0) {
-                                    MainWindow.setSelectedBold(false)
-                                    MainWindow.setSelectedItalic(false)
-                                } else if (index === 1) {
-                                    MainWindow.setSelectedBold(true)
-                                    MainWindow.setSelectedItalic(false)
-                                } else {
-                                    MainWindow.setSelectedBold(false)
-                                    MainWindow.setSelectedItalic(true)
+                            Shared.AppComboBox {
+                                id: lineSpacingTypeCombo
+                                objectName: "lineSpacingTypeCombo"
+                                Layout.preferredWidth: 48
+                                Layout.preferredHeight: 24
+                                Layout.alignment: Qt.AlignVCenter
+                                textLeftPadding: Theme.space1
+                                textRightPadding: -Theme.space2
+                                indicatorSize: Theme.iconSizeSm
+                                indicatorRightMargin: Theme.spaceHalf
+                                tip: qsTranslate("FontFormatPanel", "Line spacing type")
+                                font.pixelSize: Theme.fontSizeSmall
+                                model: [
+                                    qsTranslate("FontFormatPanel", "Proportional"),
+                                    qsTranslate("FontFormatPanel", "Distance")
+                                ]
+                                currentIndex: MainWindow.selectedLineSpacingType
+                                onActivated: function(index) {
+                                    MainWindow.setSelectedLineSpacingType(index)
                                 }
+                            }
+                            Item { Layout.fillWidth: true }
+                            FormatIconButton {
+                                id: bubbleShapeButton
+                                objectName: "bubbleShapeButton"
+                                iconSource: Qt.resolvedUrl("assets/fontfmt_bubble_shape.svg")
+                                tip: qsTranslate("FontFormatPanel", "Wrap text along the bubble outline when on; turn off for rectangular wrapping")
+                                checked: root.activeRailPanel === "bubble"
+                                onClicked: root.openRailPanel("bubble", bubbleShapeButton)
                             }
                         }
                     }
 
-                    // Row 2: align | B I U S | vertical / tcy / roman
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Qt.rgba(0.5, 0.5, 0.5, 0.25)
+                    }
+
+                    // Appearance summary row (canvas overlays live in legacy for now)
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceHalf
+                        Layout.preferredHeight: 32
+                        Layout.leftMargin: 22
+                        Layout.rightMargin: 22
+                        spacing: 30
 
-                        IconButton {
-                            objectName: "alignLeftButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_alignl.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedAlignment === 0
-                            onClicked: MainWindow.setSelectedAlignment(0)
+                        Shared.AppButton {
+                            id: effectsSummaryButton
+                            objectName: "effectsSummaryButton"
+                            Layout.preferredWidth: 122
+                            Layout.preferredHeight: 32
+                            leftPadding: 6
+                            rightPadding: 6
+                            text: qsTranslate("FontFormatPanel", "Text Effects")
+                                  + " · " + MainWindow.effectsCountLabel
+                            variant: "secondary"
+                            selected: root.activeRailPanel === "effects"
+                            onClicked: root.openRailPanel("effects", effectsSummaryButton)
                         }
-                        IconButton {
-                            objectName: "alignCenterButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_alignc.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedAlignment === 1
-                            onClicked: MainWindow.setSelectedAlignment(1)
+                        Shared.AppButton {
+                            id: transformSummaryButton
+                            objectName: "transformSummaryButton"
+                            Layout.preferredWidth: 122
+                            Layout.preferredHeight: 32
+                            leftPadding: 6
+                            rightPadding: 6
+                            text: qsTranslate("FontFormatPanel", "Text Transform")
+                                  + " · " + MainWindow.transformsCountLabel
+                            variant: "secondary"
+                            selected: root.activeRailPanel === "transform"
+                            onClicked: root.openRailPanel("transform", transformSummaryButton)
                         }
-                        IconButton {
-                            objectName: "alignRightButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_alignr.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedAlignment === 2
-                            onClicked: MainWindow.setSelectedAlignment(2)
-                        }
+                    }
+                }
+            }
+        }
+
+        // ── Text edit frame (TextEditList skeleton) ─────────
+        Rectangle {
+            id: textEditFrame
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            color: Theme.bgCard
+            radius: Theme.radiusMd
+            border.width: 1
+            border.color: Theme.border
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 5
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    spacing: 0
+
+                    Item {
+                        id: sourceTab
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 28
+
                         Rectangle {
-                            Layout.preferredWidth: 1
-                            Layout.preferredHeight: Theme.iconSize
-                            color: Theme.border
+                            anchors.fill: parent
+                            color: root.showSource
+                                   ? Theme.accent
+                                   : (sourceTabMouse.containsMouse ? Theme.accentSelected : "transparent")
                         }
-                        IconButton {
-                            objectName: "boldButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_bold.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedBold
-                            onClicked: MainWindow.setSelectedBold(!MainWindow.selectedBold)
-                        }
-                        IconButton {
-                            objectName: "italicButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_italic.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedItalic
-                            onClicked: MainWindow.setSelectedItalic(!MainWindow.selectedItalic)
-                        }
-                        IconButton {
-                            objectName: "underlineButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_underline.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedUnderline
-                            onClicked: MainWindow.setSelectedUnderline(!MainWindow.selectedUnderline)
-                        }
-                        IconButton {
-                            objectName: "strikeoutButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_strikeout.svg")
-                            iconSize: Theme.iconSize
-                            tip: qsTranslate("FormatGroupBtn", "Strike-through")
-                            checked: MainWindow.selectedStrikeout
-                            onClicked: MainWindow.setSelectedStrikeout(!MainWindow.selectedStrikeout)
-                        }
-                        Rectangle {
-                            Layout.preferredWidth: 1
-                            Layout.preferredHeight: Theme.iconSize
-                            color: Theme.border
-                        }
-                        IconButton {
-                            objectName: "verticalButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_vertical.svg")
-                            iconSize: Theme.iconSize
-                            checked: MainWindow.selectedVertical
-                            onClicked: MainWindow.setSelectedVertical(!MainWindow.selectedVertical)
-                        }
-                        IconButton {
-                            objectName: "tcyButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_tate_chu_yoko.svg")
-                            iconSize: Theme.iconSize
-                            tip: qsTranslate("FontFormatPanel", "Combine the selected text into one upright vertical cell")
-                            checked: MainWindow.selectedTcyEnabled
-                            onClicked: root.toggleTcy()
-                        }
-                        IconButton {
-                            objectName: "romanAlignmentButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_roman_alignment.svg")
-                            iconSize: Theme.iconSize
-                            tip: qsTranslate("FontFormatPanel", "Standard Vertical Roman Alignment")
-                            checked: MainWindow.selectedRomanAlignment
-                            onClicked: MainWindow.setSelectedRomanAlignment(!MainWindow.selectedRomanAlignment)
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    // Row 3: font size / line spacing / letter spacing
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space2
-
-                        Shared.AppComboBox {
-                            id: fontSizeCombo
-                            objectName: "fontSizeCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            tip: qsTranslate("FontFormatPanel", "Change font size")
-                            model: root.numberOptions(
-                                ["12", "16", "20", "24", "28", "32", "36", "42", "48", "56", "64"],
-                                MainWindow.selectedFontSize
-                            )
-                            currentIndex: root.indexOfNumber(fontSizeCombo.model, MainWindow.selectedFontSize)
-                            onActivated: function(index) {
-                                MainWindow.setSelectedFontSize(parseFloat(fontSizeCombo.model[index]))
-                            }
-                        }
-                        Item {
-                            id: lineSpacingDragHandle
-                            objectName: "lineSpacingLabel"
-                            Layout.preferredWidth: Theme.space5
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            ToolTip.visible: lineSpacingDragMouse.containsMouse
-                                         && !lineSpacingDragMouse.pressed
-                            ToolTip.text: qsTranslate("FontFormatPanel", "Change line spacing")
-                            ToolTip.delay: 400
-
-                            Image {
-                                id: lineSpacingIcon
-                                anchors.centerIn: parent
-                                source: Qt.resolvedUrl("assets/fontfmt_linespacing.svg")
-                                sourceSize.width: Theme.iconSize
-                                sourceSize.height: Theme.iconSize
-                                visible: false
-                            }
-                            MultiEffect {
-                                anchors.fill: lineSpacingIcon
-                                source: lineSpacingIcon
-                                colorization: 1.0
-                                colorizationColor: Theme.iconNormal
-                            }
-                            MouseArea {
-                                id: lineSpacingDragMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                preventStealing: true
-                                cursorShape: Qt.SizeVerCursor
-                                property real startMouseY: 0
-                                property real startValue: 0
-                                onPressed: function(mouse) {
-                                    startMouseY = mouse.y
-                                    startValue = MainWindow.selectedLineSpacing
-                                    MainWindow.beginFormatSpacingDrag()
-                                }
-                                onPositionChanged: function(mouse) {
-                                    if (!pressed)
-                                        return
-                                    var value = Math.max(
-                                        0.1,
-                                        startValue + (startMouseY - mouse.y) * 0.01
-                                    )
-                                    MainWindow.previewSelectedSpacing(0, value)
-                                }
-                                onReleased: MainWindow.commitSelectedSpacing()
-                                onCanceled: MainWindow.commitSelectedSpacing()
-                            }
-                        }
-                        Shared.AppComboBox {
-                            id: lineSpacingCombo
-                            objectName: "lineSpacingCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            tip: qsTranslate("FontFormatPanel", "Change line spacing")
-                            model: root.numberOptions(
-                                ["0.8", "1.0", "1.2", "1.5", "1.8", "2.0"],
-                                MainWindow.selectedLineSpacing
-                            )
-                            currentIndex: root.indexOfNumber(lineSpacingCombo.model, MainWindow.selectedLineSpacing)
-                            onActivated: function(index) {
-                                MainWindow.setSelectedLineSpacing(parseFloat(lineSpacingCombo.model[index]))
-                            }
-                        }
-                        Item {
-                            id: letterSpacingDragHandle
-                            objectName: "letterSpacingLabel"
-                            Layout.preferredWidth: Theme.space5
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            ToolTip.visible: letterSpacingDragMouse.containsMouse
-                                         && !letterSpacingDragMouse.pressed
-                            ToolTip.text: qsTranslate("FontFormatPanel", "Change letter spacing")
-                            ToolTip.delay: 400
-
-                            Image {
-                                id: letterSpacingIcon
-                                anchors.centerIn: parent
-                                source: Qt.resolvedUrl("assets/fontfmt_letterspacing.svg")
-                                sourceSize.width: Theme.iconSize
-                                sourceSize.height: Theme.iconSize
-                                visible: false
-                            }
-                            MultiEffect {
-                                anchors.fill: letterSpacingIcon
-                                source: letterSpacingIcon
-                                colorization: 1.0
-                                colorizationColor: Theme.iconNormal
-                            }
-                            MouseArea {
-                                id: letterSpacingDragMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                preventStealing: true
-                                cursorShape: Qt.SizeHorCursor
-                                property real startMouseX: 0
-                                property real startValue: 0
-                                onPressed: function(mouse) {
-                                    startMouseX = mouse.x
-                                    startValue = MainWindow.selectedLetterSpacing
-                                    MainWindow.beginFormatSpacingDrag()
-                                }
-                                onPositionChanged: function(mouse) {
-                                    if (!pressed)
-                                        return
-                                    var value = Math.max(
-                                        0.1,
-                                        startValue + (mouse.x - startMouseX) * 0.01
-                                    )
-                                    MainWindow.previewSelectedSpacing(1, value)
-                                }
-                                onReleased: MainWindow.commitSelectedSpacing()
-                                onCanceled: MainWindow.commitSelectedSpacing()
-                            }
-                        }
-                        Shared.AppComboBox {
-                            id: letterSpacingCombo
-                            objectName: "letterSpacingCombo"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            tip: qsTranslate("FontFormatPanel", "Change letter spacing")
-                            model: root.numberOptions(
-                                ["0.8", "1.0", "1.15", "1.3", "1.5"],
-                                MainWindow.selectedLetterSpacing
-                            )
-                            currentIndex: root.indexOfNumber(letterSpacingCombo.model, MainWindow.selectedLetterSpacing)
-                            onActivated: function(index) {
-                                MainWindow.setSelectedLetterSpacing(parseFloat(letterSpacingCombo.model[index]))
-                            }
-                        }
-                    }
-
-                    // Row 4: line-spacing type + bubble constraint
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space2
-
                         Text {
-                            text: qsTranslate("FontFormatPanel", "Line Spacing Type")
+                            anchors.centerIn: parent
+                            text: qsTranslate("TextPanel", "Source")
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeBody
+                            color: root.showSource ? Theme.inverseText : Theme.textPrimary
                         }
-                        Shared.AppComboBox {
-                            id: lineSpacingTypeCombo
-                            objectName: "lineSpacingTypeCombo"
-                            Layout.preferredWidth: Theme.space10 * 3
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            tip: qsTranslate("FontFormatPanel", "Line spacing type")
-                            model: [
-                                qsTranslate("FontFormatPanel", "Proportional"),
-                                qsTranslate("FontFormatPanel", "Distance")
-                            ]
-                            currentIndex: MainWindow.selectedLineSpacingType
-                            onActivated: function(index) {
-                                MainWindow.setSelectedLineSpacingType(index)
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                        IconButton {
-                            id: bubbleShapeButton
-                    objectName: "bubbleShapeButton"
-                            Layout.preferredWidth: Theme.space5 + Theme.spaceHalf
-                            Layout.preferredHeight: Theme.space5 + Theme.spaceHalf
-                            iconSource: Qt.resolvedUrl("assets/fontfmt_bubble_shape.svg")
-                            iconSize: Theme.iconSize
-                            tip: qsTranslate("FontFormatPanel", "Wrap text along the bubble outline when on; turn off for rectangular wrapping")
-                            checked: root.activeRailPanel === "bubble"
-                            onClicked: root.openRailPanel("bubble", bubbleShapeButton)
+                        MouseArea {
+                            id: sourceTabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.showSource = !root.showSource
                         }
                     }
-
-                }
-            }
-
-            // Appearance summary row (canvas overlays live in legacy for now)
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.space2
-
-                Shared.AppButton {
-                    id: effectsSummaryButton
-                    objectName: "effectsSummaryButton"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.controlHeightSm
-                    text: qsTranslate("FontFormatPanel", "Text Effects")
-                          + " · " + MainWindow.effectsCountLabel
-                    variant: "secondary"
-                    selected: root.activeRailPanel === "effects"
-                    onClicked: root.openRailPanel("effects", effectsSummaryButton)
-                }
-                Shared.AppButton {
-                    id: transformSummaryButton
-                    objectName: "transformSummaryButton"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.controlHeightSm
-                    text: qsTranslate("FontFormatPanel", "Text Transform")
-                          + " · " + MainWindow.transformsCountLabel
-                    variant: "secondary"
-                    selected: root.activeRailPanel === "transform"
-                    onClicked: root.openRailPanel("transform", transformSummaryButton)
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Theme.border
-            }
-
-            // ── Text edit frame (TextEditList skeleton) ─────────
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                color: Theme.bgCard
-                radius: Theme.radiusMd
-                border.width: 1
-                border.color: Theme.border
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: Theme.space1
-                    spacing: Theme.space1
-
-                    RowLayout {
+                    Item {
+                        id: translationTab
                         Layout.fillWidth: true
-                        spacing: 0
+                        Layout.preferredHeight: 28
 
-                        Item {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Theme.controlHeightSm - Theme.spaceHalf
-
-                            Rectangle {
-                                anchors.fill: parent
-                                color: root.showSource ? Theme.accent : "transparent"
-                                radius: Theme.radiusSm
-                            }
-                            Text {
-                                anchors.centerIn: parent
-                                text: qsTranslate("TextPanel", "Source")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
-                                color: root.showSource ? Theme.inverseText : Theme.textPrimary
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.showSource = !root.showSource
-                            }
+                        Rectangle {
+                            anchors.fill: parent
+                            color: root.showTranslation
+                                   ? Theme.accent
+                                   : (translationTabMouse.containsMouse ? Theme.accentSelected : "transparent")
                         }
-                        Item {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Theme.controlHeightSm - Theme.spaceHalf
-
-                            Rectangle {
-                                anchors.fill: parent
-                                color: root.showTranslation ? Theme.accent : "transparent"
-                                radius: Theme.radiusSm
-                            }
-                            Text {
-                                anchors.centerIn: parent
-                                text: qsTranslate("TextPanel", "Translation")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
-                                color: root.showTranslation ? Theme.inverseText : Theme.textPrimary
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.showTranslation = !root.showTranslation
-                            }
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTranslate("TextPanel", "Translation")
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeBody
+                            color: root.showTranslation ? Theme.inverseText : Theme.textPrimary
+                        }
+                        MouseArea {
+                            id: translationTabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.showTranslation = !root.showTranslation
                         }
                     }
+                }
 
-                    ListView {
-                        id: blockListView
-                        objectName: "blockListView"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        model: Blocks
-                        spacing: Theme.space1
+                ListView {
+                    id: blockListView
+                    objectName: "blockListView"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: Blocks
+                    spacing: Theme.space2
 
-                        delegate: Rectangle {
-                            id: blockCard
-                            objectName: "blockCard"
-                            required property int index
-                            required property int blockId
-                            required property int order
-                            required property string sourceText
-                            required property string translationText
-                            required property bool selected
+                    delegate: Rectangle {
+                        id: blockCard
+                        objectName: "blockCard"
+                        required property int index
+                        required property int blockId
+                        required property int order
+                        required property string sourceText
+                        required property string translationText
+                        required property bool selected
 
-                            width: blockListView.width
-                            height: cardRow.implicitHeight + 2 * Theme.space1
-                            radius: Theme.radiusSm
-                            color: cardMouse.containsMouse && !blockCard.selected
-                                   ? Theme.bgHover : Theme.bgCard
-                            border.width: 1
-                            border.color: blockCard.selected ? Theme.accent : Theme.border
+                        width: blockListView.width - 2
+                        height: cardColumn.implicitHeight + 2 * Theme.spaceHalf
+                        radius: Theme.radiusMd
+                        color: blockCard.selected || cardMouse.containsMouse
+                               ? Theme.accentSelected : Theme.bgCard
+                        border.width: 1
+                        border.color: blockCard.selected ? Theme.accent : Theme.border
 
-                            Behavior on color {
-                                enabled: Theme.animationEnabled
-                                ColorAnimation { duration: Theme.motionFast }
+                        Behavior on color {
+                            enabled: Theme.animationEnabled
+                            ColorAnimation { duration: Theme.motionFast }
+                        }
+
+                        // Background click selects the block; row TextAreas
+                        // sit above it and receive their own editing clicks.
+                        MouseArea {
+                            id: cardMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: MainWindow.clickBlock(blockCard.blockId, false)
+                        }
+
+                        Rectangle {
+                            visible: blockCard.selected
+                            z: 2
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 4
+                            radius: 1
+                            color: Theme.accent
+                        }
+
+                        Item {
+                            id: dragArea
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.space1
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 22
+                            height: 26
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: String(blockCard.order)
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 13
+                                font.weight: Font.Bold
+                                color: Theme.textPrimary
                             }
+                        }
 
-                            // Background click selects the block; row TextAreas
-                            // sit above it and receive their own editing clicks.
-                            MouseArea {
-                                id: cardMouse
-                                anchors.fill: parent
+                        ColumnLayout {
+                            id: cardColumn
+                            anchors.left: parent.left
+                            anchors.leftMargin: 28
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.space1
+                            anchors.top: parent.top
+                            anchors.topMargin: Theme.spaceHalf
+                            spacing: Theme.spaceHalf
+
+                            TextArea {
+                                id: sourceArea
+                                objectName: "sourceTextEditor"
+                                property int blockId: blockCard.blockId
+                                visible: root.showSource
+                                Layout.fillWidth: true
+                                implicitHeight: Math.max(
+                                    45,
+                                    contentHeight + topPadding + bottomPadding
+                                )
+                                text: blockCard.sourceText
+                                wrapMode: TextEdit.Wrap
+                                selectByMouse: true
+                                persistentSelection: false
+                                clip: true
                                 hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: MainWindow.clickBlock(blockCard.blockId, false)
-                            }
-
-                            Rectangle {
-                                visible: blockCard.selected
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                anchors.topMargin: Theme.space1
-                                anchors.bottomMargin: Theme.space1
-                                anchors.leftMargin: Theme.spaceHalf
-                                width: Theme.space1
-                                radius: Theme.spaceHalf
-                                color: Theme.accent
-                            }
-
-                            RowLayout {
-                                id: cardRow
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.leftMargin: Theme.space2
-                                anchors.rightMargin: Theme.space1
-                                anchors.topMargin: Theme.space1
-                                spacing: Theme.space1
-
-                                // Legacy drag handle zone + index badge.
-                                Item {
-                                    Layout.preferredWidth: Theme.space4 + Theme.spaceHalf
-                                    Layout.fillHeight: true
-
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: Math.max(
-                                            Theme.space4 + Theme.spaceHalf,
-                                            orderBadge.implicitWidth + Theme.space1
-                                        )
-                                        height: Theme.space4 + Theme.spaceHalf
-                                        radius: Theme.radiusSm
-                                        color: Theme.bgButton
-                                        border.width: 1
-                                        border.color: Theme.border
-                                        Text {
-                                            id: orderBadge
-                                            anchors.centerIn: parent
-                                            text: String(blockCard.order)
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.fontSizeSmall - Theme.spaceHalf
-                                            font.weight: Font.DemiBold
-                                            color: Theme.textSecondary
-                                        }
+                                leftPadding: Theme.space1
+                                rightPadding: Theme.space1
+                                topPadding: Theme.spaceHalf
+                                bottomPadding: Theme.spaceHalf
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 17
+                                color: Theme.textPrimary
+                                selectionColor: Theme.accent
+                                selectedTextColor: Theme.inverseText
+                                background: Rectangle {
+                                    radius: Theme.radiusMd
+                                    color: Theme.bgRecessed
+                                    border.width: 1
+                                    border.color: sourceArea.activeFocus || sourceArea.hovered
+                                                  ? Theme.accent
+                                                  : Qt.rgba(0.5, 0.5, 0.5, 0.2)
+                                }
+                                onActiveFocusChanged: {
+                                    if (activeFocus) {
+                                        root.sourceEditor = sourceArea
+                                        root.lastFocusedTarget = "source"
+                                        MainWindow.clickBlock(blockCard.blockId, false)
+                                        root.captureEditorSelection()
+                                        root.syncSoftKeyboardFor("source")
                                     }
                                 }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.space1
-
-                                    TextArea {
-                                        id: sourceArea
-                                        objectName: "sourceTextEditor"
-                                        property int blockId: blockCard.blockId
-                                        visible: root.showSource
-                                        Layout.fillWidth: true
-                                        implicitHeight: Math.max(
-                                            45,
-                                            contentHeight + topPadding + bottomPadding
-                                        )
-                                        text: blockCard.sourceText
-                                        wrapMode: TextEdit.Wrap
-                                        selectByMouse: true
-                                        persistentSelection: false
-                                        clip: true
-                                        leftPadding: Theme.space2
-                                        rightPadding: Theme.space2
-                                        topPadding: Theme.space1
-                                        bottomPadding: Theme.space1
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSizeBody
-                                        color: Theme.textPrimary
-                                        selectionColor: Theme.accent
-                                        selectedTextColor: Theme.inverseText
-                                        background: Rectangle {
-                                            radius: Theme.radiusSm
-                                            color: Theme.bgInput
-                                            border.width: 1
-                                            border.color: sourceArea.activeFocus
-                                                          ? Theme.accent : Theme.border
-                                        }
-                                        onActiveFocusChanged: {
-                                            if (activeFocus) {
-                                                root.sourceEditor = sourceArea
-                                                root.lastFocusedTarget = "source"
-                                                MainWindow.clickBlock(blockCard.blockId, false)
-                                                root.captureEditorSelection()
-                                                root.syncSoftKeyboardFor("source")
-                                            }
-                                        }
-                                        TapHandler {
-                                            onTapped: {
-                                                root.sourceEditor = sourceArea
-                                                root.lastFocusedTarget = "source"
-                                                root.captureEditorSelection()
-                                                root.syncSoftKeyboardFor("source")
-                                            }
-                                        }
-                                        onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
-                                        onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
-                                        onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
-                                        onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
-                                        onTextChanged: {
-                                            if (text !== blockCard.sourceText) {
-                                                var nextText = text
-                                                if (root.symbolConvertEnabled && sourceArea.activeFocus)
-                                                    nextText = panelOps.convertSymbols(nextText)
-                                                MainWindow.setBlockSourceText(
-                                                    blockCard.blockId, nextText
-                                                )
-                                            }
-                                        }
+                                TapHandler {
+                                    onTapped: {
+                                        root.sourceEditor = sourceArea
+                                        root.lastFocusedTarget = "source"
+                                        root.captureEditorSelection()
+                                        root.syncSoftKeyboardFor("source")
                                     }
-
-                                    TextArea {
-                                        id: translationArea
-                                        objectName: "translationTextEditor"
-                                        property int blockId: blockCard.blockId
-                                        visible: root.showTranslation
-                                        Layout.fillWidth: true
-                                        implicitHeight: Math.max(
-                                            45,
-                                            contentHeight + topPadding + bottomPadding
+                                }
+                                onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
+                                onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
+                                onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
+                                onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
+                                onTextChanged: {
+                                    if (text !== blockCard.sourceText) {
+                                        var nextText = text
+                                        if (root.symbolConvertEnabled && sourceArea.activeFocus)
+                                            nextText = panelOps.convertSymbols(nextText)
+                                        MainWindow.setBlockSourceText(
+                                            blockCard.blockId, nextText
                                         )
-                                        text: blockCard.translationText
-                                        wrapMode: TextEdit.Wrap
-                                        selectByMouse: true
-                                        persistentSelection: false
-                                        clip: true
-                                        leftPadding: Theme.space2
-                                        rightPadding: Theme.space2
-                                        topPadding: Theme.space1
-                                        bottomPadding: Theme.space1
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSizeBody
-                                        color: Theme.textPrimary
-                                        selectionColor: Theme.accent
-                                        selectedTextColor: Theme.inverseText
-                                        background: Rectangle {
-                                            radius: Theme.radiusSm
-                                            color: Theme.bgInput
-                                            border.width: 1
-                                            border.color: translationArea.activeFocus
-                                                          ? Theme.accent : Theme.border
-                                        }
-                                        onActiveFocusChanged: {
-                                            if (activeFocus) {
-                                                root.translationEditor = translationArea
-                                                root.lastFocusedTarget = "translation"
-                                                MainWindow.clickBlock(blockCard.blockId, false)
-                                                root.captureEditorSelection()
-                                                root.syncSoftKeyboardFor("translation")
-                                            }
-                                        }
-                                        TapHandler {
-                                            onTapped: {
-                                                root.translationEditor = translationArea
-                                                root.lastFocusedTarget = "translation"
-                                                root.captureEditorSelection()
-                                                root.syncSoftKeyboardFor("translation")
-                                            }
-                                        }
-                                        onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
-                                        onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
-                                        onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
-                                        onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
-                                        onTextChanged: {
-                                            if (text !== blockCard.translationText) {
-                                                var nextText = text
-                                                if (root.symbolConvertEnabled && translationArea.activeFocus)
-                                                    nextText = panelOps.convertSymbols(nextText)
-                                                MainWindow.setBlockTranslationText(
-                                                    blockCard.blockId, nextText
-                                                )
-                                            }
-                                        }
+                                    }
+                                }
+                            }
+
+                            TextArea {
+                                id: translationArea
+                                objectName: "translationTextEditor"
+                                property int blockId: blockCard.blockId
+                                visible: root.showTranslation
+                                Layout.fillWidth: true
+                                implicitHeight: Math.max(
+                                    45,
+                                    contentHeight + topPadding + bottomPadding
+                                )
+                                text: blockCard.translationText
+                                wrapMode: TextEdit.Wrap
+                                selectByMouse: true
+                                persistentSelection: false
+                                clip: true
+                                hoverEnabled: true
+                                leftPadding: Theme.space1
+                                rightPadding: Theme.space1
+                                topPadding: Theme.spaceHalf
+                                bottomPadding: Theme.spaceHalf
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 17
+                                color: Theme.textPrimary
+                                selectionColor: Theme.accent
+                                selectedTextColor: Theme.inverseText
+                                background: Rectangle {
+                                    radius: Theme.radiusMd
+                                    color: Theme.bgButton
+                                    border.width: 1
+                                    border.color: translationArea.activeFocus || translationArea.hovered
+                                                  ? Theme.accent
+                                                  : Qt.rgba(0.5, 0.5, 0.5, 0.2)
+                                }
+                                onActiveFocusChanged: {
+                                    if (activeFocus) {
+                                        root.translationEditor = translationArea
+                                        root.lastFocusedTarget = "translation"
+                                        MainWindow.clickBlock(blockCard.blockId, false)
+                                        root.captureEditorSelection()
+                                        root.syncSoftKeyboardFor("translation")
+                                    }
+                                }
+                                TapHandler {
+                                    onTapped: {
+                                        root.translationEditor = translationArea
+                                        root.lastFocusedTarget = "translation"
+                                        root.captureEditorSelection()
+                                        root.syncSoftKeyboardFor("translation")
+                                    }
+                                }
+                                onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
+                                onSelectionStartChanged: if (activeFocus) root.captureEditorSelection()
+                                onSelectionEndChanged: if (activeFocus) root.captureEditorSelection()
+                                onSelectedTextChanged: if (activeFocus) root.captureEditorSelection()
+                                onTextChanged: {
+                                    if (text !== blockCard.translationText) {
+                                        var nextText = text
+                                        if (root.symbolConvertEnabled && translationArea.activeFocus)
+                                            nextText = panelOps.convertSymbols(nextText)
+                                        MainWindow.setBlockTranslationText(
+                                            blockCard.blockId, nextText
+                                        )
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        visible: blockListView.count === 0
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        text: qsTranslate("MainWindow", "No text blocks on current page")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textMuted
-                        wrapMode: Text.Wrap
-                    }
+                Text {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: blockListView.count === 0
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: qsTranslate("MainWindow", "No text blocks on current page")
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.textMuted
+                    wrapMode: Text.Wrap
                 }
             }
-
         }
     }
     TextPanelOps {

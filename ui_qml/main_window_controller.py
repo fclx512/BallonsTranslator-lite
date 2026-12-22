@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace as dataclass_replace
@@ -36,6 +37,7 @@ from PySide6.QtCore import (
     QAbstractListModel,
     QBuffer,
     QCoreApplication,
+    QEvent,
     QIODevice,
     QModelIndex,
     QObject,
@@ -50,11 +52,14 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
+    QCursor,
     QColor,
     QFont,
     QFontMetricsF,
+    QGuiApplication,
     QImage,
     QImageReader,
+    QKeySequence,
     QPainter,
     QPainterPath,
     QPen,
@@ -96,7 +101,8 @@ from utils.text_effects import (
 )
 from utils.text_normalize import normalize_softbreaks
 
-from . import global_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
+from . import global_styles_qml, project_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
+from .batch_versions import BatchVersionStore as QmlBatchVersionStore
 from .block_format_bubble import (
     BubbleShape,
     BubbleStyle,
@@ -118,6 +124,10 @@ from .block_text_renderer import paint_block_text_image
 from .inpaint_bridge import InpaintBridge
 from .project_styles_mixin import ProjectStylesMixin
 from .region_redetect_bridge import RegionRedetectBridge
+from .settings_quickmenus import _CATALOG as _PIE_COMMAND_CATALOG
+from .settings_quickmenus import _display_name as _pie_menu_display_name
+from .settings_quickmenus import _normalize_menu as _normalize_pie_menu
+from .settings_shortcuts import _DEFAULT_SHORTCUTS, default_keys_for
 from .tcy_html import auto_tcy_plain_text, auto_tcy_rich_text
 from .theme_bridge import ThemeBridge
 
@@ -1349,6 +1359,7 @@ class TextBlockModel(QAbstractListModel):
     TextOverflowRole = int(Qt.ItemDataRole.UserRole) + 13
     RenderWRole = int(Qt.ItemDataRole.UserRole) + 14
     RenderHRole = int(Qt.ItemDataRole.UserRole) + 15
+    OutlineNodesRole = int(Qt.ItemDataRole.UserRole) + 16
 
     def __init__(self, controller: "MainWindowController"):
         super().__init__(controller)
@@ -1372,6 +1383,7 @@ class TextBlockModel(QAbstractListModel):
             self.TextOverflowRole,
             self.RenderWRole,
             self.RenderHRole,
+            self.OutlineNodesRole,
         ]
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -1394,6 +1406,7 @@ class TextBlockModel(QAbstractListModel):
             self.TextOverflowRole: b"textOverflows",
             self.RenderWRole: b"textRenderW",
             self.RenderHRole: b"textRenderH",
+            self.OutlineNodesRole: b"outlineNodes",
         }
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
@@ -1437,6 +1450,14 @@ class TextBlockModel(QAbstractListModel):
             if role == self.RenderWRole:
                 return float(render_w)
             return float(render_h)
+        if role == self.OutlineNodesRole:
+            # Mirror legacy ui/text_engine/item.py::_paint_ui_guide: only an
+            # active bubble flow constraint (bubble_layout + bubble_shape)
+            # replaces the rectangular block outline with the cubic contour.
+            shape = blk.bubble_shape if blk.bubble_layout else None
+            if shape is None:
+                return []
+            return [[float(v) for v in node] for node in shape.nodes]
         return None
 
     def set_blocks(self, blocks: list[BlockRecord]) -> None:
@@ -1603,6 +1624,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     maskChanged = Signal()
     searchChanged = Signal()
     searchFocusChanged = Signal()
+    searchRollbackChanged = Signal()
     paletteChanged = Signal()
     colorSampleChanged = Signal()
     translationPrepChanged = Signal()
@@ -1616,6 +1638,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
     inpaintHistoryChanged = Signal()
     inpaintStateChanged = Signal()
     stylePresetsChanged = Signal()
+    shortcutsChanged = Signal()
+    pieMenuChanged = Signal()
+    pieMenusChanged = Signal()
 
     def __init__(
         self,
@@ -1668,7 +1693,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._paint_mode = False
         else:
             self._paint_mode = bool(getattr(pcfg, "imgtrans_paintmode", False))
-        self._text_block_mode = bool(getattr(pcfg, "imgtrans_textblock", True))
+        # Legacy MainWindow's bottom-bar text-block checkbox starts unchecked
+        # and setTextEditMode() syncs the canvas guide from it, so text-block
+        # outlines start off (the saved pcfg flag is not restored until a
+        # page save/reload runs restore_interface()).
+        self._text_block_mode = False
         self._redetect_mode = False
         self._redetect_running = False
         self._redetect_job_serial = 0
@@ -1729,6 +1758,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._search_revision = 0
         self._search_scope = "global"
         self._search_focus_revision = 0
+        # Batch replace rollback state (pre-replace snapshot in .bt_batch_backup).
+        self._search_replace_version_seq: int | None = None
+        self._search_replace_block_count = 0
+        self._search_replace_page_count = 0
         # Palette (project JSON fg_palette/fg_palette_seq) & sampling state.
         self._fg_palette: list[dict] = []
         self._fg_palette_seq = 0
@@ -1776,6 +1809,23 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._display_lang = str(getattr(pcfg, "display_lang", "English"))
         self._recent = [str(p) for p in list(getattr(pcfg, "recent_proj_list", []) or [])]
 
+        # Dynamic shortcuts / quick-menu runtime state (QML main window).
+        self._settings_controller = None
+        self._window = None
+        self._canvas_item = None
+        self._event_filter_installed = False
+        self._inline_editing = False
+        self._pie_state = "hidden"
+        self._pie_token = 0
+        self._pie_menu_index = -1
+        self._pie_payload: dict = {}
+        self._pie_anchor_x = 0.0
+        self._pie_anchor_y = 0.0
+        self._pie_started = 0.0
+        self._pie_hold_key = -1
+        self._pie_hover_cmd = ""
+        self._pie_menus_revision = 0
+
         self._pages_model = PageListModel(self)
         self._blocks_model = TextBlockModel(self)
 
@@ -1788,6 +1838,601 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @property
     def blocks_model(self) -> TextBlockModel:
         return self._blocks_model
+
+    # ── runtime hooks: dynamic shortcuts + quick menus ────────
+
+    def attach_window(self, window) -> None:
+        """Bind the QML main window for pie-menu cursor/focus routing."""
+        self._window = window
+        self._canvas_item = None
+        app = QGuiApplication.instance()
+        if app is not None and not self._event_filter_installed:
+            app.installEventFilter(self)
+            self._event_filter_installed = True
+            try:
+                app.applicationStateChanged.connect(self._on_app_state_changed)
+            except Exception:
+                pass
+        if window is not None:
+            try:
+                window.activeChanged.connect(self._on_window_active_changed)
+            except Exception:
+                pass
+
+    def attach_settings(self, settings) -> None:
+        """Expose the shared QML Settings controller for toggle commands."""
+        self._settings_controller = settings
+
+    def _on_app_state_changed(self, state) -> None:
+        if state != Qt.ApplicationState.ApplicationActive:
+            self.cancelPieMenu()
+
+    def _on_window_active_changed(self) -> None:
+        if self._window is not None and not self._window.isActive():
+            self.cancelPieMenu()
+
+    # ── dynamic shortcuts ─────────────────────────────────────
+
+    def _compute_shortcut_map(self) -> dict[str, list[str]]:
+        shortcuts = getattr(pcfg, "shortcuts", None)
+        if not isinstance(shortcuts, dict):
+            shortcuts = {}
+        action_ids = set(_DEFAULT_SHORTCUTS.keys())
+        action_ids.update(str(key) for key in shortcuts.keys())
+        mapping: dict[str, list[str]] = {}
+        for action_id in sorted(action_ids):
+            if action_id in shortcuts:
+                keys = shortcuts[action_id]
+                if not isinstance(keys, list):
+                    keys = [keys] if keys else []
+                mapping[action_id] = [
+                    key for key in keys if isinstance(key, str) and key
+                ]
+            else:
+                mapping[action_id] = list(default_keys_for(action_id))
+        return mapping
+
+    @Property("QVariantMap", notify=shortcutsChanged)
+    def shortcutMap(self):
+        return self._compute_shortcut_map()
+
+    @Slot(str, result="QVariantList")
+    def shortcutKeys(self, action_id: str):
+        return list(self._compute_shortcut_map().get(str(action_id), []))
+
+    @Slot()
+    def refreshShortcuts(self) -> None:
+        self.shortcutsChanged.emit()
+
+    @Slot()
+    def onTextRenderConfigChanged(self) -> None:
+        """Invalidate block textures after typesetting config changes."""
+        self._invalidate_text_texture()
+        self._blocks_model.notify_all()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+
+    @Slot(bool)
+    def setInlineEditing(self, editing: bool) -> None:
+        self._inline_editing = bool(editing)
+
+    # ── quick menu (pie/ring) runtime ─────────────────────────
+
+    @Property(int, notify=pieMenusChanged)
+    def pieMenuRevision(self) -> int:
+        return self._pie_menus_revision
+
+    @Slot()
+    def refreshPieMenus(self) -> None:
+        self._pie_menus_revision += 1
+        self.pieMenusChanged.emit()
+
+    @Property(str, notify=pieMenuChanged)
+    def pieMenuState(self) -> str:
+        return self._pie_state
+
+    @Property("QVariantMap", notify=pieMenuChanged)
+    def pieMenuData(self):
+        if self._pie_state == "hidden" or not self._pie_payload:
+            return {"state": "hidden"}
+        data = dict(self._pie_payload)
+        data["state"] = self._pie_state
+        data["anchorX"] = float(self._pie_anchor_x)
+        data["anchorY"] = float(self._pie_anchor_y)
+        return data
+
+    @Slot(str)
+    def setPieMenuHover(self, cmd_id: str) -> None:
+        self._pie_hover_cmd = (
+            str(cmd_id or "") if self._pie_state != "hidden" else ""
+        )
+
+    @Slot()
+    def cancelPieMenu(self) -> None:
+        if self._pie_state == "hidden":
+            return
+        self._close_pie_menu()
+
+    @Slot(str, result=bool)
+    def activatePieCommand(self, cmd_id: str) -> bool:
+        cmd = str(cmd_id or "")
+        if self._pie_state != "pin" or not cmd:
+            return False
+        if not self._pie_command_in_payload(cmd) or not self._pie_command_enabled(cmd):
+            self._close_pie_menu()
+            return False
+        self._close_pie_menu()
+        return self._execute_pie_command(cmd)
+
+    @staticmethod
+    def _event_key_value(key) -> int:
+        try:
+            return int(getattr(key, "value", key))
+        except Exception:
+            return -1
+
+    @classmethod
+    def _event_key_sequence(cls, key, mods) -> str:
+        try:
+            key_value = cls._event_key_value(key)
+            mod_value = int(getattr(mods, "value", mods))
+            if key_value < 0:
+                return ""
+            return QKeySequence(key_value | mod_value).toString(
+                QKeySequence.SequenceFormat.PortableText
+            )
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _effective_pie_menus() -> list[dict]:
+        raw = getattr(pcfg, "pie_menus", None) or []
+        if not isinstance(raw, list):
+            return []
+        return [_normalize_pie_menu(item) for item in raw]
+
+    def _pie_menu_for_event(self, key, mods):
+        seq = self._event_key_sequence(key, mods)
+        if not seq:
+            return -1, None
+        for index, menu in enumerate(self._effective_pie_menus()):
+            trigger = str(menu.get("trigger") or "")
+            if not trigger:
+                continue
+            try:
+                norm = QKeySequence(trigger).toString(
+                    QKeySequence.SequenceFormat.PortableText
+                )
+            except Exception:
+                norm = trigger
+            if norm == seq:
+                return index, menu
+        return -1, None
+
+    def _find_canvas_item(self):
+        if self._canvas_item is not None:
+            try:
+                self._canvas_item.objectName()
+                return self._canvas_item
+            except RuntimeError:
+                self._canvas_item = None
+        window = self._window
+        if window is None:
+            return None
+        try:
+            root = window.contentItem()
+        except Exception:
+            return None
+        if root is None:
+            return None
+        queue = [root]
+        index = 0
+        while index < len(queue):
+            item = queue[index]
+            index += 1
+            try:
+                name = item.objectName()
+            except Exception:
+                name = ""
+            if name == "canvasView":
+                self._canvas_item = item
+                return item
+            try:
+                queue.extend(item.childItems())
+            except Exception:
+                pass
+        return None
+
+    def _cursor_on_canvas(self) -> bool:
+        item = self._find_canvas_item()
+        if item is None:
+            return False
+        try:
+            if not item.isVisible():
+                return False
+            width = float(item.width())
+            height = float(item.height())
+            if width <= 0 or height <= 0:
+                return False
+            origin = item.mapToGlobal(QPointF(0.0, 0.0))
+        except Exception:
+            return False
+        cursor = QCursor.pos()
+        return (
+            origin.x() <= cursor.x() <= origin.x() + width
+            and origin.y() <= cursor.y() <= origin.y() + height
+        )
+
+    def _watched_in_main(self, watched) -> bool:
+        window = self._window
+        if window is None:
+            return False
+        if watched is window:
+            return True
+        try:
+            if hasattr(watched, "window") and watched.window() is window:
+                return True
+        except Exception:
+            pass
+        try:
+            if isinstance(watched, QObject):
+                obj = watched
+                guard = 0
+                while obj is not None and guard < 64:
+                    if obj is window:
+                        return True
+                    obj = obj.parent()
+                    guard += 1
+        except Exception:
+            pass
+        try:
+            return bool(window.isActive())
+        except Exception:
+            return False
+
+    def _focused_text_input(self, watched=None) -> bool:
+        candidates = []
+        if watched is not None:
+            candidates.append(watched)
+        try:
+            if self._window is not None:
+                focus = self._window.activeFocusItem()
+                if focus is not None:
+                    candidates.append(focus)
+        except Exception:
+            pass
+        for obj in candidates:
+            try:
+                cls = obj.metaObject().className()
+            except Exception:
+                cls = type(obj).__name__
+            if any(
+                token in cls
+                for token in ("TextInput", "TextEdit", "TextField", "TextArea")
+            ):
+                return True
+        return False
+
+    def _pie_trigger_ready(self) -> bool:
+        return (
+            self._text_edit_mode
+            and not self._paint_mode
+            and not self._inline_editing
+        )
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if self._window is None:
+            return False
+        try:
+            event_type = event.type()
+        except Exception:
+            return False
+        if event_type == QEvent.Type.ShortcutOverride:
+            if self._pie_handle_shortcut_override(watched, event):
+                return True
+        elif event_type == QEvent.Type.KeyPress:
+            if self._pie_handle_keypress(watched, event):
+                return True
+        elif event_type == QEvent.Type.KeyRelease:
+            if self._pie_handle_keyrelease(event):
+                return True
+        return False
+
+    def _pie_handle_shortcut_override(self, watched, event) -> bool:
+        _index, menu = self._pie_menu_for_event(event.key(), event.modifiers())
+        if menu is None:
+            return False
+        if self._pie_state != "hidden":
+            event.accept()
+            return True
+        if not (self._pie_trigger_ready() and self._cursor_on_canvas()):
+            return False
+        if not self._watched_in_main(watched):
+            return False
+        key_value = self._event_key_value(event.key())
+        if (
+            self._focused_text_input(watched)
+            and key_value != self._event_key_value(Qt.Key.Key_Tab)
+        ):
+            return False
+        event.accept()
+        return True
+
+    def _pie_handle_keypress(self, watched, event) -> bool:
+        key_value = self._event_key_value(event.key())
+        if self._pie_state != "hidden":
+            if key_value == self._event_key_value(Qt.Key.Key_Escape):
+                self.cancelPieMenu()
+                event.accept()
+                return True
+            _index, menu = self._pie_menu_for_event(
+                event.key(), event.modifiers()
+            )
+            if menu is not None:
+                if not event.isAutoRepeat():
+                    self.cancelPieMenu()
+                event.accept()
+                return True
+            return False
+        if event.isAutoRepeat():
+            return False
+        menu_index, menu = self._pie_menu_for_event(
+            event.key(), event.modifiers()
+        )
+        if menu is None:
+            return False
+        if not self._pie_trigger_ready():
+            return False
+        if not self._watched_in_main(watched):
+            return False
+        if self._focused_text_input(watched):
+            # Text inputs: Tab stays inert (no focus jump / tab char); letter
+            # and combo triggers pass through so the user can type them.
+            if key_value == self._event_key_value(Qt.Key.Key_Tab):
+                event.accept()
+                return True
+            return False
+        if not self._cursor_on_canvas():
+            return False
+        self._start_pie_hold(menu_index, menu, key_value)
+        event.accept()
+        return True
+
+    def _pie_handle_keyrelease(self, event) -> bool:
+        if event.isAutoRepeat():
+            return False
+        if self._pie_state != "holding":
+            return False
+        key_value = self._event_key_value(event.key())
+        if self._pie_hold_key >= 0 and key_value != self._pie_hold_key:
+            return False
+        self._release_pie_hold(event.modifiers())
+        return True
+
+    def _start_pie_hold(self, menu_index: int, menu: dict, key_value: int) -> None:
+        if self._pie_state != "hidden":
+            self._close_pie_menu()
+        payload = self._build_pie_payload(menu)
+        self._pie_token += 1
+        payload["token"] = self._pie_token
+        self._pie_payload = payload
+        self._pie_state = "holding"
+        self._pie_menu_index = int(menu_index)
+        self._pie_started = time.monotonic()
+        self._pie_hold_key = int(key_value)
+        self._pie_hover_cmd = ""
+        self._update_pie_anchor()
+        self.pieMenuChanged.emit()
+
+    def _update_pie_anchor(self) -> None:
+        cursor = QCursor.pos()
+        if self._window is not None:
+            try:
+                local = self._window.mapFromGlobal(cursor)
+                if local is not None:
+                    self._pie_anchor_x = float(local.x())
+                    self._pie_anchor_y = float(local.y())
+                    return
+            except Exception:
+                pass
+        self._pie_anchor_x = float(cursor.x())
+        self._pie_anchor_y = float(cursor.y())
+
+    def _release_pie_hold(self, _modifiers=None) -> None:
+        if self._pie_state != "holding":
+            return
+        if (time.monotonic() - self._pie_started) < 0.25:
+            self._pie_state = "pin"
+            self.pieMenuChanged.emit()
+            return
+        self._commit_pie_hover()
+
+    def _commit_pie_hover(self) -> None:
+        cmd_id = self._pie_hover_cmd
+        if cmd_id and self._pie_command_enabled(cmd_id):
+            self._close_pie_menu()
+            self._execute_pie_command(cmd_id)
+        else:
+            self._close_pie_menu()
+
+    def _close_pie_menu(self) -> None:
+        self._pie_state = "hidden"
+        self._pie_hover_cmd = ""
+        self._pie_hold_key = -1
+        self._pie_payload = {}
+        self._pie_menu_index = -1
+        self.pieMenuChanged.emit()
+
+    def _pie_command_in_payload(self, cmd_id: str) -> bool:
+        for group in self._pie_payload.get("groups", []):
+            for item in group:
+                if item.get("cmdId") == cmd_id:
+                    return True
+        return False
+
+    def _pie_command_info(self, cmd_id: str) -> dict:
+        entry = _PIE_COMMAND_CATALOG.get(cmd_id)
+        if entry is not None:
+            source, context, _category, is_toggle = entry
+            label = QCoreApplication.translate(context, source)
+        else:
+            label = cmd_id
+            is_toggle = False
+        return {
+            "cmdId": cmd_id,
+            "label": label,
+            "isToggle": bool(is_toggle),
+            "checked": bool(self._pie_command_checked(cmd_id)) if is_toggle else False,
+            "enabled": bool(self._pie_command_enabled(cmd_id)),
+        }
+
+    def _build_pie_payload(self, menu: dict) -> dict:
+        layout = menu.get("layout", "ring")
+        groups_key = "panels" if layout == "list" else "slots"
+        raw_groups = menu.get(groups_key, [])
+        if not isinstance(raw_groups, list):
+            raw_groups = []
+        groups: list[list[dict]] = []
+        for group in raw_groups:
+            items = []
+            if isinstance(group, list):
+                for cmd_id in group:
+                    if isinstance(cmd_id, str) and cmd_id:
+                        items.append(self._pie_command_info(cmd_id))
+            groups.append(items)
+        title = _pie_menu_display_name(menu) or QCoreApplication.translate(
+            "PieMenu", "Actions"
+        )
+        return {
+            "title": title,
+            "layout": layout,
+            "sectors": int(menu.get("sectors", 8) or 8),
+            "direction": menu.get("direction", "right"),
+            "groups": groups,
+        }
+
+    def _pie_command_enabled(self, cmd_id: str) -> bool:
+        if cmd_id == "delete":
+            return bool(self._selected)
+        if cmd_id == "undo":
+            return bool(self._undo_stack)
+        if cmd_id == "redo":
+            return bool(self._redo_stack)
+        if cmd_id in (
+            "fit_window",
+            "zoom_in",
+            "zoom_out",
+            "prev_page",
+            "next_page",
+            "snap_alignment",
+            "seq_badge",
+            "tag_badge",
+            "clip_overflow",
+            "overflow_mode",
+            "drag_decorations",
+        ):
+            return True
+        return False
+
+    def _pie_command_checked(self, cmd_id: str) -> bool:
+        if cmd_id == "snap_alignment":
+            return bool(getattr(pcfg, "snap_alignment", True))
+        if cmd_id == "seq_badge":
+            return bool(getattr(pcfg, "show_seq_badge", True))
+        if cmd_id == "tag_badge":
+            return bool(getattr(pcfg, "show_tag_badge", True))
+        if cmd_id == "clip_overflow":
+            return bool(getattr(pcfg, "clip_text_overflow", True))
+        if cmd_id == "overflow_mode":
+            return bool(self._overflow_mode)
+        if cmd_id == "drag_decorations":
+            return bool(getattr(pcfg, "show_decorations_during_drag", False))
+        return False
+
+    def _toggle_pcfg_flag(self, attr: str, default: bool = False) -> bool:
+        target = not bool(getattr(pcfg, attr, default))
+        setattr(pcfg, attr, target)
+        if self._persist:
+            try:
+                save_config()
+            except Exception:
+                pass
+        return target
+
+    def _execute_pie_command(self, cmd_id: str) -> bool:
+        if not self._pie_command_enabled(cmd_id):
+            return False
+        settings = self._settings_controller
+        if cmd_id == "delete":
+            self.deleteSelectedBlocks(0)
+            return True
+        if cmd_id == "undo":
+            self.undo()
+            return True
+        if cmd_id == "redo":
+            self.redo()
+            return True
+        if cmd_id == "fit_window":
+            self.requestFitToWindow()
+            return True
+        if cmd_id == "zoom_in":
+            self.requestZoomIn()
+            return True
+        if cmd_id == "zoom_out":
+            self.requestZoomOut()
+            return True
+        if cmd_id == "prev_page":
+            if self._pages:
+                self.selectPage((self._page_index - 1) % len(self._pages))
+            return True
+        if cmd_id == "next_page":
+            if self._pages:
+                self.selectPage((self._page_index + 1) % len(self._pages))
+            return True
+        if cmd_id == "snap_alignment":
+            self._toggle_pcfg_flag("snap_alignment", True)
+            return True
+        if cmd_id == "seq_badge":
+            if settings is not None and hasattr(settings, "setShowSeqBadge"):
+                settings.setShowSeqBadge(
+                    not bool(getattr(pcfg, "show_seq_badge", True))
+                )
+            else:
+                self._toggle_pcfg_flag("show_seq_badge", True)
+            return True
+        if cmd_id == "tag_badge":
+            if settings is not None and hasattr(settings, "setShowTagBadge"):
+                settings.setShowTagBadge(
+                    not bool(getattr(pcfg, "show_tag_badge", True))
+                )
+            else:
+                self._toggle_pcfg_flag("show_tag_badge", True)
+            return True
+        if cmd_id == "clip_overflow":
+            if settings is not None and hasattr(settings, "setClipTextOverflow"):
+                settings.setClipTextOverflow(
+                    not bool(getattr(pcfg, "clip_text_overflow", True))
+                )
+            else:
+                self._toggle_pcfg_flag("clip_text_overflow", True)
+            self.onClipTextOverflowChanged()
+            return True
+        if cmd_id == "overflow_mode":
+            self.setOverflowMode(not self._overflow_mode)
+            return True
+        if cmd_id == "drag_decorations":
+            if settings is not None and hasattr(
+                settings, "setShowDecorationsDuringDrag"
+            ):
+                settings.setShowDecorationsDuringDrag(
+                    not bool(
+                        getattr(pcfg, "show_decorations_during_drag", False)
+                    )
+                )
+            else:
+                self._toggle_pcfg_flag("show_decorations_during_drag", False)
+            return True
+        return False
 
     # ── project loading ───────────────────────────────────────
 
@@ -1928,6 +2573,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._search_query = ""
         self._search_results = []
         self._search_revision += 1
+        self._search_replace_version_seq = None
+        self._search_replace_block_count = 0
+        self._search_replace_page_count = 0
+        self._search_replace_base_style = (
+            0 if self._search_replace_mode == 1 and self._ensure_project_styles() else -1
+        )
         self._fg_palette, self._fg_palette_seq = (
             workbench_extra.parse_palette_from_project(self._project_json)
         )
@@ -1988,6 +2639,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.pageCountChanged.emit()
         self.maskChanged.emit()
         self.searchChanged.emit()
+        self.searchRollbackChanged.emit()
         self.paletteChanged.emit()
         self.colorSampleChanged.emit()
         self.translationPrepChanged.emit()
@@ -6115,7 +6767,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
-        self._set_status(f"drawing tool: {value}")
 
     @Property(int, notify=drawingStateChanged)
     def maskOpacity(self) -> int:
@@ -7216,21 +7867,40 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def searchReplaceBaseStyle(self) -> int:
         return self._search_replace_base_style
 
-    @staticmethod
-    def _style_field_equals(key: str, a, b) -> bool:
+    _SEARCH_STYLE_FIELDS = {
+        "fontFamily": "font_family",
+        "fontSize": "font_size",
+        "vertical": "vertical",
+        "alignment": "alignment",
+        "fontWeight": "font_weight",
+        "italic": "italic",
+        "underline": "underline",
+        "strikeout": "strikeout",
+        "textColor": "frgb",
+        "strokeWidth": "stroke_width",
+        "strokeColor": "srgb",
+        "opacity": "opacity",
+        "lineSpacing": "line_spacing",
+        "letterSpacing": "letter_spacing",
+    }
+
+    @classmethod
+    def _style_field_equals(cls, key: str, a, b) -> bool:
         if key in ("textColor", "strokeColor"):
             try:
                 ra = global_styles_qml.parse_hex_color(a)
                 rb = global_styles_qml.parse_hex_color(b)
                 if ra is not None and rb is not None:
-                    return list(ra) == list(rb)
+                    legacy_key = cls._SEARCH_STYLE_FIELDS[key]
+                    return project_styles_qml.quantize_field(
+                        legacy_key, list(ra)
+                    ) == project_styles_qml.quantize_field(legacy_key, list(rb))
             except Exception:
                 pass
-        if key in ("fontSize", "strokeWidth", "opacity", "lineSpacing", "letterSpacing"):
-            try:
-                return abs(float(a) - float(b)) < 1e-6
-            except (TypeError, ValueError):
-                return False
+            return str(a).lower() == str(b).lower()
+        legacy_key = cls._SEARCH_STYLE_FIELDS.get(key)
+        if legacy_key is None:
+            return str(a) == str(b)
         if key in ("vertical", "italic", "underline", "strikeout"):
             return bool(a) == bool(b)
         if key in ("alignment", "fontWeight"):
@@ -7238,7 +7908,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 return int(float(a)) == int(float(b))
             except (TypeError, ValueError):
                 return False
-        return str(a) == str(b)
+        if key == "fontFamily":
+            return str(a) == str(b)
+        try:
+            return project_styles_qml.quantize_field(
+                legacy_key, float(a)
+            ) == project_styles_qml.quantize_field(legacy_key, float(b))
+        except (TypeError, ValueError):
+            return str(a) == str(b)
 
     def _store_style_field(self, target: dict, key: str, value) -> bool:
         defaults = global_styles_qml.field_values("", FontFormat())
@@ -7284,6 +7961,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if value == self._search_replace_mode:
             return
         self._search_replace_mode = value
+        if value == 1:
+            styles = self._ensure_project_styles()
+            if not (0 <= self._search_replace_base_style < len(styles)):
+                self._search_replace_base_style = 0 if styles else -1
         self.searchChanged.emit()
 
     @Slot(int)
@@ -7296,17 +7977,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(result="QVariantList")
     def searchBaseStyles(self) -> list[dict]:
-        tree = getattr(self, "projectStyleTree", None)
-        if callable(tree):
-            tree = tree()
-        nodes = tree.get("nodes", []) if isinstance(tree, dict) else []
+        styles = self._ensure_project_styles()
         return [
             {
-                "index": int(node.get("baseIndex", idx)),
-                "name": str(node.get("name", "")),
-                "fields": dict(node.get("fields", {})),
+                "index": idx,
+                "name": str(entry.get("name") or ""),
+                "fields": global_styles_qml.field_values(
+                    str(entry.get("name") or ""), entry["fontformat"]
+                ),
             }
-            for idx, node in enumerate(nodes)
+            for idx, entry in enumerate(styles)
+            if isinstance(entry, dict) and isinstance(entry.get("fontformat"), FontFormat)
         ]
 
     def _format_conditions_match(self, blk: BlockRecord) -> bool:
@@ -7320,20 +8001,25 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 return False
         return True
 
-    def _replace_format_ffmt(self):
+    def _replace_format_payload(self):
+        """Replacement-side format payload: (field patch, base-style ffmt)."""
         if self._search_replace_mode == 1:
-            styles = self.searchBaseStyles()
-            if 0 <= self._search_replace_base_style < len(styles):
-                entry = styles[self._search_replace_base_style]
-                ffmt = FontFormat()
-                global_styles_qml.apply_patch(ffmt, entry.get("fields", {}))
-                return ffmt
-            return None
+            styles = self._ensure_project_styles()
+            idx = int(self._search_replace_base_style)
+            if not (0 <= idx < len(styles)) and styles:
+                idx = 0
+            if 0 <= idx < len(styles):
+                entry = styles[idx]
+                ffmt = entry.get("fontformat") if isinstance(entry, dict) else None
+                if isinstance(ffmt, FontFormat):
+                    return None, ffmt.deepcopy()
+            return None, None
         if not self._search_replace_format:
-            return None
-        ffmt = FontFormat()
-        global_styles_qml.apply_patch(ffmt, self._search_replace_format)
-        return ffmt
+            return None, None
+        return (
+            {key: copy.deepcopy(value) for key, value in self._search_replace_format.items()},
+            None,
+        )
 
     @Property(int, notify=searchFocusChanged)
     def searchFocusRevision(self) -> int:
@@ -7350,6 +8036,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
             panel_changed = True
         if panel_changed:
             self.leftPanelChanged.emit()
+        # A newer batch operation may have superseded our rollback version;
+        # re-evaluate the strip availability whenever the panel is opened.
+        self.searchRollbackChanged.emit()
         if scope != self._search_scope or scope == "page":
             self._search_scope = scope
             self._search_results = self._compute_search(self._search_query)
@@ -7507,7 +8196,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if blk is None:
             return False
         self._set_selection({block_id})
-        self._set_status(f"Selected block {block_id + 1} on {self._pages[page_index].name}")
         return True
 
     @Slot(int)
@@ -7518,10 +8206,73 @@ class MainWindowController(ProjectStylesMixin, QObject):
         result = self._search_results[index]
         return self.openSearchResult(result["pageIndex"], result["blockId"])
 
+    def _search_batch_store(self) -> QmlBatchVersionStore | None:
+        if not self._directory:
+            return None
+        try:
+            limit = _as_int(getattr(pcfg, "batch_backup_versions", 1), 1)
+        except Exception:
+            limit = 1
+        return QmlBatchVersionStore(self._directory, version_limit=limit)
+
+    def _active_search_replace_version(self) -> int | None:
+        seq = self._search_replace_version_seq
+        if seq is None:
+            return None
+        store = self._search_batch_store()
+        if store is None:
+            return None
+        latest = store.latest()
+        if latest is None or latest.seq != int(seq):
+            return None
+        return int(seq)
+
+    def _set_search_replace_rollback(
+        self, seq: int | None, block_count: int = 0, page_count: int = 0
+    ) -> None:
+        new_seq = int(seq) if seq is not None else None
+        new_blocks = int(block_count) if new_seq is not None else 0
+        new_pages = int(page_count) if new_seq is not None else 0
+        if (
+            new_seq == self._search_replace_version_seq
+            and new_blocks == self._search_replace_block_count
+            and new_pages == self._search_replace_page_count
+        ):
+            return
+        self._search_replace_version_seq = new_seq
+        self._search_replace_block_count = new_blocks
+        self._search_replace_page_count = new_pages
+        self.searchRollbackChanged.emit()
+
+    @Property(int, notify=searchRollbackChanged)
+    def searchReplaceVersion(self) -> int:
+        return self._active_search_replace_version() or 0
+
+    @Property(bool, notify=searchRollbackChanged)
+    def searchReplaceUndoAvailable(self) -> bool:
+        return self._active_search_replace_version() is not None
+
+    @Property(int, notify=searchRollbackChanged)
+    def searchReplaceBlockCount(self) -> int:
+        return self._search_replace_block_count
+
+    @Property(int, notify=searchRollbackChanged)
+    def searchReplacePageCount(self) -> int:
+        return self._search_replace_page_count
+
+    @Property(str, notify=searchRollbackChanged)
+    def searchReplaceSummary(self) -> str:
+        return QCoreApplication.translate(
+            "GlobalSearchWidget", "Replaced %d block(s) across %d page(s)"
+        ) % (self._search_replace_block_count, self._search_replace_page_count)
+
     @Slot(result=int)
     def replaceAllSearch(self) -> int:
         """Replace all current search matches across pages as one undo step.
 
+        A pre-replace project snapshot is written through the batch version
+        store so the rollback strip can restore it later (the snapshot lives
+        in the project directory and preserves unknown payload fields).
         Matches are recomputed against live text so stale result spans cannot
         corrupt edited text. Returns the number of edited blocks.
         """
@@ -7530,13 +8281,32 @@ class MainWindowController(ProjectStylesMixin, QObject):
         format_only = pattern is None and not has_query and bool(self._search_find_format)
         if pattern is None and not format_only:
             return 0
+        if self._search_invalid_regex or not self._search_results:
+            return 0
         target = self._search_replace
-        replace_ffmt = self._replace_format_ffmt()
+        fmt_patch, style_ffmt = self._replace_format_payload()
+        want_ffmt = fmt_patch is not None or style_ffmt is not None
+
+        store = self._search_batch_store()
+        version_seq: int | None = None
+        if store is not None and self._pages and self._directory:
+            # Legacy replace_preparing: flush/save the pre-replace state first
+            # so the backup mirrors manual edits on the current page.
+            self.save_project()
+            dirty_pages = [
+                name for name in [self._current_page_name()] if name
+            ]
+            meta = store.begin(
+                self._build_project_payload(),
+                QCoreApplication.translate("MainWindow", "Global replace"),
+                dirty_pages=dirty_pages,
+            )
+            version_seq = meta.seq if meta is not None else None
+
         match_src = self._search_range != 0
         match_trans = self._search_range != 1
         page_scope = self._search_scope == "page"
         entries: list[tuple[str, int, dict, dict]] = []
-        changed_blocks: list[BlockRecord] = []
         for page_index, page in enumerate(self._pages):
             if page_scope and page_index != self._page_index:
                 continue
@@ -7559,28 +8329,117 @@ class MainWindowController(ProjectStylesMixin, QObject):
                             blk.translation = replaced
                             blk.rich_text = ""
                             changed = True
-                if replace_ffmt is not None:
-                    blk.font_format = replace_ffmt.deepcopy()
+                if want_ffmt:
+                    if style_ffmt is not None:
+                        new_ffmt = style_ffmt.deepcopy()
+                    else:
+                        new_ffmt = blk.font_format.deepcopy()
+                        global_styles_qml.apply_patch(new_ffmt, fmt_patch)
+                    blk.font_format = new_ffmt
                     changed = True
                 if changed:
                     after = _snapshot_block(blk)
                     if before != after:
                         entries.append((page.name, blk.bid, before, after))
-                        changed_blocks.append(blk)
         if not entries:
+            if store is not None and version_seq is not None:
+                store.discard_latest(expect_seq=version_seq)
+            self._set_search_replace_rollback(None)
             self.refreshSearch()
             return 0
         command = _TextCommand("replace_all", entries)
         self._push_undo_command(command)
-        self._apply_text_entries(command, use_before=False)
+        self._apply_text_entries(command, use_before=False, switch_page=False)
         self._refresh_search_after_edit()
-        count = len(changed_blocks)
+        if self._directory and self._pages:
+            self.save_project()
+        block_keys = {(page_name, bid) for page_name, bid, _before, _after in entries}
+        page_count = len({page_name for page_name, _bid in block_keys})
+        count = len(block_keys)
+        if version_seq is not None:
+            self._set_search_replace_rollback(version_seq, count, page_count)
+        else:
+            self._set_search_replace_rollback(None)
         self._set_status(
             QCoreApplication.translate("GlobalSearchWidget", "Replaced %1 block(s)").replace(
                 "%1", str(count)
             )
         )
         return count
+
+    @Slot(result=bool)
+    def rollbackSearchReplace(self) -> bool:
+        """Restore the pre-replace batch snapshot (rollback strip action)."""
+        seq = self._active_search_replace_version()
+        store = self._search_batch_store()
+        if seq is None or store is None:
+            self._set_search_replace_rollback(None)
+            self._set_status(
+                QCoreApplication.translate(
+                    "MainWindow",
+                    "Rollback failed: the backup version is missing or was superseded by a newer batch operation.",
+                )
+            )
+            return False
+        try:
+            meta, payload = store.read_latest(expect_seq=seq)
+        except Exception as exc:
+            self._error = str(exc)
+            latest = store.latest()
+            can_retry = latest is not None and latest.seq == seq
+            if not can_retry:
+                self._set_search_replace_rollback(None)
+            message = (
+                "Rollback failed. The backup was kept. See the log for details."
+                if can_retry
+                else "Rollback failed: the backup version is missing or was superseded by a newer batch operation."
+            )
+            self._set_status(QCoreApplication.translate("MainWindow", message))
+            return False
+        saved_query = self._search_query
+        saved_scope = self._search_scope
+        saved_replace = self._search_replace
+        saved_page = self._current_page_name()
+        restored = copy.deepcopy(payload)
+        if self._directory:
+            restored["directory"] = self._directory
+        if saved_page:
+            pages_payload = restored.get("pages")
+            if isinstance(pages_payload, dict) and saved_page in pages_payload:
+                restored["current_img"] = saved_page
+        target = (
+            Path(self._project_json_path)
+            if self._project_json_path
+            else Path(self._directory or "") / f"imgtrans_{Path(self._directory or '').name}.json"
+        )
+        try:
+            _atomic_write_text(
+                target, json.dumps(restored, ensure_ascii=False, indent=2)
+            )
+            loaded = self.load_project(str(target))
+        except Exception as exc:
+            self._error = str(exc)
+            loaded = False
+        if not loaded:
+            self._set_status(
+                QCoreApplication.translate(
+                    "MainWindow",
+                    "Rollback failed. The backup was kept. See the log for details.",
+                )
+            )
+            return False
+        self._search_query = saved_query
+        self._search_scope = saved_scope
+        self._search_replace = saved_replace
+        self._search_results = self._compute_search(saved_query)
+        self._search_revision += 1
+        self.searchChanged.emit()
+        store.consume(meta)
+        self._set_search_replace_rollback(None)
+        self._set_status(
+            QCoreApplication.translate("MainWindow", "Batch replace rolled back")
+        )
+        return True
 
     # ── canvas selection / geometry commits ───────────────────
 
@@ -7836,11 +8695,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return len(self._undo_stack) == target
 
     def _apply_text_entries(
-        self, command: _TextCommand, *, use_before: bool
+        self, command: _TextCommand, *, use_before: bool, switch_page: bool = True
     ) -> None:
         page_names = {entry[0] for entry in command.entries}
         page_names.update(entry[0] for entry in command.geometry)
-        if len(page_names) == 1:
+        if switch_page and len(page_names) == 1:
             page_name = next(iter(page_names))
             page_index = next(
                 (i for i, page in enumerate(self._pages) if page.name == page_name),
@@ -9345,8 +10204,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._workbench_merge_detail = self._workbench_skip_format(report["skipped"])
         self.workbenchChanged.emit()
 
-    @Slot("QVariantList", bool, result=str)
-    def applyWorkbenchMerge(self, keys, flatten_lines: bool) -> str:
+    @Slot("QVariantList", bool, "QVariantList", result=str)
+    def applyWorkbenchMerge(self, keys, flatten_lines: bool, reversed_keys=None) -> str:
         wanted: set[tuple[str, int]] = set()
         for raw in keys or []:
             text = str(raw)
@@ -9356,6 +10215,15 @@ class MainWindowController(ProjectStylesMixin, QObject):
             idx = _as_int(raw_idx, -1)
             if pagename and idx >= 0:
                 wanted.add((pagename, idx))
+        reversed_set: set[tuple[str, int]] = set()
+        for raw in reversed_keys or []:
+            text = str(raw)
+            if "|" not in text:
+                continue
+            pagename, _, raw_idx = text.rpartition("|")
+            idx = _as_int(raw_idx, -1)
+            if pagename and idx >= 0:
+                reversed_set.add((pagename, idx))
         if not wanted:
             message = QCoreApplication.translate("WorkbenchTasks", "No candidates")
             self._set_status(message)
@@ -9377,8 +10245,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
             if page is None:
                 continue
             groups = [g for g in chosen if g.pagename == pagename]
+            page_reversed = [key for key in reversed_set if key[0] == pagename]
             new_blocks, applied = workbench_ops.merge_blocks(
-                page.blocks, groups, flatten_lines=bool(flatten_lines)
+                page.blocks,
+                groups,
+                flatten_lines=bool(flatten_lines),
+                reversed_keys=page_reversed,
             )
             if not applied:
                 continue

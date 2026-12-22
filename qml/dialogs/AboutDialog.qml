@@ -4,118 +4,142 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
-import "../components"
 
 ApplicationWindow {
     id: window
 
     objectName: "aboutWindow"
     visible: false
-    width: 440
-    height: 300
-    minimumWidth: 380
-    minimumHeight: 260
-    title: qsTranslate("TitleBar", "About BallonsTranslator-lite")
-    color: Theme.bgWindow
+    width: 520
+    height: 320
+    minimumWidth: 520
+    title: qsTranslate("AboutDialog", "About")
+    color: Theme.bgCard
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeBody
 
+    Shortcut {
+        sequence: "Escape"
+        onActivated: window.close()
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.space5
-        spacing: Theme.space3
+        anchors.leftMargin: 32
+        anchors.rightMargin: 32
+        anchors.topMargin: 24
+        anchors.bottomMargin: 24
+        spacing: 16
 
-        Text {
+        Rectangle {
             Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: "BallonsTranslator-lite"
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizePageTitle
-            font.weight: Font.DemiBold
-            color: Theme.textPrimary
+            Layout.preferredHeight: 27
+            color: Theme.bgWindow
+
+            Text {
+                anchors.centerIn: parent
+                text: "BallonsTranslator-lite"
+                font.family: Theme.fontFamily
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                color: Theme.textPrimary
+            }
         }
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.border
+            Layout.preferredHeight: 72
+            color: Theme.bgWindow
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 24
+
+                    Row {
+                        anchors.centerIn: parent
+                        Text {
+                            text: qsTranslate("AboutDialog", "Version") + ": "
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            objectName: "aboutVersionText"
+                            text: MainWindow.appVersion
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            color: Theme.textPrimary
+                        }
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 24
+
+                    Row {
+                        anchors.centerIn: parent
+                        Text {
+                            text: qsTranslate("AboutDialog", "Commit") + ": "
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            objectName: "aboutCommitText"
+                            text: MainWindow.appCommit
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            color: Theme.textPrimary
+                        }
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 24
+
+                    Row {
+                        anchors.centerIn: parent
+                        Text {
+                            text: qsTranslate("AboutDialog", "Branch") + ": "
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            objectName: "aboutBranchText"
+                            text: MainWindow.appBranch
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 16
+                            color: Theme.textPrimary
+                        }
+                    }
+                }
+            }
         }
 
-        GridLayout {
+        Rectangle {
             Layout.fillWidth: true
-            columns: 2
-            columnSpacing: Theme.space3
-            rowSpacing: Theme.space2
+            Layout.preferredHeight: 24
+            color: Theme.bgWindow
 
             Text {
-                text: qsTranslate("AboutDialog", "Version")
+                anchors.centerIn: parent
+                text: '<a href="https://github.com/fclx512/BallonsTranslator" style="color: #42a5f5; text-decoration: underline;">github.com/fclx512/BallonsTranslator</a>'
+                textFormat: Text.RichText
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeBody
-                color: Theme.textSecondary
-            }
-            Text {
-                objectName: "aboutVersionText"
-                Layout.fillWidth: true
-                text: MainWindow.appVersion
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeBody
-                color: Theme.textPrimary
-                elide: Text.ElideRight
-            }
-
-            Text {
-                text: qsTranslate("AboutDialog", "Commit")
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeBody
-                color: Theme.textSecondary
-            }
-            Text {
-                objectName: "aboutCommitText"
-                Layout.fillWidth: true
-                text: MainWindow.appCommit
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeBody
-                color: Theme.textPrimary
-                elide: Text.ElideRight
-            }
-
-            Text {
-                text: qsTranslate("AboutDialog", "Branch")
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeBody
-                color: Theme.textSecondary
-            }
-            Text {
-                objectName: "aboutBranchText"
-                Layout.fillWidth: true
-                text: MainWindow.appBranch
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeBody
-                color: Theme.textPrimary
-                elide: Text.ElideRight
+                font.pixelSize: 16
+                onLinkActivated: function(link) {
+                    Qt.openUrlExternally(link)
+                }
             }
         }
 
         Item { Layout.fillHeight: true }
-
-        Text {
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: "github.com/fclx512/BallonsTranslator"
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.accent
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            AppButton {
-                objectName: "aboutCloseButton"
-                variant: "primary"
-                text: qsTranslate("ModelCheckDialog", "Close")
-                onClicked: window.close()
-            }
-        }
     }
 }

@@ -24,7 +24,7 @@ Item {
 
     objectName: "stageRow_" + moduleType
     visible: rowVisible
-    implicitHeight: Theme.controlHeightSm + Theme.space2
+    implicitHeight: 38
     Layout.fillWidth: true
     Layout.preferredHeight: rowVisible ? implicitHeight : 0
 
@@ -33,13 +33,15 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Theme.space2
-        spacing: Theme.space2
+        anchors.topMargin: Theme.space1
+        anchors.bottomMargin: Theme.space1
+        spacing: 6
 
         AppCheckBox {
             visible: root.toggleVisible
             objectName: "stageToggle_" + root.moduleType
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignVCenter
             text: root.label
             checked: root.isChecked
             enabled: root.rowVisible
@@ -49,6 +51,7 @@ Item {
         Text {
             visible: !root.toggleVisible
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignVCenter
             text: qsTranslate("PipelineRunDialog", "Engine")
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeBody
@@ -59,8 +62,9 @@ Item {
 
         PipelineComboBox {
             objectName: "stageCombo_" + root.moduleType
-            Layout.preferredWidth: Theme.comboWidthShort
-            Layout.preferredHeight: Theme.controlHeightSm
+            Layout.preferredWidth: 160
+            Layout.preferredHeight: Theme.controlHeightSm + 2
+            Layout.alignment: Qt.AlignVCenter
             model: root.moduleModel
             enabled: root.selectorEnabled
             currentIndex: root.moduleIndex

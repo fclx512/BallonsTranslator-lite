@@ -15,7 +15,7 @@ ApplicationWindow {
     minimumHeight: 560
     visible: true
     title: qsTranslate("ConfigPanel", "Settings")
-    color: Theme.bgWindow
+    color: Theme.bgRecessed
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeBody
 
@@ -33,13 +33,20 @@ ApplicationWindow {
         ColorAnimation { duration: Theme.motionNormal }
     }
 
+    Shortcut {
+        sequence: "Escape"
+        onActivated: window.close()
+    }
+
     RowLayout {
         anchors.fill: parent
-        spacing: 0
+        spacing: 3
 
         // ── Navigation rail ──────────────────────────────────
+        // Legacy ConfigNavRail is 180px wide, body inset 8px, group title
+        // 30px, items 32px (+4px gap) with 16px between groups.
         Rectangle {
-            Layout.preferredWidth: Theme.sidebarWidth
+            Layout.preferredWidth: 180
             Layout.fillHeight: true
             color: Theme.bgSidebar
 
@@ -61,95 +68,77 @@ ApplicationWindow {
                 }
             }
 
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.rightMargin: 1
-                spacing: 0
+            ListView {
+                id: navList
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.topMargin: Theme.space2
+                model: NavModel
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
 
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.space10 + Theme.space2
+                delegate: Item {
+                    id: navDelegate
+                    required property int index
+                    required property string key
+                    required property string title
+                    required property string kind
+
+                    width: ListView.view.width
+                    height: kind === "header"
+                            ? (index === 0 ? 34 : 54)
+                            : 36
 
                     Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: Theme.space4
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTranslate("ConfigPanel", "Settings")
+                        visible: navDelegate.kind === "header"
+                        x: Theme.space6
+                        y: navDelegate.index === 0 ? Theme.space2 : Theme.space2 + 20
+                        width: parent.width - 2 * Theme.space6
+                        text: navDelegate.title
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizePageTitle
+                        font.pixelSize: Theme.fontSizeSmall
                         font.weight: Font.DemiBold
-                        color: Theme.textPrimary
+                        color: Theme.textMuted
                     }
-                }
 
-                ListView {
-                    id: navList
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    model: NavModel
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
+                    Rectangle {
+                        visible: navDelegate.kind === "item"
+                        x: Theme.space4
+                        width: parent.width - 2 * Theme.space4
+                        height: Theme.navItemHeight
+                        radius: Theme.radiusMd
+                        color: navDelegate.key === window.currentPage
+                               ? Theme.accentSelected
+                               : navMouse.containsMouse ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
 
-                    delegate: Item {
-                        id: navDelegate
-                        required property string key
-                        required property string title
-                        required property string kind
-
-                        width: ListView.view.width
-                        height: kind === "header"
-                                ? Theme.space8
-                                : Theme.navItemHeight + Theme.space1
+                        Behavior on color {
+                            enabled: Theme.animationEnabled
+                            ColorAnimation { duration: Theme.motionFast }
+                        }
 
                         Text {
-                            visible: navDelegate.kind === "header"
-                            x: Theme.space4
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.space2
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.space2
                             anchors.verticalCenter: parent.verticalCenter
                             text: navDelegate.title
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            font.weight: Font.DemiBold
-                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontSizeBody
+                            font.weight: navDelegate.key === window.currentPage
+                                         ? Font.Bold : Font.Normal
+                            color: Theme.textPrimary
+                            elide: Text.ElideRight
                         }
 
-                        Rectangle {
-                            visible: navDelegate.kind === "item"
-                            x: Theme.space2
-                            y: Theme.spaceHalf
-                            width: parent.width - 2 * Theme.space2
-                            height: Theme.navItemHeight
-                            radius: Theme.radiusMd
-                            color: navDelegate.key === window.currentPage
-                                   ? Theme.accentSelected
-                                   : navMouse.containsMouse ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
-
-                            Behavior on color {
-                                enabled: Theme.animationEnabled
-                                ColorAnimation { duration: Theme.motionFast }
-                            }
-
-                            Text {
-                                anchors.left: parent.left
-                                anchors.leftMargin: Theme.space3
-                                anchors.right: parent.right
-                                anchors.rightMargin: Theme.space3
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: navDelegate.title
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
-                                font.weight: navDelegate.key === window.currentPage
-                                             ? Font.DemiBold : Font.Normal
-                                color: Theme.textPrimary
-                                elide: Text.ElideRight
-                            }
-
-                            MouseArea {
-                                id: navMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: window.selectPage(navDelegate.key)
-                            }
+                        MouseArea {
+                            id: navMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: window.selectPage(navDelegate.key)
                         }
                     }
                 }
@@ -160,51 +149,66 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: Theme.bgWindow
+            color: Theme.bgRecessed
 
             Behavior on color {
                 enabled: Theme.animationEnabled
                 ColorAnimation { duration: Theme.motionNormal }
             }
 
-            ColumnLayout {
+            ScrollView {
+                id: pageScroll
+                objectName: "pageScroll"
                 anchors.fill: parent
-                spacing: 0
+                clip: true
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: pageTitleText.implicitHeight
-                                            + Theme.space6 + Theme.space4
+                ScrollBar.vertical: ScrollBar {
+                    id: pageScrollBar
+                    policy: ScrollBar.AsNeeded
+                    width: 8
+                    height: pageScroll.availableHeight
+                    x: pageScroll.width - width
+                    y: 0
+                    z: 2
+                    padding: 0
 
-                    Text {
-                        id: pageTitleText
-                        x: Theme.space6
-                        y: Theme.space6
-                        text: window.currentPageTitle
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizePageTitle
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
+                    contentItem: Rectangle {
+                        implicitWidth: 8
+                        radius: Theme.radiusSm
+                        color: Theme.isDark ? "#ffffff" : "#000000"
                     }
+                    background: Rectangle { color: "transparent" }
                 }
 
-                ScrollView {
-                    id: pageScroll
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    contentWidth: availableWidth
+                ColumnLayout {
+                    width: pageScroll.width - 8
+                    spacing: 0
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.space6
+                        Layout.preferredHeight: 47
+
+                        Text {
+                            id: pageTitleText
+                            x: Theme.space6 + 4
+                            y: 6
+                            text: window.currentPageTitle
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizePageTitle
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                    }
 
                     ColumnLayout {
-                        width: pageScroll.availableWidth
-                        spacing: 0
-
-                        ColumnLayout {
-                            Layout.leftMargin: Theme.space6
-                            Layout.rightMargin: Theme.space6
-                            Layout.bottomMargin: Theme.space6
-                            Layout.fillWidth: true
-                            spacing: Theme.space4
+                        Layout.leftMargin: Theme.space6
+                        Layout.rightMargin: Theme.space6
+                        Layout.bottomMargin: Theme.space6
+                        Layout.fillWidth: true
+                        spacing: Theme.space4
 
                             InterfacePage {
                                 visible: window.currentPage === "interface"
@@ -239,7 +243,6 @@ ApplicationWindow {
                         }
                     }
                 }
-            }
         }
     }
 }

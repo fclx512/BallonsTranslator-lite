@@ -111,7 +111,8 @@ ColumnLayout {
         focus: SettingsQuickMenus.triggerRecording
         Keys.onPressed: function(event) {
             if (SettingsQuickMenus.triggerRecording) {
-                SettingsQuickMenus.commitTriggerRecording(event.key, event.modifiers)
+                if (!event.isAutoRepeat)
+                    SettingsQuickMenus.commitTriggerRecording(event.key, event.modifiers)
                 event.accepted = true
             }
         }
@@ -134,8 +135,20 @@ ColumnLayout {
         onConfirmed: SettingsQuickMenus.resetDefaults()
     }
 
-    SectionCard {
+    Rectangle {
         Layout.fillWidth: true
+        color: Theme.bgCard
+        radius: Theme.radiusLg
+        border.width: 1
+        border.color: Theme.border
+        implicitHeight: toolbarColumn.implicitHeight + Theme.space2 + Theme.space3
+
+        ColumnLayout {
+            id: toolbarColumn
+            x: Theme.space3
+            y: Theme.space2
+            width: parent.width - Theme.space3 * 2
+            spacing: Theme.space2
 
         RowLayout {
             Layout.fillWidth: true
@@ -176,7 +189,7 @@ ColumnLayout {
                             IconButton {
                                 iconSource: "../assets/icons/close.svg"
                                 iconTint: Theme.textSecondary
-                                tip: qsTranslate("PieMenuEditor", "Delete")
+                                tip: qsTranslate("PieMenuEditor", "Close Tab")
                                 onClicked: SettingsQuickMenus.deleteMenu(tabDelegate.index)
                             }
                         }
@@ -230,12 +243,18 @@ ColumnLayout {
                 enabled: SettingsQuickMenus.currentHasMenu
                 selected: SettingsQuickMenus.triggerRecording
                 Layout.preferredWidth: Theme.comboWidthShort
+                tip: SettingsQuickMenus.triggerPlaceholder
                 text: SettingsQuickMenus.triggerRecording
                       ? "…"
                       : (SettingsQuickMenus.currentTriggerDisplay.length > 0
                          ? SettingsQuickMenus.currentTriggerDisplay
-                         : qsTranslate("PieMenuEditor", "None"))
-                onClicked: SettingsQuickMenus.startTriggerRecording()
+                         : SettingsQuickMenus.triggerPlaceholder)
+                onClicked: {
+                    if (SettingsQuickMenus.triggerRecording)
+                        SettingsQuickMenus.cancelTriggerRecording()
+                    else
+                        SettingsQuickMenus.startTriggerRecording()
+                }
             }
             IconButton {
                 visible: SettingsQuickMenus.currentHasTrigger
@@ -244,12 +263,21 @@ ColumnLayout {
                 tip: qsTranslate("PieMenuEditor", "Clear trigger key")
                 onClicked: SettingsQuickMenus.clearTrigger()
             }
-            Text {
+            Rectangle {
                 visible: SettingsQuickMenus.conflictVisible
-                text: SettingsQuickMenus.conflictText
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.danger
+                radius: height / 2
+                color: Theme.withAlpha(Theme.danger, 0.14)
+                implicitWidth: conflictText.implicitWidth + Theme.space4
+                implicitHeight: conflictText.implicitHeight + Theme.space1
+
+                Text {
+                    id: conflictText
+                    anchors.centerIn: parent
+                    text: SettingsQuickMenus.conflictText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.danger
+                }
             }
             Item { Layout.fillWidth: true }
         }
@@ -318,126 +346,178 @@ ColumnLayout {
             }
             Item { Layout.fillWidth: true }
         }
-    }
-
-    Rectangle {
-        Layout.fillWidth: true
-        Layout.preferredHeight: 1
-        color: Theme.border
+        }
     }
 
     // ── Live preview ────────────────────────────────────────
-    Text {
-        Layout.fillWidth: true
-        text: qsTranslate("PieMenuEditor", "Click a sector or panel to choose where new commands are placed.")
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSizeSmall
-        color: Theme.textMuted
-        wrapMode: Text.Wrap
-    }
-
     Rectangle {
+        id: previewFrame
         Layout.fillWidth: true
-        Layout.preferredHeight: Theme.controlHeight * 13
+        Layout.preferredHeight: Theme.controlHeight * 11 + Theme.space2
         radius: Theme.radiusMd
         color: Theme.bgRecessed
         border.width: 1
         border.color: Theme.border
+
+        readonly property real previewScale: 0.72
 
         Item {
             id: ringArea
             anchors.fill: parent
             visible: !SettingsQuickMenus.currentIsList
 
-            Repeater {
-                model: SettingsQuickMenus.previewModel
+            Item {
+                id: ringStage
+                width: 500
+                height: 500
+                x: (ringArea.width - width * previewFrame.previewScale) / 2
+                y: (ringArea.height - height * previewFrame.previewScale) / 2
+                transformOrigin: Item.TopLeft
+                scale: previewFrame.previewScale
 
-                delegate: Rectangle {
-                    id: ringSlot
-                    objectName: "quickRingSlot_" + slotIndex
-                    required property int slotIndex
-                    required property var commands
-                    required property int slotCount
+                Repeater {
+                    model: SettingsQuickMenus.previewModel
 
-                    property real angle: -Math.PI / 2 + ringSlot.slotIndex * 2 * Math.PI / Math.max(1, ringSlot.slotCount)
-                    property real ringRadius: Math.min(ringArea.width * 0.30, ringArea.height * 0.34)
+                    delegate: Rectangle {
+                        required property int slotIndex
+                        required property int slotCount
 
-                    width: Theme.controlHeight * 3
-                    height: Math.max(Theme.controlHeightSm, ringCommands.implicitHeight + Theme.space1)
-                    x: ringArea.width / 2 + ringRadius * Math.cos(angle) - width / 2
-                    y: ringArea.height / 2 + ringRadius * Math.sin(angle) - height / 2
-                    radius: Theme.radiusMd
-                    color: page.dragHoverSlot === ringSlot.slotIndex
-                           ? Theme.accentSelected : Theme.bgCard
-                    border.width: page.dragHoverSlot === ringSlot.slotIndex ? 2 : 1
-                    border.color: (page.selectedSlot === ringSlot.slotIndex
-                                   || page.dragHoverSlot === ringSlot.slotIndex)
-                                  ? Theme.accent : Theme.border
+                        property real spokeAngle: -Math.PI / 2
+                                                  + slotIndex * 2 * Math.PI
+                                                    / Math.max(1, slotCount)
 
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: page.selectedSlot = ringSlot.slotIndex
+                        width: 142 - 42
+                        height: 1
+                        x: 250 + Math.cos(spokeAngle) * 42
+                        y: 250 + Math.sin(spokeAngle) * 42
+                        color: Theme.border
+                        opacity: 0.75
+                        transformOrigin: Item.Left
+                        rotation: -90 + slotIndex * 360 / Math.max(1, slotCount)
                     }
+                }
 
-                    ColumnLayout {
-                        id: ringCommands
-                        anchors.centerIn: parent
-                        width: parent.width - Theme.space1
-                        spacing: Theme.spaceHalf
+                Rectangle {
+                    x: 250 - 42
+                    y: 250 - 42
+                    width: 84
+                    height: 84
+                    radius: 42
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.border
+                }
 
-                        Text {
+                Text {
+                    x: 250 - width / 2
+                    y: 250 - 42 - 26
+                    width: 160
+                    horizontalAlignment: Text.AlignHCenter
+                    text: SettingsQuickMenus.currentDisplayName
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeBody
+                    color: Theme.textPrimary
+                    elide: Text.ElideRight
+                }
+
+                Repeater {
+                    model: SettingsQuickMenus.previewModel
+
+                    delegate: Item {
+                        id: ringSlot
+                        objectName: "quickRingSlot_" + slotIndex
+                        required property int slotIndex
+                        required property var commands
+                        required property int slotCount
+
+                        property real angle: -Math.PI / 2
+                                             + slotIndex * 2 * Math.PI
+                                               / Math.max(1, slotCount)
+
+                        width: Math.max(120, ringSlotCards.childrenRect.width)
+                        height: Math.max(Theme.controlHeightSm, ringSlotCards.childrenRect.height)
+                        x: 250 + 142 * Math.cos(angle) - width / 2
+                        y: 250 + 142 * Math.sin(angle) - height / 2
+                        z: 2
+
+                        Rectangle {
+                            anchors.fill: parent
                             visible: ringSlot.commands.length === 0
-                            Layout.fillWidth: true
-                            text: String(ringSlot.slotIndex + 1)
-                            horizontalAlignment: Text.AlignHCenter
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textMuted
+                                     && (page.selectedSlot === ringSlot.slotIndex
+                                         || page.dragHoverSlot === ringSlot.slotIndex)
+                            radius: Theme.radiusMd
+                            color: page.dragHoverSlot === ringSlot.slotIndex
+                                   ? Theme.accentSelected : "transparent"
+                            border.width: 1
+                            border.color: Theme.accent
                         }
 
-                        Repeater {
-                            model: ringSlot.commands
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: page.selectedSlot = ringSlot.slotIndex
+                        }
 
-                            delegate: Rectangle {
-                                id: ringChip
-                                required property var modelData
-                                required property int index
+                        Column {
+                            id: ringSlotCards
+                            anchors.centerIn: parent
+                            spacing: 2
 
-                                Layout.fillWidth: true
-                                implicitHeight: Theme.controlHeightSm - Theme.space1
-                                radius: Theme.radiusSm
-                                color: Theme.bgRecessed
+                            Repeater {
+                                model: ringSlot.commands
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: function(mouse) {
-                                        if (mouse.button === Qt.RightButton)
-                                            SettingsQuickMenus.removeCommand(ringSlot.slotIndex, ringChip.index)
+                                delegate: Rectangle {
+                                    id: ringChip
+                                    required property var modelData
+                                    required property int index
+
+                                    width: ringChipRow.implicitWidth + 16
+                                    height: 24
+                                    radius: Theme.radiusMd
+                                    color: Theme.bgCard
+                                    border.width: 1
+                                    border.color: Theme.border
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        onClicked: function(mouse) {
+                                            if (mouse.button === Qt.RightButton) {
+                                                SettingsQuickMenus.removeCommand(ringSlot.slotIndex, ringChip.index)
+                                            } else {
+                                                page.selectedSlot = ringSlot.slotIndex
+                                            }
+                                        }
                                     }
-                                }
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.space1
-                                    anchors.rightMargin: Theme.spaceHalf
-                                    spacing: Theme.spaceHalf
+                                    Row {
+                                        id: ringChipRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
 
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: ringChip.modelData.label
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.textPrimary
-                                        elide: Text.ElideRight
-                                    }
-                                    IconButton {
-                                        iconSource: "../assets/icons/close.svg"
-                                        iconTint: Theme.textSecondary
-                                        implicitWidth: Theme.controlHeightSm - Theme.space2
-                                        implicitHeight: Theme.controlHeightSm - Theme.space2
-                                        tip: qsTranslate("PieMenuEditor", "Remove")
-                                        onClicked: SettingsQuickMenus.removeCommand(ringSlot.slotIndex, ringChip.index)
+                                        Rectangle {
+                                            visible: ringChip.modelData.isToggle
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 12
+                                            height: 12
+                                            radius: 3
+                                            color: "transparent"
+                                            border.width: 1
+                                            border.color: Theme.textMuted
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: ringChip.modelData.label
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.textPrimary
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: String(ringSlot.slotIndex + 1)
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.textMuted
+                                        }
                                     }
                                 }
                             }
@@ -454,53 +534,49 @@ ColumnLayout {
 
             Column {
                 id: listPanels
-                width: Theme.comboWidthMedium
+                width: 260
                 height: childrenRect.height
                 spacing: Theme.space1
                 x: SettingsQuickMenus.currentDirectionIndex === 1
-                   ? Theme.space2
-                   : listArea.width - width - Theme.space2
+                   ? Theme.space4
+                   : listArea.width - width - Theme.space4
                 y: (listArea.height - height) / 2
 
                 Repeater {
                     model: SettingsQuickMenus.previewModel
 
-                    delegate: Rectangle {
+                    delegate: Item {
                         id: listPanel
                         objectName: "quickListSlot_" + slotIndex
                         required property int slotIndex
                         required property var commands
 
                         width: listPanels.width
-                        height: Math.max(Theme.controlHeightSm, listPanelCommands.implicitHeight + Theme.space1)
-                        radius: Theme.radiusMd
-                        color: page.dragHoverSlot === listPanel.slotIndex
-                               ? Theme.accentSelected : Theme.bgCard
-                        border.width: page.dragHoverSlot === listPanel.slotIndex ? 2 : 1
-                        border.color: (page.selectedSlot === listPanel.slotIndex
-                                       || page.dragHoverSlot === listPanel.slotIndex)
-                                      ? Theme.accent : Theme.border
+                        height: Math.max(Theme.controlHeightSm, listPanelRows.childrenRect.height)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: listPanel.commands.length > 0
+                                     || page.selectedSlot === listPanel.slotIndex
+                                     || page.dragHoverSlot === listPanel.slotIndex
+                            radius: Theme.radiusMd
+                            color: page.dragHoverSlot === listPanel.slotIndex
+                                   ? Theme.accentSelected : Theme.bgCard
+                            border.width: page.dragHoverSlot === listPanel.slotIndex ? 2 : 1
+                            border.color: page.selectedSlot === listPanel.slotIndex
+                                          || page.dragHoverSlot === listPanel.slotIndex
+                                          ? Theme.accent : Theme.border
+                        }
 
                         MouseArea {
                             anchors.fill: parent
                             onClicked: page.selectedSlot = listPanel.slotIndex
                         }
 
-                        ColumnLayout {
-                            id: listPanelCommands
-                            anchors.centerIn: parent
-                            width: parent.width - Theme.space1
-                            spacing: Theme.spaceHalf
-
-                            Text {
-                                visible: listPanel.commands.length === 0
-                                Layout.fillWidth: true
-                                text: String(listPanel.slotIndex + 1)
-                                horizontalAlignment: Text.AlignHCenter
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.textMuted
-                            }
+                        Column {
+                            id: listPanelRows
+                            width: parent.width
+                            spacing: 0
 
                             Repeater {
                                 model: listPanel.commands
@@ -510,26 +586,39 @@ ColumnLayout {
                                     required property var modelData
                                     required property int index
 
-                                    Layout.fillWidth: true
-                                    implicitHeight: Theme.controlHeightSm - Theme.space1
+                                    width: listPanelRows.width
+                                    height: 24
                                     radius: Theme.radiusSm
-                                    color: Theme.bgRecessed
+                                    color: "transparent"
 
                                     MouseArea {
                                         anchors.fill: parent
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                                         onClicked: function(mouse) {
-                                            if (mouse.button === Qt.RightButton)
+                                            if (mouse.button === Qt.RightButton) {
                                                 SettingsQuickMenus.removeCommand(listPanel.slotIndex, listChip.index)
+                                            } else {
+                                                page.selectedSlot = listPanel.slotIndex
+                                            }
                                         }
                                     }
 
                                     RowLayout {
                                         anchors.fill: parent
-                                        anchors.leftMargin: Theme.space1
-                                        anchors.rightMargin: Theme.spaceHalf
-                                        spacing: Theme.spaceHalf
+                                        anchors.leftMargin: Theme.space2
+                                        anchors.rightMargin: Theme.space2
+                                        spacing: Theme.space1
 
+                                        Rectangle {
+                                            visible: listChip.modelData.isToggle
+                                            Layout.preferredWidth: 12
+                                            Layout.preferredHeight: 12
+                                            Layout.alignment: Qt.AlignVCenter
+                                            radius: 3
+                                            color: "transparent"
+                                            border.width: 1
+                                            border.color: Theme.textMuted
+                                        }
                                         Text {
                                             Layout.fillWidth: true
                                             text: listChip.modelData.label
@@ -537,14 +626,6 @@ ColumnLayout {
                                             font.pixelSize: Theme.fontSizeSmall
                                             color: Theme.textPrimary
                                             elide: Text.ElideRight
-                                        }
-                                        IconButton {
-                                            iconSource: "../assets/icons/close.svg"
-                                            iconTint: Theme.textSecondary
-                                            implicitWidth: Theme.controlHeightSm - Theme.space2
-                                            implicitHeight: Theme.controlHeightSm - Theme.space2
-                                            tip: qsTranslate("PieMenuEditor", "Remove")
-                                            onClicked: SettingsQuickMenus.removeCommand(listPanel.slotIndex, listChip.index)
                                         }
                                     }
                                 }

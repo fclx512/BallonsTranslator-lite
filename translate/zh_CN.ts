@@ -1367,6 +1367,14 @@
             <translation>已向主窗口发送请求，正在等待结果。</translation>
         </message>
         <message>
+            <source>Applied.</source>
+            <translation>已应用。</translation>
+        </message>
+        <message>
+            <source>Apply failed.</source>
+            <translation>应用失败。</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
@@ -3190,6 +3198,16 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Remove</source>
             <translation>移除</translation>
         </message>
+        <message>
+            <location filename="../qml/pages/QuickMenusPage.qml" />
+            <source>Close Tab</source>
+            <translation>关闭页签</translation>
+        </message>
+        <message>
+            <location filename="../qml/pages/QuickMenusPage.qml" />
+            <source>Press shortcut</source>
+            <translation>按下快捷键</translation>
+        </message>
     </context>
     <context>
         <name>PageListView</name>
@@ -3601,6 +3619,161 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>Default follows Low VRAM Mode. On CUDA, 32 splits only the input encoder. Lower values also split the generation model to save more VRAM.</source>
             <translation>默认跟随低显存模式。CUDA 上 32 只切分输入编码器，更小的值会同时切分生成模型以进一步节省显存。</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Bubble padding</source>
+            <translation>气泡留白</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>CTD Detect Size</source>
+            <translation>CTD 检测尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>CTD Max Split Batch Size</source>
+            <translation>CTD 最大分批大小</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Confidence Threshold</source>
+            <translation>置信度阈值</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Detect size</source>
+            <translation>检测尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Detection Size</source>
+            <translation>检测尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Extract Colors</source>
+            <translation>提取颜色</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Extract colors</source>
+            <translation>提取颜色</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Font Size Multiplier</source>
+            <translation>字号缩放系数</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Font size multiplier</source>
+            <translation>字号缩放系数</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>GPU blocks</source>
+            <translation>GPU 分块数</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>IoU Threshold</source>
+            <translation>IoU 阈值</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Label</source>
+            <translation>标签</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Line IoU</source>
+            <translation>行 IoU 阈值</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Line confidence</source>
+            <translation>行置信度阈值</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Line detect size</source>
+            <translation>行检测尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Line detector</source>
+            <translation>行检测器</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Line merge text lines</source>
+            <translation>合并行文本</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Low VRAM Mode</source>
+            <translation>低显存模式</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Mask Expansion Size</source>
+            <translation>掩膜膨胀尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Mask expansion size</source>
+            <translation>掩膜膨胀尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Max Font Size</source>
+            <translation>最大字号</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Merge Text Lines</source>
+            <translation>合并文本行</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Min Font Size</source>
+            <translation>最小字号</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Model Path</source>
+            <translation>模型路径</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Model path</source>
+            <translation>模型路径</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>SFX threshold</source>
+            <translation>拟声词阈值</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Text threshold</source>
+            <translation>文本阈值</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Types</source>
+            <translation>文本区域类型</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Vertical Text</source>
+            <translation>竖排文本</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Wide Color Correction</source>
+            <translation>宽范围色彩校正</translation>
         </message>
     </context>
     <context>
@@ -7365,6 +7538,10 @@ Please check the URL and your network.</source>
             <source>Uncheck All</source>
             <translation>取消全选</translation>
         </message>
+        <message>
+            <source>Missing: {fields}</source>
+            <translation>缺失：{fields}</translation>
+        </message>
     </context>
     <context>
         <name>LLMProfileListWidget</name>
@@ -9224,6 +9401,20 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Model files not found: {files}. Selecting this module offers to download them.</source>
             <translation>未找到模型文件：{files}。选中该模块即可下载。</translation>
+        </message>
+    </context>
+    <context>
+        <name>QKeySequenceEdit</name>
+        <message>
+            <source>Press shortcut</source>
+            <translation>按下快捷键</translation>
+        </message>
+    </context>
+    <context>
+        <name>CloseButton</name>
+        <message>
+            <source>Close Tab</source>
+            <translation>关闭页签</translation>
         </message>
     </context>
 </TS>

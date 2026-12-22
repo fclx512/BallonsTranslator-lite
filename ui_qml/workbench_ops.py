@@ -404,8 +404,10 @@ def merge_blocks(
     groups: Sequence[MergeGroup],
     *,
     flatten_lines: bool = True,
+    reversed_keys: Sequence[GroupKey] | None = None,
 ) -> Tuple[List, List[GroupKey]]:
     """Rebuild one page's block list; returns ``(new_blocks, applied_keys)``."""
+    reversed_set = set(reversed_keys or ())
     replacements: Dict[int, object] = {}
     consumed = set()
     applied: List[GroupKey] = []
@@ -419,6 +421,8 @@ def merge_blocks(
                 rect_of(pair[1]) or [0, 0, 0, 0], group.vertical, pair[0]
             ),
         )
+        if group.key in reversed_set:
+            ordered.reverse()
         merged = copy.deepcopy(members[0][1])
         merged.source_lines = _merged_text(ordered, flatten_lines)
         merged.lines = [

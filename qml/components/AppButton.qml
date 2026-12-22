@@ -7,6 +7,8 @@ Button {
     property string variant: "secondary" // "primary" | "secondary" | "ghost"
     property bool selected: false
     property string tip: ""
+    property color primaryColor: Theme.accent
+    property color primaryTextColor: Theme.inverseText
 
     focusPolicy: Qt.StrongFocus
     implicitHeight: Theme.controlHeight
@@ -31,7 +33,7 @@ Button {
             if (!control.enabled)
                 return Theme.textDisabled
             if (control.variant === "primary")
-                return Theme.inverseText
+                return control.primaryTextColor
             return Theme.textPrimary
         }
     }
@@ -41,9 +43,9 @@ Button {
         border.width: 1
         border.color: {
             if (control.variant === "primary")
-                return control.pressed ? Theme.withAlpha(Theme.accent, 0.82)
-                     : control.hovered ? Theme.withAlpha(Theme.accent, 0.88)
-                     : Theme.accent
+                return control.pressed ? Theme.withAlpha(control.primaryColor, 0.82)
+                     : control.hovered ? Theme.withAlpha(control.primaryColor, 0.88)
+                     : control.primaryColor
             if (control.variant === "ghost")
                 return "transparent"
             if (control.selected)
@@ -52,9 +54,9 @@ Button {
         }
         color: {
             if (control.variant === "primary")
-                return control.pressed ? Theme.withAlpha(Theme.accent, 0.82)
-                     : control.hovered ? Theme.withAlpha(Theme.accent, 0.88)
-                     : Theme.accent
+                return control.pressed ? Theme.withAlpha(control.primaryColor, 0.82)
+                     : control.hovered ? Theme.withAlpha(control.primaryColor, 0.88)
+                     : control.primaryColor
             if (control.variant === "ghost")
                 return control.selected ? Theme.accentSelected
                      : control.hovered ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)

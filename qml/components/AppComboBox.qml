@@ -13,6 +13,10 @@ ComboBox {
     font.pixelSize: Theme.fontSizeBody
     hoverEnabled: true
     property string tip: ""
+    property int textLeftPadding: Theme.space3
+    property int textRightPadding: Theme.space3
+    property int indicatorSize: Theme.iconSize
+    property int indicatorRightMargin: Theme.space3
 
     ToolTip.visible: control.tip.length > 0 && control.hovered
     ToolTip.text: control.tip
@@ -38,8 +42,8 @@ ComboBox {
     }
 
     contentItem: Text {
-        leftPadding: Theme.space3
-        rightPadding: control.indicator.width + Theme.space3
+        leftPadding: control.textLeftPadding
+        rightPadding: control.indicator.width + control.textRightPadding
         text: control.displayText
         font: control.font
         color: control.enabled ? Theme.textPrimary : Theme.textDisabled
@@ -48,10 +52,10 @@ ComboBox {
     }
 
     indicator: Item {
-        x: control.width - width - Theme.space3
+        x: control.width - width - control.indicatorRightMargin
         y: (control.height - height) / 2
-        width: Theme.iconSize
-        height: Theme.iconSize
+        width: control.indicatorSize
+        height: control.indicatorSize
 
         Image {
             id: arrowImage

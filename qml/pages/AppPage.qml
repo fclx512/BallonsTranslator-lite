@@ -75,6 +75,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Updates")
 
         SettingRow {
@@ -185,6 +187,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "External Editor")
 
         ColumnLayout {
@@ -228,15 +232,17 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Workbench Prompts")
 
         SettingRow {
             label: ""
-            note: qsTranslate("ConfigPanel", "Ask for confirmation before workbench actions that call the AI (e.g. Prepare for translation).")
 
             AppCheckBox {
                 objectName: "confirmCostlyCheck"
                 text: qsTranslate("ConfigPanel", "Confirm Costly Workbench Actions")
+                tip: qsTranslate("ConfigPanel", "Ask for confirmation before workbench actions that call the AI (e.g. Prepare for translation).")
                 checked: SettingsApp.workbenchConfirmCostly
                 onClicked: SettingsApp.setWorkbenchConfirmCostly(checked)
             }
@@ -245,6 +251,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Import / Export")
 
         SettingRow {
@@ -284,6 +292,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Note Animations")
 
         SettingRow {

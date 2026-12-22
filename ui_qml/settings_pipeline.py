@@ -50,11 +50,16 @@ _STAGE_EXCLUDE = {
 }
 
 
-def _load_intros() -> dict[str, str]:
+def _load_intros() -> dict[str, tuple[str, str]]:
     """Read ``ui/model_intros.py`` via AST so we reuse the text/translations
-    without importing the legacy qtpy-only UI module."""
+    without importing the legacy qtpy-only UI module.
+
+    Store ``(context, source)`` pairs only: translating at import time misses
+    the translator installed later by the QML app (this module is imported
+    before ``create_qml_app`` / ``create_main_window_context`` runs).
+    """
     path = _ROOT / "ui" / "model_intros.py"
-    result: dict[str, str] = {}
+    result: dict[str, tuple[str, str]] = {}
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except Exception:
@@ -76,24 +81,80 @@ def _load_intros() -> dict[str, str]:
                 continue
             if not isinstance(key, str):
                 continue
-            text = ""
+            context, source = "", ""
             if isinstance(value_node, ast.Call) and len(value_node.args) >= 2:
                 try:
-                    context = ast.literal_eval(value_node.args[0])
-                    source = ast.literal_eval(value_node.args[1])
-                    text = QCoreApplication.translate(str(context), str(source))
+                    context = str(ast.literal_eval(value_node.args[0]))
+                    source = str(ast.literal_eval(value_node.args[1]))
                 except Exception:
-                    text = ""
+                    context, source = "", ""
             elif isinstance(value_node, ast.Constant) and isinstance(
                 value_node.value, str
             ):
-                text = value_node.value
-            if text:
-                result[key] = text
+                source = value_node.value
+            if source:
+                result[key] = (context, source)
     return result
 
 
-INTROS = _load_intros()
+INTRO_SOURCES = _load_intros()
+
+# Module param ``display_name`` values are plain data (translated at render
+# time through the ``ParamWidget`` context).  Listing the literals here keeps
+# the i18n extractor aware of them and gives the QML page the same Chinese
+# labels the legacy ParamWidget shows.
+_PARAM_LABEL_TR: dict[str, str] | None = None
+
+
+def _param_label_tr(display_name: str) -> str:
+    """Translate a param display name at runtime (after the QML app installed
+    its translator; module import happens earlier)."""
+    global _PARAM_LABEL_TR
+    if _PARAM_LABEL_TR is None:
+        _PARAM_LABEL_TR = {
+            "Bubble padding": translate("ParamWidget", "Bubble padding"),
+            "CTD Detect Size": translate("ParamWidget", "CTD Detect Size"),
+            "CTD Max Split Batch Size": translate("ParamWidget", "CTD Max Split Batch Size"),
+            "Confidence Threshold": translate("ParamWidget", "Confidence Threshold"),
+            "Detect size": translate("ParamWidget", "Detect size"),
+            "Detection Size": translate("ParamWidget", "Detection Size"),
+            "Extract Colors": translate("ParamWidget", "Extract Colors"),
+            "Extract colors": translate("ParamWidget", "Extract colors"),
+            "Font Size Multiplier": translate("ParamWidget", "Font Size Multiplier"),
+            "Font size multiplier": translate("ParamWidget", "Font size multiplier"),
+            "GPU blocks": translate("ParamWidget", "GPU blocks"),
+            "IoU Threshold": translate("ParamWidget", "IoU Threshold"),
+            "Label": translate("ParamWidget", "Label"),
+            "Line IoU": translate("ParamWidget", "Line IoU"),
+            "Line confidence": translate("ParamWidget", "Line confidence"),
+            "Line detect size": translate("ParamWidget", "Line detect size"),
+            "Line detector": translate("ParamWidget", "Line detector"),
+            "Line merge text lines": translate("ParamWidget", "Line merge text lines"),
+            "Low VRAM Mode": translate("ParamWidget", "Low VRAM Mode"),
+            "Mask Expansion Size": translate("ParamWidget", "Mask Expansion Size"),
+            "Mask expansion size": translate("ParamWidget", "Mask expansion size"),
+            "Max Font Size": translate("ParamWidget", "Max Font Size"),
+            "Merge Text Lines": translate("ParamWidget", "Merge Text Lines"),
+            "Min Font Size": translate("ParamWidget", "Min Font Size"),
+            "Model Path": translate("ParamWidget", "Model Path"),
+            "Model path": translate("ParamWidget", "Model path"),
+            "SFX threshold": translate("ParamWidget", "SFX threshold"),
+            "Text threshold": translate("ParamWidget", "Text threshold"),
+            "Types": translate("ParamWidget", "Types"),
+            "Vertical Text": translate("ParamWidget", "Vertical Text"),
+            "Wide Color Correction": translate("ParamWidget", "Wide Color Correction"),
+        }
+    return _PARAM_LABEL_TR.get(
+        display_name, translate("ParamWidget", display_name)
+    )
+
+
+def _intro_for(stage: str, module: str) -> str:
+    pair = INTRO_SOURCES.get(f"{stage}:{module}")
+    if not pair:
+        return ""
+    context, source = pair
+    return translate(context, source) if context else source
 
 
 def _param_entry_value(entry: Any) -> Any:
@@ -357,12 +418,11 @@ class PipelineController(BaseSettingsController):
         valid = [k for k in all_keys if k not in excluded]
         skip = [k for k in valid if k.lower().startswith("none")]
         rest = [k for k in valid if k not in skip]
-        state.keys = skip + rest
-        state.key_model.set_values(state.keys)
-        # dependency hints as combo tooltip fallback
+        # dependency hints as combo tooltip fallback (legacy groups modules
+        # with extra deps after the lightweight ones)
         notes = {}
         if registry is not None:
-            for key in state.keys:
+            for key in skip + rest:
                 spec = registry.get(key)
                 parts = []
                 for pkg in (
@@ -391,6 +451,10 @@ class PipelineController(BaseSettingsController):
                         f"{n_models} model file" + ("s" if n_models > 1 else "")
                     )
                 notes[key] = ", ".join(parts) if parts else None
+        normal = [k for k in rest if not notes.get(k)]
+        dep = [k for k in rest if notes.get(k)]
+        state.keys = skip + normal + dep
+        state.key_model.set_values(state.keys)
         self._help_notes[state.stage] = notes
 
     def _select_module(self, state: _StageState, initial: bool = False, index: int | None = None) -> None:
@@ -461,7 +525,7 @@ class PipelineController(BaseSettingsController):
             state.profile_model.set_values(options)
             state.profile_value = value
             state.profile_index = options.index(value) if value in options else 0
-        state.intro = INTROS.get(f"{state.stage}:{state.module}", "")
+        state.intro = _intro_for(state.stage, state.module)
         state.help_note = self._help_notes.get(state.stage, {}).get(state.module) or ""
         state.params_model.set_rows(self._build_rows(state))
 
@@ -483,7 +547,7 @@ class PipelineController(BaseSettingsController):
                 if "type" not in entry and isinstance(raw_value, bool):
                     ptype = "checkbox"
                 if entry.get("display_name"):
-                    label = translate("ParamWidget", str(entry["display_name"]))
+                    label = _param_label_tr(str(entry["display_name"]))
                 elif key == "device":
                     label = translate("ParamWidget", "Device")
                 elif key == "max_new_tokens":
@@ -1022,6 +1086,22 @@ class PipelineController(BaseSettingsController):
     @Property(str, notify=translatorIntroChanged)
     def translatorIntro(self) -> str:
         return self._stages["translator"].intro
+
+    @Property(str, notify=detectIntroChanged)
+    def detectHelpNote(self) -> str:
+        return self._stages["textdetector"].help_note
+
+    @Property(str, notify=ocrIntroChanged)
+    def ocrHelpNote(self) -> str:
+        return self._stages["ocr"].help_note
+
+    @Property(str, notify=inpaintIntroChanged)
+    def inpaintHelpNote(self) -> str:
+        return self._stages["inpainter"].help_note
+
+    @Property(str, notify=translatorIntroChanged)
+    def translatorHelpNote(self) -> str:
+        return self._stages["translator"].help_note
 
     @Property(int, notify=translatorProfileChanged)
     def translatorProfileIndex(self) -> int:

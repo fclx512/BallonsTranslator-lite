@@ -16,6 +16,11 @@ Item {
     property bool outlineOnHover: false
     property bool emphasizeIcon: false
     property string tip: ""
+    property color normalIconColor: Theme.iconNormal
+    property color hoverIconColor: Theme.iconActive
+    property color checkedIconColor: Theme.iconActive
+    property color checkedBackground: Theme.accentSelected
+    property color checkedBorderColor: Theme.accent
     property int iconSize: Theme.space8
     property bool warningHover: false
 
@@ -32,7 +37,7 @@ Item {
         radius: Theme.radiusMd
         color: {
             if (root.checked || root.menuOpen)
-                return Theme.accentSelected
+                return root.checkedBackground
             if (root.hovered && !root.outlineOnHover)
                 return root.warningHover ? Theme.danger : Theme.bgHover
             if (root.warningHover)
@@ -40,7 +45,7 @@ Item {
             return Theme.withAlpha(Theme.bgHover, 0)
         }
         border.width: root.hovered && root.outlineOnHover && !(root.checked || root.menuOpen) ? 1 : 0
-        border.color: Theme.border
+        border.color: (root.checked || root.menuOpen) ? root.checkedBorderColor : Theme.border
 
         Behavior on color {
             enabled: Theme.animationEnabled
@@ -67,9 +72,11 @@ Item {
         colorizationColor: {
             if (root.warningHover && root.hovered)
                 return Theme.inverseText
-            if (root.checked || root.menuOpen || root.hovered || root.emphasizeIcon)
-                return Theme.iconActive
-            return Theme.iconNormal
+            if (root.checked || root.menuOpen)
+                return root.checkedIconColor
+            if (root.hovered || root.emphasizeIcon)
+                return root.hoverIconColor
+            return root.normalIconColor
         }
     }
 
@@ -97,7 +104,7 @@ Item {
         background: Rectangle {
             color: Theme.bgCard
             border.width: 1
-            border.color: Theme.border
+            border.color: (root.checked || root.menuOpen) ? root.checkedBorderColor : Theme.border
             radius: Theme.radiusSm
         }
     }

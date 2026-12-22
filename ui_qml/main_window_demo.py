@@ -19,6 +19,7 @@ No legacy ``ui/`` widget module is imported; only ``utils.config.pcfg`` and
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -41,7 +42,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QFont, QGuiApplication, QMouseEvent, QWheelEvent
+from PySide6.QtGui import QCursor, QFont, QGuiApplication, QMouseEvent, QWheelEvent
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance, qmlRegisterType
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -111,6 +112,9 @@ class MainWindowContext:
     window_ref: QQuickWindow | None = None
     extra_controllers: list[object] = field(default_factory=list)
     run_pipeline: RunPipelineController | None = None
+    shortcuts: ShortcutsController | None = None
+    quick_menus: QuickMenusController | None = None
+    typesetting: TypesettingController | None = None
 
     def find_child_window(self, object_name: str) -> QQuickWindow | None:
         for root in self.engine.rootObjects():
@@ -294,9 +298,14 @@ def create_main_window_context(
             models, settings_pipeline, llm, shortcuts, quick_menus,
         ],
         run_pipeline=run_pipeline,
+        shortcuts=shortcuts,
+        quick_menus=quick_menus,
+        typesetting=typesetting,
     )
     window = context.window
     context.window_ref = window
+    controller.attach_window(window)
+    controller.attach_settings(settings)
 
     def _show_child_window(path: Path, object_name: str) -> QQuickWindow | None:
         existing = context.find_child_window(object_name)
@@ -425,6 +434,24 @@ def create_main_window_context(
     )
     controller.actionRequested.connect(_on_action)
     settings.clipTextOverflowChanged.connect(controller.onClipTextOverflowChanged)
+    # Live shortcut / quick-menu edits from the settings window.
+    shortcuts.shortcutsEdited.connect(controller.refreshShortcuts)
+    for signal in (
+        quick_menus.menusChanged,
+        quick_menus.previewChanged,
+        quick_menus.currentChanged,
+        quick_menus.conflictChanged,
+    ):
+        signal.connect(controller.refreshPieMenus)
+    # Typesetting switches that affect existing block rendering invalidate
+    # the cached block textures immediately.
+    for signal in (
+        typesetting.punctuationPositionChanged,
+        typesetting.compactPunctuationChanged,
+        typesetting.halfwidthCornerBracketsChanged,
+        typesetting.halfwidthHorizontalChanged,
+    ):
+        signal.connect(controller.onTextRenderConfigChanged)
     run_pipeline.cancelRequested.connect(_on_pipeline_cancel)
     run_pipeline.startRequested.connect(_on_pipeline_start_requested)
     run_pipeline.finished.connect(_on_pipeline_finished)
@@ -1909,7 +1936,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         merge_list_count = int(merge_list.property("count")) if merge_list is not None else -1
         if merge_win is not None:
             merge_win.close()
-        merge_msg = controller.applyWorkbenchMerge([merge_rows[0]["key"]], True)
+        merge_msg = controller.applyWorkbenchMerge([merge_rows[0]["key"]], True, [])
         merged_blocks = controller.current_blocks()
         merged_ok = (
             len(merge_rows) == 1
@@ -4696,6 +4723,401 @@ def run_smoke(ctx: MainWindowContext) -> int:
         except Exception:
             pass
         shutil.rmtree(adv_root, ignore_errors=True)
+
+    # 21. Dynamic shortcuts + quick-menu runtime + typesetting invalidation.
+    from PySide6.QtTest import QTest as _QTest2
+
+    shortcuts = ctx.shortcuts
+    quick_menus = ctx.quick_menus
+    typesetting = ctx.typesetting
+    canvas = find_item(window, "canvasView")
+    orig_shortcuts = copy.deepcopy(getattr(pcfg, "shortcuts", {}))
+    orig_pie_menus = copy.deepcopy(getattr(pcfg, "pie_menus", []))
+    orig_typesetting = {
+        attr: getattr(pcfg, attr)
+        for attr in (
+            "punctuation_position",
+            "compact_vertical_punctuation_spacing",
+            "halfwidth_jp_corner_brackets",
+            "halfwidth_jp_corner_brackets_horizontal",
+        )
+    }
+    try:
+        controller.cancelPieMenu()
+        # Earlier smoke sections may leave a temp project whose directory was
+        # removed in cleanup; reload the demo project so page switches during
+        # the shortcut checks still resolve valid images.
+        if DEMO_DIR.exists():
+            controller.loadProject(str(DEMO_DIR))
+            wait_for_image(ctx)
+            _wait(100)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        window.requestActivate()
+        _wait(100)
+        if canvas is not None:
+            canvas.forceActiveFocus()
+        _wait(60)
+
+        # 21a. Settings-controller shortcut edits update the live QML window.
+        shortcut_ok = False
+        shortcut_detail = "missing-controller"
+        if shortcuts is not None:
+            page_before = controller.currentPageIndex
+            _QTest2.keyClick(window, Qt.Key.Key_D)
+            _wait(120)
+            page_after_default = controller.currentPageIndex
+
+            shortcuts.clearAction("next_page")
+            _wait(80)
+            cleared_map = dict(controller.property("shortcutMap") or {})
+            _QTest2.keyClick(window, Qt.Key.Key_D)
+            _wait(120)
+            page_after_clear = controller.currentPageIndex
+
+            shortcuts.startRecording("next_page")
+            shortcuts.commitRecording(int(Qt.Key.Key_F6.value), 0)
+            _wait(80)
+            rebind_map = dict(controller.property("shortcutMap") or {})
+            _QTest2.keyClick(window, Qt.Key.Key_F6)
+            _wait(120)
+            page_after_rebind = controller.currentPageIndex
+
+            shortcuts.resetAction("next_page")
+            _wait(80)
+            reset_map = dict(controller.property("shortcutMap") or {})
+            _QTest2.keyClick(window, Qt.Key.Key_D)
+            _wait(120)
+            page_after_reset = controller.currentPageIndex
+
+            # Undo: cleared key does nothing; rebinding to Ctrl+Shift+U works.
+            if canvas is not None:
+                canvas.forceActiveFocus()
+            _wait(50)
+            controller.selectBlockOnly(0)
+            original_text = controller.selectedTranslationText
+            controller.setSelectedTranslationText(original_text + " [dyn]")
+            _wait(80)
+            shortcuts.clearAction("undo")
+            _wait(80)
+            _QTest2.keyClick(
+                window,
+                Qt.Key.Key_Z,
+                Qt.KeyboardModifier.ControlModifier,
+            )
+            _wait(120)
+            undo_cleared = controller.selectedTranslationText != original_text
+            shortcuts.startRecording("undo")
+            shortcuts.commitRecording(
+                int(Qt.Key.Key_U.value),
+                int(
+                    (
+                        Qt.KeyboardModifier.ControlModifier
+                        | Qt.KeyboardModifier.ShiftModifier
+                    ).value
+                ),
+            )
+            _wait(80)
+            _QTest2.keyClick(
+                window,
+                Qt.Key.Key_U,
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.ShiftModifier,
+            )
+            _wait(120)
+            undo_rebound = controller.selectedTranslationText == original_text
+            shortcuts.resetAction("undo")
+            _wait(80)
+
+            shortcut_ok = (
+                page_after_default == (page_before + 1) % controller.pageCount
+                and list(cleared_map.get("next_page") or []) == []
+                and page_after_clear == page_after_default
+                and "F6" in list(rebind_map.get("next_page") or [])
+                and page_after_rebind == (page_after_default + 1) % controller.pageCount
+                and list(reset_map.get("next_page") or []) == ["D"]
+                and page_after_reset == (page_after_rebind + 1) % controller.pageCount
+                and undo_cleared
+                and undo_rebound
+            )
+            shortcut_detail = (
+                f"pages={page_before}/{page_after_default}/{page_after_clear}/"
+                f"{page_after_rebind}/{page_after_reset} "
+                f"clear={cleared_map.get('next_page')} reset={reset_map.get('next_page')} "
+                f"undo={undo_cleared}/{undo_rebound}"
+            )
+            controller.selectPage(0)
+            controller.selectBlockOnly(0)
+        check("dynamic shortcuts rebuild and clear/reset from settings", shortcut_ok, shortcut_detail)
+
+        # 21b. Quick-menu runtime: ring/list popup, conflict, click, cancel.
+        pie_ok = False
+        pie_detail = "missing-controller"
+        if canvas is not None and quick_menus is not None:
+            controller.cancelPieMenu()
+            if canvas is not None:
+                canvas.forceActiveFocus()
+            _wait(40)
+            canvas_global = canvas.mapToGlobal(
+                QPointF(canvas.width() / 2.0, canvas.height() / 2.0)
+            )
+            QCursor.setPos(int(round(canvas_global.x())), int(round(canvas_global.y())))
+            _wait(120)
+            anchor_local = window.mapFromGlobal(QCursor.pos())
+            ring_zoom_events: list[int] = []
+            controller.zoomInRequested.connect(lambda: ring_zoom_events.append(1))
+
+            def _menu_payload(trigger: str, layout: str, name: str) -> dict:
+                slots = [[] for _ in range(8)]
+                panels = [[] for _ in range(5)]
+                if layout == "list":
+                    panels[2] = ["zoom_in"]
+                else:
+                    slots[0] = ["zoom_in"]
+                return {
+                    "id": "runtime_test",
+                    "name": name,
+                    "trigger": trigger,
+                    "sectors": 8,
+                    "layout": layout,
+                    "slots": slots,
+                    "direction": "right",
+                    "panels": panels,
+                }
+
+            # Settings-page edit path: QuickMenusController writes trigger.
+            quick_menus.resetDefaults()
+            quick_menus.setCurrentIndex(0)
+            quick_menus.startTriggerRecording()
+            quick_menus.commitTriggerRecording(int(Qt.Key.Key_F10.value), 0)
+            _wait(80)
+            _QTest2.keyPress(window, Qt.Key.Key_F10)
+            _wait(80)
+            settings_trigger_holding = controller.pieMenuState == "holding"
+            _QTest2.keyRelease(window, Qt.Key.Key_F10)
+            _wait(80)
+            settings_trigger_pin = controller.pieMenuState == "pin"
+            settings_pie_data = dict(controller.property("pieMenuData") or {})
+            _QTest2.keyClick(window, Qt.Key.Key_Escape)
+            _wait(80)
+            settings_trigger_closed = controller.pieMenuState == "hidden"
+
+            # Conflict with main shortcut (T = textEditMode): trigger key opens
+            # the menu instead of toggling the mode.
+            pcfg.pie_menus = [_menu_payload("T", "ring", "Ring Test")]
+            controller.refreshPieMenus()
+            mode_before = controller.textEditMode
+            _QTest2.keyPress(window, Qt.Key.Key_T)
+            _wait(80)
+            ring_holding = controller.pieMenuState == "holding"
+            ring_mode_kept = controller.textEditMode == mode_before
+            _QTest2.keyRelease(window, Qt.Key.Key_T)
+            _wait(80)
+            ring_pin = controller.pieMenuState == "pin"
+            ring_data = dict(controller.property("pieMenuData") or {})
+            ring_top_card = (
+                (ring_data.get("groups") or [[]])[0][0]
+                if (ring_data.get("groups") or [[]])[0]
+                else {}
+            )
+            ring_card_point = QPoint(anchor_local.x(), anchor_local.y() - 142)
+            _QTest2.mouseMove(window, ring_card_point)
+            _wait(80)
+            ring_hover_ok = controller._pie_hover_cmd == "zoom_in"
+            zoom_count_before = len(ring_zoom_events)
+            _QTest2.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                ring_card_point,
+            )
+            _wait(140)
+            ring_click_ran = (
+                len(ring_zoom_events) > zoom_count_before
+                and controller.pieMenuState == "hidden"
+            )
+
+            # Esc / trigger-again / center click cancel a pinned menu.
+            _QTest2.keyPress(window, Qt.Key.Key_T)
+            _QTest2.keyRelease(window, Qt.Key.Key_T)
+            _wait(80)
+            _QTest2.keyClick(window, Qt.Key.Key_Escape)
+            _wait(80)
+            ring_esc_cancel = controller.pieMenuState == "hidden"
+            _QTest2.keyPress(window, Qt.Key.Key_T)
+            _QTest2.keyRelease(window, Qt.Key.Key_T)
+            _wait(80)
+            _QTest2.keyPress(window, Qt.Key.Key_T)
+            _wait(60)
+            ring_retrigger_cancel = controller.pieMenuState == "hidden"
+            _QTest2.keyRelease(window, Qt.Key.Key_T)
+            _wait(60)
+            _QTest2.keyPress(window, Qt.Key.Key_T)
+            _QTest2.keyRelease(window, Qt.Key.Key_T)
+            _wait(80)
+            _QTest2.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(anchor_local.x() + 4, anchor_local.y() + 4),
+            )
+            _wait(100)
+            ring_center_cancel = controller.pieMenuState == "hidden"
+
+            # Long hold + hovered release commit.
+            zoom_count_hold = len(ring_zoom_events)
+            _QTest2.keyPress(window, Qt.Key.Key_T)
+            _wait(320)
+            controller.setPieMenuHover("zoom_in")
+            _wait(60)
+            _QTest2.keyRelease(window, Qt.Key.Key_T)
+            _wait(140)
+            ring_hold_commit = (
+                len(ring_zoom_events) > zoom_count_hold
+                and controller.pieMenuState == "hidden"
+            )
+
+            # List layout popup + row click execution.
+            QCursor.setPos(int(round(canvas_global.x())), int(round(canvas_global.y())))
+            _wait(100)
+            anchor_local = window.mapFromGlobal(QCursor.pos())
+            pcfg.pie_menus = [_menu_payload("F9", "list", "List Test")]
+            controller.refreshPieMenus()
+            _QTest2.keyPress(window, Qt.Key.Key_F9)
+            _QTest2.keyRelease(window, Qt.Key.Key_F9)
+            _wait(80)
+            list_pin = (
+                controller.pieMenuState == "pin"
+                and str((dict(controller.property("pieMenuData") or {})).get("layout")) == "list"
+            )
+            zoom_count_list = len(ring_zoom_events)
+            _QTest2.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(anchor_local.x() + 30, anchor_local.y()),
+            )
+            _wait(140)
+            list_click_ran = (
+                len(ring_zoom_events) > zoom_count_list
+                and controller.pieMenuState == "hidden"
+            )
+
+            # Unsupported command is exposed disabled and click cancels.
+            QCursor.setPos(int(round(canvas_global.x())), int(round(canvas_global.y())))
+            _wait(100)
+            anchor_local = window.mapFromGlobal(QCursor.pos())
+            disabled_menu = _menu_payload("F9", "list", "Disabled Test")
+            disabled_menu["panels"] = [[], [], ["copy"], [], []]
+            pcfg.pie_menus = [disabled_menu]
+            controller.refreshPieMenus()
+            _QTest2.keyPress(window, Qt.Key.Key_F9)
+            _QTest2.keyRelease(window, Qt.Key.Key_F9)
+            _wait(80)
+            disabled_data = dict(controller.property("pieMenuData") or {})
+            disabled_cmd = ((disabled_data.get("groups") or [[], [], []])[2] or [{}])[0]
+            _QTest2.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(anchor_local.x() + 30, anchor_local.y()),
+            )
+            _wait(100)
+            disabled_click_cancel = (
+                disabled_cmd.get("enabled") is False
+                and controller.pieMenuState == "hidden"
+            )
+
+            # Text input: trigger key still types normally, Tab stays inert.
+            trans_editor = find_item(window, "translationTextEditor")
+            text_input_ok = True
+            if trans_editor is not None:
+                _click_item(window, trans_editor)
+                _wait(80)
+                before_text = controller.selectedTranslationText
+                _QTest2.keyClick(window, Qt.Key.Key_T)
+                _wait(100)
+                text_input_ok = (
+                    controller.pieMenuState == "hidden"
+                    and controller.selectedTranslationText != before_text
+                    and "t" in str(controller.selectedTranslationText)
+                )
+                controller.undo()
+                _wait(60)
+                if canvas is not None:
+                    canvas.forceActiveFocus()
+
+            pie_ok = (
+                settings_trigger_holding
+                and settings_trigger_pin
+                and settings_trigger_closed
+                and not (settings_pie_data.get("layout") == "list")
+                and ring_holding
+                and ring_mode_kept
+                and ring_pin
+                and ring_top_card.get("cmdId") == "zoom_in"
+                and ring_top_card.get("enabled") is True
+                and ring_hover_ok
+                and ring_click_ran
+                and ring_esc_cancel
+                and ring_retrigger_cancel
+                and ring_center_cancel
+                and ring_hold_commit
+                and list_pin
+                and list_click_ran
+                and disabled_click_cancel
+                and text_input_ok
+            )
+            pie_detail = (
+                f"settings={settings_trigger_holding}/{settings_trigger_pin}/"
+                f"{settings_trigger_closed} ring={ring_holding}/{ring_pin}/"
+                f"mode={ring_mode_kept}/hover={ring_hover_ok}/click={ring_click_ran}/"
+                f"hold={ring_hold_commit} "
+                f"cancel={ring_esc_cancel}/{ring_retrigger_cancel}/{ring_center_cancel} "
+                f"list={list_pin}/{list_click_ran} disabled={disabled_click_cancel} "
+                f"text={text_input_ok}"
+            )
+        check("quick menu runtime opens, executes and cancels", pie_ok, pie_detail)
+
+        # 21c. Typesetting config signals invalidate block text textures.
+        ts_ok = False
+        ts_detail = "missing-controller"
+        if typesetting is not None:
+            rev_before = controller.textRevision
+            blocks_events: list[int] = []
+            controller.blocksChanged.connect(lambda: blocks_events.append(1))
+            typesetting.setPunctuationPosition(1 - int(orig_typesetting["punctuation_position"]))
+            typesetting.setCompactPunctuation(
+                not bool(orig_typesetting["compact_vertical_punctuation_spacing"])
+            )
+            typesetting.setHalfwidthCornerBrackets(
+                not bool(orig_typesetting["halfwidth_jp_corner_brackets"])
+            )
+            typesetting.setHalfwidthHorizontal(
+                not bool(orig_typesetting["halfwidth_jp_corner_brackets_horizontal"])
+            )
+            rev_after = controller.textRevision
+            ts_ok = rev_after >= rev_before + 4 and len(blocks_events) >= 4
+            ts_detail = f"rev={rev_before}->{rev_after} blocks={len(blocks_events)}"
+        check("typesetting render settings invalidate text cache", ts_ok, ts_detail)
+    finally:
+        try:
+            controller.cancelPieMenu()
+        except Exception:
+            pass
+        try:
+            pcfg.shortcuts = orig_shortcuts
+            pcfg.pie_menus = orig_pie_menus
+            for attr, value in orig_typesetting.items():
+                setattr(pcfg, attr, value)
+            controller.refreshShortcuts()
+            controller.refreshPieMenus()
+            controller.onTextRenderConfigChanged()
+            controller.setTextEditMode(True)
+            controller.selectPage(0)
+        except Exception:
+            pass
 
     if ctx.warnings:
         check("no QML warnings", False, "; ".join(ctx.warnings))

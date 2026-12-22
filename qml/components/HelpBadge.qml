@@ -6,16 +6,20 @@ Item {
     id: root
     property string note: ""
 
-    implicitWidth: Theme.iconSize
-    implicitHeight: Theme.iconSize
+    implicitWidth: 20
+    implicitHeight: 20
 
     Rectangle {
         anchors.fill: parent
-        radius: Theme.radiusLg
+        radius: 10
         color: hover.hovered ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
         border.width: 1
-        border.color: hover.hovered ? Theme.iconNormal : Theme.textMuted
+        border.color: hover.hovered ? Theme.accent : Theme.textMuted
         Behavior on color {
+            enabled: Theme.animationEnabled
+            ColorAnimation { duration: Theme.motionFast }
+        }
+        Behavior on border.color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }
         }
@@ -24,8 +28,8 @@ Item {
             text: "?"
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
-            font.weight: Font.DemiBold
-            color: hover.hovered ? Theme.textPrimary : Theme.textMuted
+            font.weight: Font.Bold
+            color: hover.hovered ? Theme.accent : Theme.textMuted
         }
     }
 

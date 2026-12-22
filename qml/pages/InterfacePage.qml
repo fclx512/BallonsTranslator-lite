@@ -12,6 +12,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Appearance")
 
         SettingRow {
@@ -20,7 +22,9 @@ ColumnLayout {
 
             AppComboBox {
                 objectName: "themeCombo"
-                Layout.preferredWidth: Theme.comboWidthMedium
+                Layout.preferredWidth: Theme.comboWidthShort
+                implicitHeight: 34
+                font.pixelSize: 14
                 model: [
                     qsTranslate("ConfigPanel", "Neutral Gray (Antheia)"),
                     qsTranslate("ConfigPanel", "Classic Blue-Gray (EVA)")
@@ -33,21 +37,13 @@ ColumnLayout {
         }
 
         SettingRow {
-            label: ""
-            AppCheckBox {
-                objectName: "darkModeCheck"
-                text: qsTranslate("TitleBar", "Dark Mode")
-                checked: Settings.darkMode
-                onClicked: Settings.setDarkMode(checked)
-            }
-        }
-
-        SettingRow {
             label: qsTranslate("ConfigPanel", "Animation")
             note: qsTranslate("ConfigPanel", "<p>Controls UI transition smoothness:</p><p><b>Auto</b> — matches display refresh rate<br/><b>Specific FPS</b> — cap GPU usage<br/><b>Off</b> — disables all animations</p>")
 
             AppComboBox {
-                Layout.preferredWidth: Theme.comboWidthMedium
+                Layout.preferredWidth: Theme.comboWidthShort
+                implicitHeight: 34
+                font.pixelSize: 14
                 model: [
                     qsTranslate("ConfigPanel", "Auto (match display)"),
                     "60 FPS",
@@ -64,13 +60,17 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Canvas")
 
         SettingRow {
-            label: qsTranslate("ConfigPanel", "Fit image to window when opening")
+            label: ""
+            Layout.bottomMargin: Settings.fitWindow ? 0 : Theme.space1
             note: qsTranslate("ConfigPanel", "<p>Automatically scale the image to fit the window when opening a project. Avoids <b>manual zooming</b> on every file open.</p>")
 
             AppCheckBox {
+                text: qsTranslate("ConfigPanel", "Fit image to window when opening")
                 checked: Settings.fitWindow
                 onClicked: Settings.setFitWindow(checked)
             }
@@ -90,39 +90,44 @@ ColumnLayout {
         }
 
         SettingRow {
-            label: qsTranslate("ConfigPanel", "Sequence Badge")
+            label: ""
             note: qsTranslate("ConfigPanel", "<p>Displays the block <b>sequence number</b> at the top-left corner of each text block on the canvas. Disable to avoid occlusion when working with small fonts.</p>")
 
             AppCheckBox {
+                text: qsTranslate("ConfigPanel", "Sequence Badge")
                 checked: Settings.showSeqBadge
                 onClicked: Settings.setShowSeqBadge(checked)
             }
         }
 
         SettingRow {
-            label: qsTranslate("ConfigPanel", "Tag Badge")
+            label: ""
             note: qsTranslate("ConfigPanel", "<p>Displays the <b>block tag</b> badge at the top-right corner of each text block on the canvas (e.g. blocks flagged with low OCR confidence).</p>")
 
             AppCheckBox {
+                text: qsTranslate("ConfigPanel", "Tag Badge")
                 checked: Settings.showTagBadge
                 onClicked: Settings.setShowTagBadge(checked)
             }
         }
 
         SettingRow {
-            label: qsTranslate("ConfigPanel", "Overflow Clip")
+            label: ""
             note: qsTranslate("ConfigPanel", "<p>When translation text exceeds the block boundary, <b>clip it</b> instead of enlarging the block. A <b>yellow border</b> indicates clipping. Drag a corner handle to resize and un-clip.</p>")
 
             AppCheckBox {
+                text: qsTranslate("ConfigPanel", "Overflow Clip")
                 checked: Settings.clipTextOverflow
                 onClicked: Settings.setClipTextOverflow(checked)
             }
         }
 
         SettingRow {
-            label: qsTranslate("ConfigPanel", "Show decorations while resizing")
+            label: ""
+            note: qsTranslate("ConfigPanel", "<p>When checked, <b>text stroke and shadow</b> remain visible while dragging or resizing a text block. Uncheck for maximum frame rate during resize.</p>")
 
             AppCheckBox {
+                text: qsTranslate("ConfigPanel", "Show decorations while resizing")
                 checked: Settings.showDecorationsDuringDrag
                 onClicked: Settings.setShowDecorationsDuringDrag(checked)
             }
@@ -136,6 +141,8 @@ ColumnLayout {
                 objectName: "undoLimitField"
                 minimum: 0
                 maximum: 500
+                implicitHeight: 42
+                font.pixelSize: 15
                 fieldValue: Settings.undoStepsLimit
                 onValueEdited: function(newValue) {
                     Settings.setUndoStepsLimit(newValue)
@@ -149,7 +156,9 @@ ColumnLayout {
 
             AppComboBox {
                 objectName: "redetectDetectorCombo"
-                Layout.preferredWidth: Theme.comboWidthMedium
+                Layout.preferredWidth: Theme.comboWidthShort
+                implicitHeight: 34
+                font.pixelSize: 14
                 model: Settings.redetectDetectorsModel
                 currentIndex: Settings.redetectDetector
                 onActivated: function(index) {
@@ -164,7 +173,9 @@ ColumnLayout {
 
             AppComboBox {
                 objectName: "redetectDeviceCombo"
-                Layout.preferredWidth: Theme.comboWidthMedium
+                Layout.preferredWidth: Theme.comboWidthShort
+                implicitHeight: 34
+                font.pixelSize: 14
                 model: Settings.redetectDevicesModel
                 currentIndex: Settings.redetectDevice
                 onActivated: function(index) {
@@ -176,6 +187,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Original Compare")
 
         SettingRow {
@@ -186,6 +199,8 @@ ColumnLayout {
                 objectName: "originalCompareField"
                 minimum: 0
                 maximum: 99
+                implicitHeight: 42
+                font.pixelSize: 15
                 fieldValue: Settings.originalTransparencyPreset
                 onValueEdited: function(newValue) {
                     Settings.setOriginalTransparencyPreset(newValue)

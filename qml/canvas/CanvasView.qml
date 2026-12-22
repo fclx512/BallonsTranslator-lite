@@ -1123,6 +1123,21 @@ Rectangle {
         root.panY = (root.height - root.pageHeight * root.zoom) / 2
     }
 
+    function flushLayout() {
+        // Layouts polish lazily; when a panel/mode change has been requested
+        // in the same event batch the CanvasView width can still be stale.
+        // Polish the parent row layouts (inner canvas row + mainContentRow)
+        // before measuring so fit/center uses the target width.
+        var item = root.parent
+        var guard = 0
+        while (item && guard < 2) {
+            if (typeof item.ensurePolished === "function")
+                item.ensurePolished()
+            item = item.parent
+            guard += 1
+        }
+    }
+
     function fitToWindow() {
         if (root.pageWidth <= 0 || root.pageHeight <= 0 || root.width <= 0 || root.height <= 0)
             return
@@ -1144,6 +1159,7 @@ Rectangle {
         // event batch (and while side-panel width animations settle). Fit now
         // and keep re-fitting on size changes until the layout settles; user
         // zoom/pan cancels the pending re-fit so it never overrides input.
+        root.flushLayout()
         root.fitPending = true
         fitSettleTimer.restart()
         root.fitToWindow()
@@ -1215,6 +1231,7 @@ Rectangle {
         if (root.pageWidth <= 0 || root.pageHeight <= 0 || root.width <= 0 || root.height <= 0)
             return
         root.needInitialView = false
+        root.flushLayout()
         const firstOfProject = !root.viewInitialized
         if (Settings.fitWindow && (firstOfProject || Settings.fitWindowOnPageSwitch))
             root.fitToWindow()
@@ -1248,15 +1265,22 @@ Rectangle {
         root.tryApplyInitialView()
     }
 
+    function refitOnLayoutChange() {
+        root.fitToWindow()
+        // Keep the settle window open while the layout/animation is still
+        // changing width; it starts counting after the last size change.
+        fitSettleTimer.restart()
+    }
+
     onWidthChanged: {
         root.tryApplyInitialView()
         if (root.fitPending)
-            root.fitToWindow()
+            root.refitOnLayoutChange()
     }
     onHeightChanged: {
         root.tryApplyInitialView()
         if (root.fitPending)
-            root.fitToWindow()
+            root.refitOnLayoutChange()
     }
     onPageWidthChanged: root.tryApplyInitialView()
     onPageHeightChanged: root.tryApplyInitialView()
@@ -1273,7 +1297,11 @@ Rectangle {
     onBrushSizeChanged: maskPreviewCanvas.requestPaint()
     onBrushShapeChanged: maskPreviewCanvas.requestPaint()
     onMaskColorChanged: maskPreviewCanvas.requestPaint()
-    Component.onCompleted: root.handlePageChanged()
+    onInlineEditBlockIdChanged: MainWindow.setInlineEditing(inlineEditBlockId >= 0)
+    Component.onCompleted: {
+        root.handlePageChanged()
+        MainWindow.setInlineEditing(false)
+    }
 
     Connections {
         target: MainWindow

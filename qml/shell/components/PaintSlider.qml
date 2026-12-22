@@ -10,6 +10,8 @@ Slider {
 
     property string caption: ""
     property int valueWidth: 150
+    property real displayValue: -1
+    property bool showPercent: true
 
     Layout.preferredWidth: valueWidth
     Layout.fillWidth: false
@@ -62,7 +64,10 @@ Slider {
         delay: 200
         text: {
             const base = control.caption.length > 0 ? control.caption + "  " : ""
-            return base + Math.round(control.value) + "%"
+            const shown = control.displayValue >= 0 ? control.displayValue : control.value
+            return base + (control.showPercent
+                           ? Math.round(shown) + "%"
+                           : String(Math.round(shown)))
         }
         contentItem: Text {
             text: tipPopup.text

@@ -16,6 +16,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Default Font Format")
 
         GridLayout {
@@ -160,6 +162,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Fonts")
 
         SettingRow {
@@ -195,6 +199,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Text formatting")
 
         SettingRow {
@@ -276,6 +282,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Text Format Presets")
 
         Text {
@@ -342,6 +350,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Quick Symbol Palette")
 
         SettingRow {
@@ -372,6 +382,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Vertical Text")
 
         SettingRow {
@@ -417,6 +429,7 @@ ColumnLayout {
 
         SettingRow {
             visible: SettingsTypesetting.halfwidthCornerBrackets
+            Layout.leftMargin: Theme.space6
             label: ""
 
             AppCheckBox {
@@ -451,6 +464,7 @@ ColumnLayout {
 
         SettingRow {
             visible: SettingsTypesetting.autoTateChuYoko
+            Layout.leftMargin: Theme.space6
             label: qsTranslate("ConfigPanel", "Maximum Run Length")
 
             AppNumberField {
@@ -465,6 +479,7 @@ ColumnLayout {
 
         SettingRow {
             visible: SettingsTypesetting.autoTateChuYoko
+            Layout.leftMargin: Theme.space6
             label: qsTranslate("ConfigPanel", "Character Sets")
 
             RowLayout {
@@ -485,6 +500,7 @@ ColumnLayout {
 
         SettingRow {
             visible: SettingsTypesetting.autoTateChuYoko
+            Layout.leftMargin: Theme.space6
             label: qsTranslate("ConfigPanel", "Additional Characters")
 
             AppTextField {

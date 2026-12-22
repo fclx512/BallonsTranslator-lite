@@ -268,6 +268,7 @@ ColumnLayout {
             required property bool visionSupport
             required property bool imageSupport
             required property bool usable
+            required property string statusTip
             required property string host
             required property bool hasKey
             required property bool active
@@ -317,16 +318,17 @@ ColumnLayout {
                     spacing: Theme.space2
 
                     Rectangle {
+                        id: statusDot
+                        property string tip: card.statusTip
                         Layout.alignment: Qt.AlignVCenter
                         implicitWidth: Theme.space2
                         implicitHeight: Theme.space2
                         radius: Theme.space1
                         color: card.usable ? Theme.success : Theme.textMuted
+                        Accessible.name: statusDot.tip
 
                         ToolTip.visible: statusHover.hovered
-                        ToolTip.text: card.usable
-                                     ? qsTranslate("LLMProfileCardWidget", "Ready to send requests.")
-                                     : qsTranslate("LLMProfileCardWidget", "Missing required fields")
+                        ToolTip.text: statusDot.tip
                         ToolTip.delay: 400
                         HoverHandler { id: statusHover }
                     }
@@ -347,6 +349,8 @@ ColumnLayout {
                     }
 
                     Text {
+                        id: nameText
+                        property string tip: qsTranslate("LLMProfileCardWidget", "Double-click to rename")
                         visible: !card.editingName
                         text: card.name
                         font.family: Theme.fontFamily
@@ -366,7 +370,7 @@ ColumnLayout {
                         }
 
                         ToolTip.visible: nameHover.hovered
-                        ToolTip.text: qsTranslate("LLMProfileCardWidget", "Double-click to rename")
+                        ToolTip.text: nameText.tip
                         ToolTip.delay: 500
                         HoverHandler { id: nameHover }
                     }
@@ -442,30 +446,55 @@ ColumnLayout {
                     }
 
                     Item {
+                        id: keyStatus
+                        property string tip: card.hasKey
+                                           ? qsTranslate("LLMProfileCardWidget", "API key set")
+                                           : qsTranslate("LLMProfileCardWidget", "No API key")
                         Layout.alignment: Qt.AlignVCenter
                         implicitWidth: Theme.iconSize
                         implicitHeight: Theme.iconSize
+                        Accessible.name: keyStatus.tip
 
                         Image {
                             id: keyImage
                             anchors.centerIn: parent
-                            source: card.hasKey
-                                    ? "../assets/icons/key_ok.svg"
-                                    : "../assets/icons/key_missing.svg"
+                            source: "../assets/icons/key_ok.svg"
                             sourceSize.width: Theme.iconSizeSm
                             sourceSize.height: Theme.iconSizeSm
                             visible: false
                         }
                         MultiEffect {
                             anchors.fill: keyImage
+                            visible: card.hasKey
                             source: keyImage
                             colorization: 1.0
-                            colorizationColor: card.hasKey ? Theme.success : Theme.textMuted
+                            colorizationColor: Theme.success
+                        }
+                        Item {
+                            visible: !card.hasKey
+                            anchors.centerIn: parent
+                            width: Theme.iconSizeSm
+                            height: Theme.iconSize
+
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: 2
+                                width: 3
+                                height: 8
+                                radius: 1.5
+                                color: Theme.danger
+                            }
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: 12
+                                width: 3
+                                height: 3
+                                radius: 1.5
+                                color: Theme.danger
+                            }
                         }
                         ToolTip.visible: keyHover.hovered
-                        ToolTip.text: card.hasKey
-                                     ? qsTranslate("LLMProfileCardWidget", "API key set")
-                                     : qsTranslate("LLMProfileCardWidget", "No API key")
+                        ToolTip.text: keyStatus.tip
                         ToolTip.delay: 400
                         HoverHandler { id: keyHover }
                     }
@@ -485,7 +514,7 @@ ColumnLayout {
                     }
                     AppComboBox {
                         objectName: "llmModelCombo_" + card.name
-                        Layout.preferredWidth: Theme.comboWidthMedium
+                        Layout.preferredWidth: Theme.comboWidthShort
                         model: card.modelOptionsModel
                         currentIndex: card.modelIndex
                         tip: qsTranslate("LLMProfileCardWidget", "Model id used for translation and OCR.")
@@ -534,7 +563,7 @@ ColumnLayout {
                     }
                     AppComboBox {
                         objectName: "llmImageModelCombo_" + card.name
-                        Layout.preferredWidth: Theme.comboWidthMedium
+                        Layout.preferredWidth: Theme.comboWidthShort
                         model: card.imageModelOptionsModel
                         currentIndex: card.imageModelIndex
                         tip: qsTranslate("LLMProfileCardWidget", "Model id used for online inpainting.")
@@ -672,6 +701,7 @@ ColumnLayout {
                                 AppTextField {
                                     objectName: "llmKeyField_" + card.name
                                     Layout.fillWidth: true
+                                    echoMode: TextInput.Password
                                     placeholderText: "sk-..."
                                     fieldValue: card.apiKey
                                     onEdited: function(text) {

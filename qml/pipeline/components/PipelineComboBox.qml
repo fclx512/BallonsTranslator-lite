@@ -13,13 +13,13 @@ ComboBox {
 
     textRole: "name"
     implicitWidth: Theme.comboWidthShort
-    implicitHeight: Theme.controlHeightSm
+    implicitHeight: Theme.controlHeightSm + 2
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeSmall
     hoverEnabled: true
 
     background: Rectangle {
-        radius: Theme.radiusSm
+        radius: Theme.radiusMd
         color: control.popup.visible ? Theme.bgCard
              : control.hovered && control.enabled ? Theme.bgHover
              : Theme.bgInput
@@ -39,8 +39,8 @@ ComboBox {
     }
 
     contentItem: Text {
-        leftPadding: Theme.space3
-        rightPadding: control.indicator.width + Theme.space3
+        leftPadding: Theme.space2
+        rightPadding: control.indicator.width + Theme.space2
         text: control.displayText
         font: control.font
         color: !control.enabled

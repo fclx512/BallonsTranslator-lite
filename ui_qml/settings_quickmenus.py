@@ -23,7 +23,12 @@ from utils.config import DEFAULT_PIE_MENUS, pcfg
 from utils.shortcut_conflicts import find_conflict_keys
 
 from .settings_common import BaseSettingsController, StringListModel, translate
-from .settings_shortcuts import _DEFAULT_SHORTCUTS, default_keys_for
+from .settings_shortcuts import (
+    _DEFAULT_SHORTCUTS,
+    _MODIFIER_KEYS,
+    default_keys_for,
+    sequence_from_key_event,
+)
 
 SECTOR_MAX_CARDS = 3
 LIST_PANELS = 5
@@ -322,6 +327,15 @@ class QuickMenusController(BaseSettingsController):
         return menu.get("name", "") if menu else ""
 
     @Property(str, notify=currentChanged)
+    def currentDisplayName(self) -> str:
+        menu = self._current_menu()
+        return _display_name(menu) if menu else ""
+
+    @Property(str, constant=True)
+    def triggerPlaceholder(self) -> str:
+        return translate("PieMenuEditor", "Press shortcut")
+
+    @Property(str, notify=currentChanged)
     def currentTriggerDisplay(self) -> str:
         menu = self._current_menu()
         trigger = menu.get("trigger", "") if menu else ""
@@ -555,22 +569,19 @@ class QuickMenusController(BaseSettingsController):
     def commitTriggerRecording(self, key: int, modifiers: int) -> None:
         if not self._recording_trigger:
             return
+        try:
+            key_value = int(getattr(key, "value", key))
+        except Exception:
+            return
+        # Keep recording while the user is only holding a modifier.
+        if key_value in _MODIFIER_KEYS:
+            return
         menu = self._current_menu()
         self._recording_trigger = False
         self.triggerRecordingChanged.emit()
         if menu is None:
             return
-        if int(key) in (
-            int(Qt.Key.Key_Control), int(Qt.Key.Key_Shift),
-            int(Qt.Key.Key_Alt), int(Qt.Key.Key_Meta),
-        ):
-            return
-        try:
-            seq = QKeySequence(int(key) | int(modifiers)).toString(
-                QKeySequence.SequenceFormat.PortableText
-            )
-        except Exception:
-            seq = ""
+        seq = sequence_from_key_event(key, modifiers)
         menu["trigger"] = seq
         self._refresh_conflicts()
         self.currentChanged.emit()

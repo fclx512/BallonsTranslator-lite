@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Shapes
 import Ballons.Theme 1.0
 import Ballons.Backend 1.0
 import Ballons.Shell 1.0
@@ -32,6 +33,26 @@ Item {
     property int editingBlockId: -1
 
     readonly property real invZoom: zoom > 0.0001 ? 1.0 / zoom : 1.0
+    // Legacy TextBlkItem guide colors (ui/textitem.py TEXTRECT_*).
+    readonly property color guideSelectedColor: Qt.rgba(248 / 255.0, 64 / 255.0, 147 / 255.0, 170 / 255.0)
+    readonly property color guideShowColor: Qt.rgba(30 / 255.0, 147 / 255.0, 229 / 255.0, 170 / 255.0)
+
+    // Legacy bubble_shape nodes are normalized to the block rect; build the
+    // SVG path in block-local coordinates so it scales with resize previews.
+    function outlinePathFor(nodes, width, height) {
+        if (!nodes || nodes.length < 3)
+            return "M 0 0 L " + width + " 0 L " + width + " " + height
+                    + " L 0 " + height + " Z"
+        var path = "M " + (nodes[0][0] * width) + " " + (nodes[0][1] * height)
+        for (var i = 0; i < nodes.length; ++i) {
+            var previous = nodes[i]
+            var node = nodes[(i + 1) % nodes.length]
+            path += " C " + (previous[4] * width) + " " + (previous[5] * height)
+                    + " " + (node[2] * width) + " " + (node[3] * height)
+                    + " " + (node[0] * width) + " " + (node[1] * height)
+        }
+        return path + " Z"
+    }
 
     visible: showContent
     clip: false
@@ -65,6 +86,7 @@ Item {
                 required property bool textOverflows
                 required property real textRenderW
                 required property real textRenderH
+                required property var outlineNodes
 
                 readonly property bool usePreview: root.previewActive && root.previewBlockId === blockDelegate.blockId
                 readonly property real effectiveX: usePreview ? root.previewX : blockX
@@ -110,13 +132,33 @@ Item {
                     border.color: "#ffc800"
                 }
 
-                Rectangle {
+                // Selection / text-block-mode guide: legacy draws the active
+                // bubble contour (pink dashed when selected, blue solid for
+                // show-rect mode) and falls back to the block rectangle.
+                Shape {
+                    id: outlineShape
                     anchors.fill: parent
                     visible: blockDelegate.selected || root.showOutlines
-                    color: "transparent"
-                    border.width: (blockDelegate.selected ? Theme.spaceHalf * 1.5 : Theme.spaceHalf) * root.invZoom
-                    border.color: blockDelegate.selected ? Theme.danger : Theme.textSecondary
                     opacity: blockDelegate.selected ? 1.0 : root.textOpacity
+
+                    ShapePath {
+                        strokeColor: blockDelegate.selected
+                                     ? root.guideSelectedColor : root.guideShowColor
+                        strokeWidth: (blockDelegate.selected ? 3.5 : 3.0) * root.invZoom
+                        fillColor: "transparent"
+                        strokeStyle: blockDelegate.selected
+                                     ? ShapePath.DashLine : ShapePath.SolidLine
+                        dashPattern: [4.0, 2.0]
+                        capStyle: ShapePath.FlatCap
+                        joinStyle: ShapePath.MiterJoin
+                        PathSvg {
+                            path: root.outlinePathFor(
+                                blockDelegate.outlineNodes,
+                                blockDelegate.effectiveW,
+                                blockDelegate.effectiveH
+                            )
+                        }
+                    }
                 }
 
                 // 8 resize handles (visual for the POC; interaction wired later).

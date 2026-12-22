@@ -33,12 +33,12 @@ Rectangle {
 
             Text {
                 id: titleLabel
-                x: Theme.space4
+                x: Theme.space4 + 2
                 y: Theme.space3
                 text: card.title
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeCardTitle
-                font.weight: Font.DemiBold
+                font.weight: Font.Bold
                 color: Theme.textPrimary
             }
         }
@@ -46,11 +46,11 @@ Rectangle {
         ColumnLayout {
             id: body
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.space4
-            Layout.rightMargin: Theme.space4
-            Layout.topMargin: card.title.length > 0 ? Theme.space1 : Theme.space4
-            Layout.bottomMargin: Theme.spaceCardPad
-            spacing: Theme.spaceRow
+            Layout.leftMargin: 25
+            Layout.rightMargin: 25
+            Layout.topMargin: card.title.length > 0 ? 0 : Theme.space4
+            Layout.bottomMargin: Theme.space3
+            spacing: Theme.space1
         }
     }
 

@@ -1078,6 +1078,59 @@ class ModelsController(BaseSettingsController):
     def canOpenFolder(self) -> bool:
         return self._selected_infos().__len__() == 1
 
+    def _has_pending_selection(self) -> bool:
+        return any(
+            self._ident(info) in self._checked
+            and (info["missing"] or info["missing_packages"])
+            for info in self._packages
+        )
+
+    def _has_on_disk_selection(self) -> bool:
+        return any(
+            self._ident(info) in self._checked
+            and bool(self._files_on_disk(info))
+            for info in self._packages
+        )
+
+    @Property(str, notify=actionsChanged)
+    def downloadTip(self) -> str:
+        if self._has_pending_selection():
+            return translate(
+                "ModelFilesSection",
+                "Downloads the ticked models in the background; progress is printed in the terminal.",
+            )
+        return translate(
+            "ModelFilesSection", "Tick a model that is not installed yet."
+        )
+
+    @Property(str, notify=actionsChanged)
+    def cancelTip(self) -> str:
+        return translate(
+            "ModelFilesSection",
+            "Stops the download. Files already fetched are kept.",
+        )
+
+    @Property(str, notify=actionsChanged)
+    def deleteTip(self) -> str:
+        if self._has_on_disk_selection():
+            return translate(
+                "ModelFilesSection",
+                "Moves the ticked models' files to the recycle bin.",
+            )
+        return translate(
+            "ModelFilesSection", "Tick a model that has files on disk."
+        )
+
+    @Property(str, notify=actionsChanged)
+    def openFolderTip(self) -> str:
+        if self.canOpenFolder:
+            return translate(
+                "ModelFilesSection", "Open the folder of the ticked model."
+            )
+        return translate(
+            "ModelFilesSection", "Tick exactly one model to open its folder."
+        )
+
     @Property(str, notify=filesChanged)
     def deleteConfirmTitle(self) -> str:
         return translate("ModelFilesSection", "Delete model files")

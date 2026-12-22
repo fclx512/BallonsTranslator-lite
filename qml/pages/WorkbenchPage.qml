@@ -12,6 +12,8 @@ ColumnLayout {
 
     SectionCard {
         Layout.fillWidth: true
+        Layout.leftMargin: Theme.space2
+        Layout.rightMargin: Theme.space2
         title: qsTranslate("ConfigPanel", "Batch Tasks")
 
         SettingRow {

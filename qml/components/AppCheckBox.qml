@@ -7,11 +7,15 @@ CheckBox {
     id: control
 
     property string tip: ""
-    implicitHeight: Theme.controlHeightSm
-    spacing: Theme.spaceInline
+    implicitHeight: 24
+    spacing: 10
+    leftPadding: 0
+    rightPadding: 0
+    topPadding: 0
+    bottomPadding: 0
     hoverEnabled: true
     font.family: Theme.fontFamily
-    font.pixelSize: Theme.fontSizeBody
+    font.pixelSize: 16
 
     indicator: Rectangle {
         id: box
@@ -20,16 +24,14 @@ CheckBox {
         x: control.leftPadding
         y: control.topPadding + (control.availableHeight - height) / 2
         radius: Theme.radiusSm
-        color: control.checked ? Theme.accent : Theme.bgInput
+        color: control.enabled ? Theme.bgInput : Theme.bgRecessed
         border.width: 1
-        border.color: control.checked
-                      ? Theme.accent
-                      : control.hovered ? Theme.textMuted : Theme.border
+        border.color: !control.enabled
+                      ? Theme.border
+                      : control.checked || control.hovered
+                        ? Theme.accent
+                        : Theme.textMuted
 
-        Behavior on color {
-            enabled: Theme.animationEnabled
-            ColorAnimation { duration: Theme.motionFast }
-        }
         Behavior on border.color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }
@@ -39,8 +41,8 @@ CheckBox {
             id: checkImage
             anchors.centerIn: parent
             source: "../assets/icons/checkbox_checked.svg"
-            sourceSize.width: Theme.iconSizeSm
-            sourceSize.height: Theme.iconSizeSm
+            sourceSize.width: 13
+            sourceSize.height: 13
             visible: false
         }
         MultiEffect {
@@ -48,7 +50,7 @@ CheckBox {
             source: checkImage
             visible: control.checked
             colorization: 1.0
-            colorizationColor: Theme.inverseText
+            colorizationColor: control.enabled ? Theme.accent : Theme.textDisabled
         }
     }
 

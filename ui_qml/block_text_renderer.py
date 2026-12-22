@@ -29,6 +29,10 @@ Supported rich-text features:
   when the host exposes it), optional linear-gradient fill (``gradient_*``
   attributes when the host exposes them), opacity, alignment, line spacing,
   adaptive shrink-to-fit.
+* Global typography switches read once per paint through
+  ``ui_qml/typography_rules.py``: vertical punctuation position, compact
+  vertical punctuation spacing, and half-width corner brackets (vertical and
+  horizontal).
 """
 
 from __future__ import annotations
@@ -91,6 +95,21 @@ from .block_format_effects import (
     resolve_filter_id,
 )
 from .block_format_transform import compile_block_transform
+from .typography_rules import (
+    PUNSET_BRACKETL,
+    PUNSET_COMPACT,
+    PUNSET_CORNER_BRACKET,
+    PUNSET_EDGE_ALIGN,
+    PUNSET_HALF,
+    PUNSET_PAUSEORSTOP,
+    PUNSET_ROTATE_ALIGNL,
+    PUNSET_ROTATE_ALIGNR,
+    PUNSET_STANDARD_VERTICAL_ROMAN,
+    PUNSET_VERNEEDROTATE,
+    TypographyRules,
+    map_horizontal_halfwidth_corner_brackets,
+    read_typography_rules,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .main_window_controller import BlockRecord
@@ -1992,53 +2011,6 @@ def _atom_horizontal_width(atom: object, scale: float) -> float:
     return 0.0
 
 
-def _atom_vertical_height(atom: object, scale: float) -> float:
-    if isinstance(atom, _GlyphAtom):
-        info = _font_info(atom.style, scale)
-        return max(1.0, info.ref_height * max(0.1, atom.style.letter_spacing))
-    if isinstance(atom, _RubyAtom):
-        base_height = sum(_atom_vertical_height(base, scale) for base in atom.base)
-        reading = atom.ruby_text.strip()
-        if reading:
-            key = _ruby_font_key(atom.base_style, scale)
-            ruby_height = len(_graphemes(reading)) * _font_bundle(*key)[2].height
-            return max(base_height, ruby_height)
-        return base_height
-    if isinstance(atom, _CombineAtom):
-        return max((_atom_vertical_height(base, scale) for base in atom.atoms), default=1.0)
-    return 0.0
-
-
-PUNSET_HALF = {chr(index) for index in range(0x21, 0x7F)}
-PUNSET_PAUSEORSTOP = {
-    "。", "．", "，", "、", "：", "；", "！", "‼", "？", "⁇", "⁈", "⁉",
-}
-PUNSET_EDGE_ALIGN = {"。", "．", "，", "、"}
-PUNSET_ALIGNCENTER = {"·", "・", "‧", "●", "•"}
-PUNSET_BRACKETL = {
-    "「", "『", "“", "‘", "‶", "（", "《", "〈", "【", "〖", "〔", "［", "｛", "(",
-}
-PUNSET_BRACKETR = {
-    "」", "』", "”", "’", "〟", "″", "）", "》", "〉", "】", "〗", "〕", "］", "｝", ")",
-}
-PUNSET_BRACKET = PUNSET_BRACKETL.union(PUNSET_BRACKETR)
-PUNSET_COMPACT = PUNSET_PAUSEORSTOP.union(PUNSET_BRACKET)
-PUNSET_CORNER_BRACKET = {"「", "」", "『", "』"}
-PUNSET_INSEPARABLE_REPEAT = {"—", "―", "‥", "…", "⋯"}
-PUNSET_NONBRACKET = {"⸺", "…", "⋯", "～", "-", "–", "—", "＿", "﹏", "~"}
-PUNSET_VERNEEDROTATE = (
-    PUNSET_NONBRACKET
-    | PUNSET_BRACKET
-    | PUNSET_HALF
-    | PUNSET_INSEPARABLE_REPEAT
-)
-PUNSET_STANDARD_VERTICAL_ROMAN = (
-    PUNSET_VERNEEDROTATE - PUNSET_HALF
-) | PUNSET_NONBRACKET
-PUNSET_ROTATE_ALIGNL = {"」", "』", "”", "’", "〟", "″"}
-PUNSET_ROTATE_ALIGNR = {"「", "『", "“", "‘", "‶"}
-
-
 def _is_non_fullwidth_roman(char: str) -> bool:
     if char in PUNSET_HALF:
         return True
@@ -2064,6 +2036,170 @@ def _needs_vertical_rotation(
     if not standard_roman and _is_non_fullwidth_roman(char):
         return True
     return False
+
+
+@dataclass(frozen=True)
+class _VerticalGlyphMetrics:
+    """Vertical cell metrics shared by wrapping, measurement and drawing."""
+
+    cell_height: float
+    base_advance: float
+    natural_advance: float
+    rotated: bool
+    ink_left: float
+    ink_width: float
+    ink_height: float
+    compact_leading_trim: float
+    halfwidth_reduction: float
+
+
+@lru_cache(maxsize=8192)
+def _vertical_glyph_metrics_cached(
+    text: str,
+    style: _RunStyle,
+    scale: float,
+    compact_punctuation: bool,
+    halfwidth_corner: bool,
+    standard_roman: bool,
+    compact_allowed: bool,
+) -> _VerticalGlyphMetrics:
+    """Mirror legacy ``VerticalTextDocumentLayout`` cell rules for one glyph.
+
+    Legacy ``layoutBlock`` computes the cell advance first and then
+    ``updateDrawOffsets`` places the ink inside it:
+
+    * normal glyphs use ``CharFontFormat.tbr.height()``;
+    * vertically rotated glyphs use the shaped natural advance, except
+      half-width corner brackets keep their tight ink width;
+    * ``compact_vertical_punctuation_spacing`` clamps a single punctuation
+      cell to ``min(full, max(tbr.height() / 2, visible_ink))``;
+    * letter spacing scales ``tbr.height()`` regardless of the compact
+      advance, matching legacy ``spacing_advance``.
+
+    Ruby bases and tate-chu-yoko runs skip the compact branch.
+    """
+    info = _font_info(style, scale)
+    key = _font_key(style, scale)
+    spacing_scale = max(0.1, style.letter_spacing)
+    spacing_advance = info.ref_height * (spacing_scale - 1.0)
+    _path, bbox = _key_path(key, text)
+    ink_left = float(bbox.x()) if bbox.width() > 0 else 0.0
+    ink_width = max(0.0, float(bbox.width()))
+    ink_height = max(0.0, float(bbox.height()))
+    rotated = _needs_vertical_rotation(text, style, standard_roman)
+    natural_advance = max(0.0, _key_advance(text, key))
+    base_advance = info.ref_height
+    halfwidth_reduction = 0.0
+    if rotated:
+        if text in PUNSET_CORNER_BRACKET and halfwidth_corner:
+            # Fork: corner brackets keep their tight glyph-width advance
+            # instead of Qt's natural (wider) shaped run advance.
+            base_advance = ink_width if ink_width > 0.0 else natural_advance
+            halfwidth_reduction = max(natural_advance - base_advance, 0.0)
+        else:
+            base_advance = natural_advance
+    base_advance = max(0.0, base_advance)
+    compact_leading_trim = 0.0
+    char = text.strip()
+    if (
+        compact_allowed
+        and compact_punctuation
+        and char in PUNSET_COMPACT
+        and len(_graphemes(char)) == 1
+    ):
+        visible_ink = ink_width if rotated else ink_height
+        compact_advance = min(
+            base_advance,
+            max(info.ref_height / 2.0, visible_ink),
+        )
+        if char in PUNSET_BRACKETL:
+            compact_leading_trim = max(base_advance - compact_advance, 0.0)
+        base_advance = compact_advance
+    cell_height = max(1.0, base_advance + spacing_advance)
+    return _VerticalGlyphMetrics(
+        cell_height=cell_height,
+        base_advance=base_advance,
+        natural_advance=natural_advance,
+        rotated=rotated,
+        ink_left=ink_left,
+        ink_width=ink_width,
+        ink_height=ink_height,
+        compact_leading_trim=compact_leading_trim,
+        halfwidth_reduction=halfwidth_reduction,
+    )
+
+
+def _vertical_glyph_metrics(
+    text: str,
+    style: _RunStyle,
+    scale: float,
+    rules: TypographyRules,
+    *,
+    standard_roman: bool,
+    compact_allowed: bool = True,
+) -> _VerticalGlyphMetrics:
+    return _vertical_glyph_metrics_cached(
+        text,
+        style,
+        scale,
+        bool(rules.compact_vertical_punctuation and compact_allowed),
+        bool(rules.halfwidth_jp_corner_brackets),
+        bool(standard_roman),
+        bool(compact_allowed),
+    )
+
+
+def _atom_vertical_height(
+    atom: object,
+    scale: float,
+    rules: TypographyRules | None = None,
+    *,
+    standard_roman: bool = True,
+    compact_allowed: bool = True,
+) -> float:
+    rules = rules if rules is not None else TypographyRules()
+    if isinstance(atom, _GlyphAtom):
+        return _vertical_glyph_metrics(
+            atom.text,
+            atom.style,
+            scale,
+            rules,
+            standard_roman=standard_roman,
+            compact_allowed=compact_allowed,
+        ).cell_height
+    if isinstance(atom, _RubyAtom):
+        # Legacy skips compact punctuation for any ruby-owned unit.
+        base_height = sum(
+            _atom_vertical_height(
+                base,
+                scale,
+                rules,
+                standard_roman=standard_roman,
+                compact_allowed=False,
+            )
+            for base in atom.base
+        )
+        reading = atom.ruby_text.strip()
+        if reading:
+            key = _ruby_font_key(atom.base_style, scale)
+            ruby_height = len(_graphemes(reading)) * _font_bundle(*key)[2].height
+            return max(base_height, ruby_height)
+        return base_height
+    if isinstance(atom, _CombineAtom):
+        return max(
+            (
+                _atom_vertical_height(
+                    base,
+                    scale,
+                    rules,
+                    standard_roman=standard_roman,
+                    compact_allowed=False,
+                )
+                for base in atom.atoms
+            ),
+            default=1.0,
+        )
+    return 0.0
 
 
 def _decoration_thickness(info: _FontInfo) -> float:
@@ -2155,12 +2291,25 @@ def _layout_horizontal(
     base_style: _RunStyle,
     scale: float,
     flow_profile=None,
+    rules: TypographyRules | None = None,
 ) -> _LayoutPlan:
+    rules = rules if rules is not None else read_typography_rules()
     max_width = max(1.0, float(rect.width()))
     logical: list[tuple[_Paragraph, tuple[object, ...]]] = []
     empty_para: _Paragraph | None = None
+    substitute_corner_brackets = rules.horizontal_halfwidth_corner_brackets
     for para, runs in _line_specs(paragraphs):
         empty_para = para
+        if substitute_corner_brackets:
+            # Legacy substitutes 「」→｢｣ into the horizontal document text;
+            # map at atom-build time so measurement and drawing share glyphs.
+            runs = tuple(
+                _Run(
+                    map_horizontal_halfwidth_corner_brackets(run.text),
+                    run.style,
+                )
+                for run in runs
+            )
         logical.append(
             (para, tuple(_merge_ligature_atoms(_atoms_from_runs(runs), scale)))
         )
@@ -2622,6 +2771,7 @@ class _VColumn:
     flow_top: float | None = None
     flow_bottom: float | None = None
     standard_roman: bool = True
+    first_col_for_para: bool = False
 
 
 def _layout_vertical(
@@ -2631,8 +2781,11 @@ def _layout_vertical(
     base_style: _RunStyle,
     scale: float,
     flow_profile=None,
+    rules: TypographyRules | None = None,
 ) -> _LayoutPlan:
+    rules = rules if rules is not None else read_typography_rules()
     max_height = max(1.0, float(rect.height()))
+    standard_roman = _block_standard_roman(blk)
     logical: list[tuple[_Paragraph, tuple[object, ...]]] = []
     for para, runs in _line_specs(paragraphs):
         atoms = tuple(_group_combine_atoms(_atoms_from_runs(runs)))
@@ -2703,7 +2856,12 @@ def _layout_vertical(
                 top, bottom = band_at(x)
                 available = max(1.0, bottom - top)
                 for atom in atoms:
-                    atom_h = _atom_vertical_height(atom, scale)
+                    atom_h = _atom_vertical_height(
+                        atom,
+                        scale,
+                        rules,
+                        standard_roman=standard_roman,
+                    )
                     if (
                         current
                         and current_h + atom_h > available + 1e-4
@@ -2761,7 +2919,12 @@ def _layout_vertical(
             current: list[object] = []
             current_h = 0.0
             for atom in atoms:
-                atom_h = _atom_vertical_height(atom, scale)
+                atom_h = _atom_vertical_height(
+                    atom,
+                    scale,
+                    rules,
+                    standard_roman=standard_roman,
+                )
                 if (
                     current
                     and current_h + atom_h > max_height + 1e-4
@@ -2775,10 +2938,21 @@ def _layout_vertical(
             if current:
                 wrapped.append((para, tuple(current), None))
 
-    standard_roman = _block_standard_roman(blk)
     columns: list[_VColumn] = []
+    seen_paragraphs: set[int] = set()
     for para, atoms, hint in wrapped:
-        heights = [_atom_vertical_height(atom, scale) for atom in atoms]
+        para_id = id(para)
+        first_col_for_para = para_id not in seen_paragraphs
+        seen_paragraphs.add(para_id)
+        heights = [
+            _atom_vertical_height(
+                atom,
+                scale,
+                rules,
+                standard_roman=standard_roman,
+            )
+            for atom in atoms
+        ]
         content_h = sum(heights)
         ruby_right = ruby_left = 0.0
         em_right = em_left = 0.0
@@ -2835,6 +3009,7 @@ def _layout_vertical(
                 flow_top=hint[0] if hint is not None else None,
                 flow_bottom=hint[1] if hint is not None else None,
                 standard_roman=standard_roman,
+                first_col_for_para=first_col_for_para,
             )
         )
 
@@ -2888,7 +3063,10 @@ def _layout_vertical(
             cursor_y = rect.bottom() - column.content_h
         else:
             cursor_y = rect.center().y() - column.content_h / 2.0
-        for atom, atom_h in zip(column.atoms, column.heights):
+        for atom_index, (atom, atom_h) in enumerate(
+            zip(column.atoms, column.heights)
+        ):
+            first_in_paragraph = column.first_col_for_para and atom_index == 0
             if isinstance(atom, _GlyphAtom):
                 cell_top = cursor_y
                 cell_center_y = cell_top + atom_h / 2.0
@@ -2902,6 +3080,8 @@ def _layout_vertical(
                     base_right,
                     atom_h,
                     column,
+                    rules,
+                    first_in_paragraph=first_in_paragraph,
                 )
                 cursor_y += atom_h
             elif isinstance(atom, _CombineAtom):
@@ -2923,11 +3103,24 @@ def _layout_vertical(
                 unit_top = cursor_y
                 unit_h = atom_h
                 base_h = sum(
-                    _atom_vertical_height(base, scale) for base in atom.base
+                    _atom_vertical_height(
+                        base,
+                        scale,
+                        rules,
+                        standard_roman=column.standard_roman,
+                        compact_allowed=False,
+                    )
+                    for base in atom.base
                 )
                 base_y = unit_top + (unit_h - base_h) / 2.0
-                for base_atom in atom.base:
-                    base_cell_h = _atom_vertical_height(base_atom, scale)
+                for base_index, base_atom in enumerate(atom.base):
+                    base_cell_h = _atom_vertical_height(
+                        base_atom,
+                        scale,
+                        rules,
+                        standard_roman=column.standard_roman,
+                        compact_allowed=False,
+                    )
                     _emit_vertical_glyph(
                         plan,
                         base_atom,
@@ -2938,6 +3131,11 @@ def _layout_vertical(
                         base_right,
                         base_cell_h,
                         column,
+                        rules,
+                        first_in_paragraph=(
+                            first_in_paragraph and base_index == 0
+                        ),
+                        compact_allowed=False,
                     )
                     base_y += base_cell_h
                 _emit_vertical_ruby(
@@ -3034,27 +3232,64 @@ def _emit_vertical_glyph(
     base_right: float,
     cell_h: float,
     column: _VColumn,
+    rules: TypographyRules,
+    *,
+    first_in_paragraph: bool = False,
+    compact_allowed: bool = True,
 ) -> None:
     style = atom.style
     key = _font_key(style, scale)
     info = _font_info(style, scale)
     cell_top = cell_center_y - cell_h / 2.0
-    rotate = _needs_vertical_rotation(atom.text, style, column.standard_roman)
+    metrics = _vertical_glyph_metrics(
+        atom.text,
+        style,
+        scale,
+        rules,
+        standard_roman=column.standard_roman,
+        compact_allowed=compact_allowed,
+    )
+    rotate = metrics.rotated
     draw_x = base_center_x
     draw_y = cell_center_y
-    if (
-        not rotate
-        and len(atom.text) == 1
+    if rotate:
+        # Legacy updateDrawOffsets rotated branch:
+        # * closing marks hug the column's left edge, opening marks the right;
+        # * other rotated glyphs center across the column;
+        # * along the column, closing/neutral ink sits at the cell top, while
+        #   opening marks hug the following glyph (cell bottom) unless they
+        #   start the block/column.
+        if atom.text in PUNSET_ROTATE_ALIGNL:
+            draw_x = base_left + metrics.ink_height / 2.0
+        elif atom.text in PUNSET_ROTATE_ALIGNR:
+            draw_x = base_right - metrics.ink_height / 2.0
+        if metrics.compact_leading_trim > 0.0:
+            top_offset = metrics.ink_left - metrics.compact_leading_trim
+        elif atom.text in PUNSET_BRACKETL:
+            top_offset = 0.0 if first_in_paragraph else metrics.ink_left
+        else:
+            top_offset = 0.0
+        if (
+            metrics.halfwidth_reduction > 0.0
+            and atom.text in PUNSET_ROTATE_ALIGNR
+        ):
+            # Fork compatibility: a narrower half-width bracket cell pulls
+            # the opening mark back up by the removed advance.
+            top_offset -= metrics.halfwidth_reduction
+        max_offset = max(cell_h - metrics.ink_width, 0.0)
+        top_offset = max(0.0, min(top_offset, max_offset))
+        draw_y = cell_top + top_offset + metrics.ink_width / 2.0
+    elif (
+        len(atom.text) == 1
         and atom.text in PUNSET_PAUSEORSTOP
         and atom.text in PUNSET_EDGE_ALIGN
-        and _simplified_punctuation_position()
+        and rules.simplified_punctuation_position
     ):
-        _path, bbox = _key_path(key, atom.text)
-        glyph_w = max(1.0, float(bbox.width()))
-        glyph_h = max(1.0, float(bbox.height()))
-        pad = max(1.0, style.size * scale * 0.06)
-        draw_x = base_right - glyph_w / 2.0 - pad
-        draw_y = cell_top + glyph_h / 2.0 + pad
+        # Simplified edge alignment: ink right/top aligned with the cell,
+        # matching legacy xoff = -act_rect.left() + base_width - width and
+        # yoff = -act_rect.top() (no inset).
+        draw_x = base_right - metrics.ink_width / 2.0
+        draw_y = cell_top + metrics.ink_height / 2.0
     if style.bg_color is not None:
         plan.backgrounds.append(
             _RectDraw(base_left, cell_top, max(base_right - base_left, 1.0), cell_h, style.bg_color)
@@ -3081,15 +3316,6 @@ def _emit_vertical_glyph(
         _emit_vertical_emphasis(
             plan, style, scale, cell_center_y, base_left, base_right, column
         )
-
-
-def _simplified_punctuation_position() -> bool:
-    try:
-        from utils.config import pcfg
-
-        return int(getattr(pcfg, "punctuation_position", 0) or 0) == 1
-    except Exception:
-        return False
 
 
 def _emit_vertical_combine(
@@ -4719,6 +4945,9 @@ def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
         return
     rect = QRectF(0.0, 0.0, float(width), float(height))
     max_size = _max_style_size(paragraphs, base_style)
+    # Read once per paint: every fit iteration and the final glyph plan must
+    # share one snapshot of the global typography switches.
+    rules = read_typography_rules()
     scale = 1.0
     plan: _LayoutPlan | None = None
     vertical = bool(getattr(blk, "vertical", False))
@@ -4744,6 +4973,7 @@ def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
                 base_style,
                 scale,
                 flow_profile=flow_profile,
+                rules=rules,
             )
         else:
             plan = _layout_horizontal(
@@ -4753,6 +4983,7 @@ def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
                 base_style,
                 scale,
                 flow_profile=flow_profile,
+                rules=rules,
             )
         if _plan_fits(plan, rect):
             break

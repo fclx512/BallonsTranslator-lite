@@ -33,6 +33,7 @@ ApplicationWindow {
     readonly property int pageListWidth: Theme.space10 * 6 + Theme.space2
     readonly property int searchPanelWidth: Theme.space10 * 7 + Theme.space5
     readonly property int rightPanelWidth: Theme.space10 * 9
+    readonly property var shortcutMap: MainWindow.shortcutMap
     property real pageListAnimatedWidth: MainWindow.pageListVisible ? pageListWidth : 0
     property real searchPanelAnimatedWidth: MainWindow.searchPanelVisible ? searchPanelWidth : 0
 
@@ -227,6 +228,12 @@ ApplicationWindow {
             z: 80
         }
 
+        // Runtime quick-menu overlay (legacy ui/pie_menu.py).
+        PieMenuOverlay {
+            anchors.fill: parent
+            z: 95
+        }
+
         // Transient status/error banner (redetect/Photoshop prompts etc.).
         Rectangle {
             id: statusToast
@@ -383,111 +390,85 @@ ApplicationWindow {
     }
 
     // ── shortcuts mirroring the legacy defaults used by the POC ──
+    // Sequences resolve through MainWindow.shortcutMap (pcfg.shortcuts):
+    // edits made in Settings → Shortcuts apply live without a restart.
     // Disabled while the pipeline runs: QShortcut/QML Shortcut bypasses mouse
     // scrims, and legacy PipelineTasks disables shortcuts during a run too.
+    function previousPage() {
+        if (MainWindow.pageCount <= 1)
+            return
+        if (MainWindow.currentPageIndex > 0)
+            MainWindow.selectPage(MainWindow.currentPageIndex - 1)
+        else
+            MainWindow.selectPage(MainWindow.pageCount - 1)
+    }
+
+    function nextPage() {
+        if (MainWindow.pageCount <= 1)
+            return
+        if (MainWindow.currentPageIndex + 1 < MainWindow.pageCount)
+            MainWindow.selectPage(MainWindow.currentPageIndex + 1)
+        else
+            MainWindow.selectPage(0)
+    }
+
     Shortcut {
-        sequences: ["Ctrl+Z"]
+        sequences: window.shortcutMap["undo"] || []
         enabled: MainWindow.canUndo && !Pipeline.isRunning
         onActivated: MainWindow.triggerAction("undo")
     }
     Shortcut {
-        sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
+        sequences: window.shortcutMap["redo"] || []
         enabled: MainWindow.canRedo && !Pipeline.isRunning
         onActivated: MainWindow.triggerAction("redo")
     }
     Shortcut {
-        sequences: ["Ctrl++", "Ctrl+="]
+        sequences: window.shortcutMap["zoom_in"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.requestZoomIn()
     }
     Shortcut {
-        sequence: "Ctrl+-"
+        sequences: window.shortcutMap["zoom_out"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.requestZoomOut()
     }
     Shortcut {
-        sequence: "Ctrl+0"
-        enabled: !Pipeline.isRunning
-        onActivated: MainWindow.requestFitToWindow()
-    }
-    Shortcut {
-        sequence: "A"
+        sequences: window.shortcutMap["prev_page"] || []
         enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: {
-            if (MainWindow.currentPageIndex > 0)
-                MainWindow.selectPage(MainWindow.currentPageIndex - 1)
-            else
-                MainWindow.selectPage(MainWindow.pageCount - 1)
-        }
+        onActivated: window.previousPage()
     }
     Shortcut {
-        sequence: "D"
+        sequences: window.shortcutMap["next_page"] || []
         enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: {
-            if (MainWindow.currentPageIndex + 1 < MainWindow.pageCount)
-                MainWindow.selectPage(MainWindow.currentPageIndex + 1)
-            else
-                MainWindow.selectPage(0)
-        }
+        onActivated: window.nextPage()
     }
     Shortcut {
-        sequence: "PgUp"
+        sequences: window.shortcutMap["prev_page_alt"] || []
         enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: {
-            if (MainWindow.currentPageIndex > 0)
-                MainWindow.selectPage(MainWindow.currentPageIndex - 1)
-            else
-                MainWindow.selectPage(MainWindow.pageCount - 1)
-        }
+        onActivated: window.previousPage()
     }
     Shortcut {
-        sequence: "PgDown"
+        sequences: window.shortcutMap["next_page_alt"] || []
         enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: {
-            if (MainWindow.currentPageIndex + 1 < MainWindow.pageCount)
-                MainWindow.selectPage(MainWindow.currentPageIndex + 1)
-            else
-                MainWindow.selectPage(0)
-        }
+        onActivated: window.nextPage()
     }
     Shortcut {
-        sequence: "T"
+        sequences: window.shortcutMap["textedit_mode"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.setTextEditMode(!MainWindow.textEditMode)
     }
     Shortcut {
-        sequence: "P"
+        sequences: window.shortcutMap["drawboard_mode"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.setPaintMode(!MainWindow.paintMode)
     }
     Shortcut {
-        sequence: "W"
+        sequences: window.shortcutMap["textblock_mode"] || []
         enabled: MainWindow.textEditMode && !Pipeline.isRunning
         onActivated: MainWindow.setTextBlockMode(!MainWindow.textBlockMode)
     }
     Shortcut {
-        sequence: "H"
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
-        onActivated: MainWindow.setDrawingTool("hand")
-    }
-    Shortcut {
-        sequence: "J"
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
-        onActivated: MainWindow.setDrawingTool("inpaint")
-    }
-    Shortcut {
-        sequence: "R"
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
-        onActivated: MainWindow.setDrawingTool("rect")
-    }
-    Shortcut {
-        sequence: "Space"
-        enabled: MainWindow.paintMode && MainWindow.drawingTool === "rect"
-                 && !Pipeline.isRunning
-        onActivated: MainWindow.inpaintCurrentMask()
-    }
-    Shortcut {
-        sequence: "Del"
+        sequences: window.shortcutMap["delete_blks"] || []
         enabled: !Pipeline.isRunning
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
@@ -497,7 +478,7 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "Ctrl+D"
+        sequences: window.shortcutMap["delete_blks_alt"] || []
         enabled: !Pipeline.isRunning
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
@@ -507,35 +488,94 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "Ctrl+I"
+        sequences: window.shortcutMap["select_all"] || []
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.selectAllBlocks()
+    }
+    Shortcut {
+        sequences: window.shortcutMap["strike"] || []
+        enabled: MainWindow.rightPanelIndex !== 0 && MainWindow.selectedBlockCount > 0
+                 && !Pipeline.isRunning
+        onActivated: MainWindow.setSelectedStrikeout(!MainWindow.selectedStrikeout)
+    }
+    Shortcut {
+        sequences: window.shortcutMap["italic"] || []
         enabled: MainWindow.rightPanelIndex !== 0 && MainWindow.selectedBlockCount > 0
                  && !Pipeline.isRunning
         onActivated: MainWindow.setSelectedItalic(!MainWindow.selectedItalic)
     }
     Shortcut {
-        sequence: "Ctrl+U"
+        sequences: window.shortcutMap["underline"] || []
         enabled: MainWindow.rightPanelIndex !== 0 && MainWindow.selectedBlockCount > 0
                  && !Pipeline.isRunning
         onActivated: MainWindow.setSelectedUnderline(!MainWindow.selectedUnderline)
     }
     Shortcut {
-        sequence: "Ctrl+A"
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
-        onActivated: MainWindow.selectAllBlocks()
-    }
-    Shortcut {
-        sequence: "Ctrl+F"
+        sequences: window.shortcutMap["page_search"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.triggerAction("page_search")
     }
     Shortcut {
-        sequence: "Ctrl+G"
+        sequences: window.shortcutMap["global_search"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.triggerAction("global_search")
     }
     Shortcut {
-        sequence: "Escape"
+        sequences: window.shortcutMap["escape"] || []
         enabled: MainWindow.colorSampleMode && !Pipeline.isRunning
         onActivated: MainWindow.cancelColorSample()
     }
+    Shortcut {
+        sequences: window.shortcutMap["space_inpaint"] || []
+        enabled: MainWindow.paintMode && MainWindow.drawingTool === "rect"
+                 && !Pipeline.isRunning
+        onActivated: MainWindow.inpaintCurrentMask()
+    }
+    Shortcut {
+        sequences: window.shortcutMap["hand_tool"] || []
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("hand")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["rect_tool"] || []
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("rect")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["inpaint_tool"] || []
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("inpaint")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["ai_tool"] || []
+        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        onActivated: MainWindow.setDrawingTool("ai")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["quick_symbol"] || []
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.setSoftKeyboardEnabled(!MainWindow.softKeyboardEnabled)
+    }
+    Shortcut {
+        sequences: window.shortcutMap["advanced_align"] || []
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.triggerAction("whole_book_align")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["toggle_original_opacity"] || []
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.toggleOriginalOpacity()
+    }
+    Shortcut {
+        sequences: window.shortcutMap["path_reorder"] || []
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.triggerAction("path_reorder")
+    }
+    // QML-only convenience (legacy exposes fit-to-window via the pie menu).
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: !Pipeline.isRunning
+        onActivated: MainWindow.requestFitToWindow()
+    }
+
 }

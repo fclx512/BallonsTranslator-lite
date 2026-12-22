@@ -10,7 +10,7 @@ Button {
     property bool expanded: false
 
     hoverEnabled: true
-    implicitHeight: Theme.controlHeightSm
+    implicitHeight: 35
     leftPadding: Theme.space1
     rightPadding: Theme.space1
     topPadding: 0
@@ -30,7 +30,7 @@ Button {
             text: control.text
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
-            font.weight: Font.Medium
+            font.weight: Font.Normal
             color: control.enabled ? Theme.textPrimary : Theme.textDisabled
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight

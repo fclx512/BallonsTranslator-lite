@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
+import QtQuick.Effects
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
@@ -18,7 +19,310 @@ Item {
 
     readonly property int railWidth: Theme.space8 - Theme.space1 // 28px PanelRail
     readonly property int railButton: Theme.controlHeightSm - Theme.spaceHalf // 26px
-    readonly property int labelWidth: Theme.space10 * 2 + Theme.space8 - Theme.spaceHalf // 110px
+    readonly property int labelWidth: 110 // ui/drawingpanel.py::TOOL_LABEL_WIDTH
+
+    // Fixed-width field label column (ui/drawingpanel.py::ToolNameLabel):
+    // 13pt label on the QWidget background, shared 110px column.
+    component DrawingLabel: Rectangle {
+        id: labelRoot
+        property alias text: labelText.text
+        implicitWidth: root.labelWidth
+        implicitHeight: 28
+        color: Theme.bgWindow
+        Text {
+            id: labelText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            font.family: Theme.fontFamily
+            font.pixelSize: 17
+            color: Theme.textPrimary
+            elide: Text.ElideRight
+            wrapMode: Text.NoWrap
+        }
+    }
+
+    // Legacy SeparatorWidget (sunken 3px frame, 1px line).
+    component DrawingSeparator: Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 3
+        color: "transparent"
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            height: 1
+            color: Theme.border
+        }
+    }
+
+    // Toolbox checkbox (DrawToolCheckBox): 46px indicator + hit padding.
+    component DrawingToolButton: Item {
+        id: toolButton
+        property string iconSource: ""
+        property bool toolChecked: false
+        property string tip: ""
+        signal clicked()
+
+        implicitWidth: 54
+        implicitHeight: 46
+
+        Rectangle {
+            id: toolBox
+            anchors.left: parent.left
+            anchors.top: parent.top
+            width: 46
+            height: 46
+            radius: Theme.radiusMd
+            color: toolButton.toolChecked
+                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.8)
+                   : "transparent"
+        }
+        Image {
+            id: toolIcon
+            anchors.centerIn: toolBox
+            width: 34
+            height: 34
+            source: toolButton.iconSource
+            sourceSize.width: 34
+            sourceSize.height: 34
+            fillMode: Image.PreserveAspectFit
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: toolIcon
+            source: toolIcon
+            colorization: 1.0
+            colorizationColor: {
+                if (toolButton.toolChecked || !toolHover.containsMouse)
+                    return Theme.iconActive
+                return Theme.iconNormal
+            }
+        }
+        MouseArea {
+            id: toolHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: toolButton.clicked()
+        }
+        ToolTip.visible: toolButton.tip.length > 0 && toolHover.containsMouse
+        ToolTip.text: toolButton.tip
+        ToolTip.delay: 500
+    }
+
+    // Thickness row (ui/drawingpanel.py::_create_thickness_control): label +
+    // exact 56x22 spinbox share the 110px label cell, slider fills the rest.
+    component ThicknessRow: RowLayout {
+        id: thicknessRow
+        property string sliderObjectName: ""
+        property string fieldObjectName: ""
+
+        Layout.fillWidth: true
+        spacing: Theme.space3
+
+        Item {
+            Layout.preferredWidth: root.labelWidth
+            Layout.preferredHeight: 25
+
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.bgWindow
+            }
+            Text {
+                anchors.left: parent.left
+                anchors.right: spinBox.left
+                anchors.rightMargin: Theme.space1
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTranslate("InpaintPanel", "Thickness")
+                font.family: Theme.fontFamily
+                font.pixelSize: 17
+                color: Theme.textPrimary
+                elide: Text.ElideRight
+            }
+            Shared.AppNumberField {
+                id: spinBox
+                objectName: thicknessRow.fieldObjectName
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 56
+                height: 22
+                leftPadding: 0
+                rightPadding: 0
+                horizontalAlignment: TextInput.AlignHCenter
+                minimum: 1
+                maximum: 1000
+                fieldValue: Math.round(MainWindow.brushSize)
+                onValueEdited: function(newValue) {
+                    MainWindow.setBrushSize(newValue)
+                }
+            }
+        }
+        PaintSlider {
+            id: thicknessSlider
+            objectName: thicknessRow.sliderObjectName
+            readonly property real pixelValue: Math.max(1, Math.min(1000, MainWindow.brushSize))
+            Layout.fillWidth: true
+            Layout.preferredHeight: 22
+            Layout.alignment: Qt.AlignVCenter
+            valueWidth: 0
+            from: 0
+            to: 1
+            // Legacy _BrushThicknessSlider: pixel value kept exact, track
+            // position spaced logarithmically so small brushes do not crowd.
+            value: Math.log(thicknessSlider.pixelValue) / Math.log(1000)
+            displayValue: thicknessSlider.pixelValue
+            showPercent: false
+            onMoved: MainWindow.setBrushSize(Math.round(Math.pow(1000, value)))
+        }
+    }
+
+    // Editable model combobox (legacy ConfigComboBox editable): one field with
+    // an integrated dropdown arrow on the right edge.
+    component EditableModelCombo: Item {
+        id: modelCombo
+        property var options: []
+        property string value: ""
+        signal committed(string text)
+
+        implicitHeight: Theme.controlHeightSm
+        implicitWidth: Theme.space10 * 3
+
+        Binding {
+            target: modelEdit
+            property: "text"
+            value: modelCombo.value
+            when: !modelEdit.activeFocus
+            restoreMode: Binding.RestoreNone
+        }
+
+        Rectangle {
+            id: modelBackground
+            anchors.fill: parent
+            radius: Theme.radiusMd
+            color: Theme.bgInput
+            border.width: 1
+            border.color: modelEdit.activeFocus || modelPopup.opened
+                          ? Theme.accent : Theme.border
+        }
+        Text {
+            anchors.left: modelEdit.left
+            anchors.verticalCenter: parent.verticalCenter
+            visible: modelEdit.text.length === 0
+            text: qsTranslate("AIConfigPanel", "Model name")
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.textMuted
+        }
+        TextInput {
+            id: modelEdit
+            objectName: "aiImageModelField"
+            anchors.left: parent.left
+            anchors.right: arrowArea.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.space2
+            verticalAlignment: TextInput.AlignVCenter
+            clip: true
+            selectByMouse: true
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.textPrimary
+            selectedTextColor: Theme.inverseText
+            selectionColor: Theme.accent
+            onEditingFinished: {
+                if (text !== modelCombo.value)
+                    modelCombo.committed(text)
+            }
+            Keys.onReturnPressed: function(event) {
+                if (text !== modelCombo.value)
+                    modelCombo.committed(text)
+                event.accepted = true
+            }
+        }
+        Item {
+            id: arrowArea
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 28
+            Image {
+                id: arrowImage
+                anchors.centerIn: parent
+                source: "../assets/icons/chevron-down.svg"
+                sourceSize.width: Theme.iconSizeSm
+                sourceSize.height: Theme.iconSizeSm
+                visible: false
+            }
+            MultiEffect {
+                anchors.fill: arrowImage
+                source: arrowImage
+                colorization: 1.0
+                colorizationColor: Theme.iconNormal
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (modelPopup.opened)
+                        modelPopup.close()
+                    else
+                        modelPopup.open()
+                }
+            }
+        }
+
+        Popup {
+            id: modelPopup
+            objectName: "aiImageModelPopup"
+            parent: modelCombo
+            y: modelCombo.height + Theme.space1
+            width: modelCombo.width
+            height: Math.min(Math.max(1, modelCombo.options.length), 8)
+                    * Theme.controlHeightSm + Theme.space2
+            padding: Theme.space1
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+            background: Rectangle {
+                color: Theme.bgCard
+                border.width: 1
+                border.color: Theme.border
+                radius: Theme.radiusMd
+            }
+            contentItem: ListView {
+                clip: true
+                model: modelCombo.options
+                boundsBehavior: Flickable.StopAtBounds
+                delegate: Rectangle {
+                    required property string modelData
+                    width: ListView.view.width
+                    height: Theme.controlHeightSm
+                    radius: Theme.radiusSm
+                    color: optionMouse.containsMouse ? Theme.bgHover : "transparent"
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space2
+                        anchors.rightMargin: Theme.space2
+                        verticalAlignment: Text.AlignVCenter
+                        text: parent.modelData
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.textPrimary
+                        elide: Text.ElideRight
+                    }
+                    MouseArea {
+                        id: optionMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: {
+                            modelCombo.committed(parent.modelData)
+                            modelPopup.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -33,7 +337,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.topMargin: Theme.space1
+                anchors.topMargin: Theme.space1 + Theme.spaceHalf
                 spacing: Theme.space1
 
                 IconButton {
@@ -45,6 +349,12 @@ Item {
                     iconSize: Theme.space5
                     checked: MainWindow.inpaintHistoryVisible
                     checkable: false
+                    outlineOnHover: true
+                    normalIconColor: Theme.textPrimary
+                    hoverIconColor: Theme.textPrimary
+                    checkedBackground: Theme.accent
+                    checkedBorderColor: Theme.accent
+                    checkedIconColor: Theme.inverseText
                     tip: qsTranslate("DrawingPanel", "Inpaint History")
                     onClicked: MainWindow.triggerAction("inpaint_history")
                 }
@@ -63,74 +373,56 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space1
+                Layout.preferredHeight: 46
+                spacing: Theme.space2
 
-                IconButton {
+                DrawingToolButton {
                     objectName: "drawingHandButton"
-                    Layout.preferredWidth: Theme.space8
-                    Layout.preferredHeight: Theme.space8
                     iconSource: Qt.resolvedUrl("assets/drawingtools_hand.svg")
-                    iconSize: Theme.space5
-                    checked: MainWindow.drawingTool === "hand"
-                    tip: qsTranslate("_ShortcutRow", "Hand Tool")
+                    toolChecked: MainWindow.drawingTool === "hand"
+                    tip: "H"
                     onClicked: MainWindow.setDrawingTool("hand")
                 }
-                IconButton {
+                DrawingToolButton {
                     objectName: "drawingInpaintButton"
-                    Layout.preferredWidth: Theme.space8
-                    Layout.preferredHeight: Theme.space8
                     iconSource: Qt.resolvedUrl("assets/drawingtools_inpaint.svg")
-                    iconSize: Theme.space5
-                    checked: MainWindow.drawingTool === "inpaint"
-                    tip: qsTranslate("_ShortcutRow", "Inpaint Tool")
+                    toolChecked: MainWindow.drawingTool === "inpaint"
+                    tip: "J"
                     onClicked: MainWindow.setDrawingTool("inpaint")
                 }
-                IconButton {
+                DrawingToolButton {
                     objectName: "drawingRectButton"
-                    Layout.preferredWidth: Theme.space8
-                    Layout.preferredHeight: Theme.space8
                     iconSource: Qt.resolvedUrl("assets/drawingtools_rect.svg")
-                    iconSize: Theme.space5
-                    checked: MainWindow.drawingTool === "rect"
-                    tip: qsTranslate("_ShortcutRow", "Rect Tool")
+                    toolChecked: MainWindow.drawingTool === "rect"
+                    tip: "R"
                     onClicked: MainWindow.setDrawingTool("rect")
                 }
-                IconButton {
+                DrawingToolButton {
                     objectName: "drawingAiButton"
-                    Layout.preferredWidth: Theme.space8
-                    Layout.preferredHeight: Theme.space8
                     iconSource: Qt.resolvedUrl("assets/drawingtools_ai.svg")
-                    iconSize: Theme.space5
-                    checked: MainWindow.drawingTool === "ai"
-                    tip: qsTranslate("_ShortcutRow", "AI Inpaint")
+                    toolChecked: MainWindow.drawingTool === "ai"
                     onClicked: MainWindow.setDrawingTool("ai")
                 }
                 Item { Layout.fillWidth: true }
             }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Theme.border
-            }
+            DrawingSeparator {}
 
             // ── InpaintPanel ────────────────────────────────
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space2
+                Layout.topMargin: 9
+                Layout.leftMargin: 9
+                Layout.rightMargin: 13
+                spacing: Theme.space3
                 visible: MainWindow.drawingTool === "inpaint"
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("InpaintPanel", "Inpainter")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppComboBox {
                         id: inpaintInpainterCombo
@@ -151,58 +443,19 @@ Item {
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Theme.border
+                DrawingSeparator {}
+
+                ThicknessRow {
+                    sliderObjectName: "brushSizeSlider"
+                    fieldObjectName: "brushSizeField"
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
-                        text: qsTranslate("InpaintPanel", "Thickness")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
-                    }
-                    PaintSlider {
-                        objectName: "brushSizeSlider"
-                        Layout.fillWidth: true
-                        valueWidth: 0
-                        from: 1
-                        to: 1000
-                        stepSize: 1
-                        value: MainWindow.brushSize
-                        onMoved: MainWindow.setBrushSize(Math.round(value))
-                    }
-                    Shared.AppNumberField {
-                        objectName: "brushSizeField"
-                        Layout.preferredWidth: Theme.space10 * 2
-                        Layout.preferredHeight: Theme.controlHeightSm
-                        minimum: 1
-                        maximum: 1000
-                        fieldValue: Math.round(MainWindow.brushSize)
-                        onValueEdited: function(newValue) {
-                            MainWindow.setBrushSize(newValue)
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.space2
-
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("InpaintPanel", "Shape")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppComboBox {
                         id: brushShapeCombo
@@ -224,20 +477,18 @@ Item {
             // ── RectPanel ───────────────────────────────────
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space2
+                Layout.topMargin: 9
+                Layout.leftMargin: 9
+                Layout.rightMargin: 13
+                spacing: Theme.space3
                 visible: MainWindow.drawingTool === "rect"
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("RectPanel", "Inpainter")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppComboBox {
                         id: rectInpainterCombo
@@ -258,27 +509,21 @@ Item {
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Theme.border
-                }
+                DrawingSeparator {}
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
+                        Layout.preferredHeight: 25
                         text: qsTranslate("RectPanel", "Dilate")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     PaintSlider {
                         objectName: "rectDilateSlider"
                         Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
                         valueWidth: 0
                         from: 0
                         to: 100
@@ -290,7 +535,7 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
                     Item {
                         Layout.preferredWidth: root.labelWidth
@@ -300,6 +545,7 @@ Item {
                             objectName: "rectAutoCheck"
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
+                            implicitHeight: 24
                             text: qsTranslate("RectPanel", "Auto")
                             tip: qsTranslate("RectPanel", "run inpainting automatically.")
                             checked: MainWindow.rectAutoInpaint
@@ -328,12 +574,13 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
                     visible: !MainWindow.rectAutoInpaint
 
                     Shared.AppButton {
                         objectName: "inpaintMaskButton"
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
                         enabled: !MainWindow.inpaintBusy
                         text: qsTranslate("RectPanel", "Inpaint")
                         tip: qsTranslate("RectPanel", "Space")
@@ -342,34 +589,32 @@ Item {
                     }
                     Shared.AppButton {
                         objectName: "deleteMaskButton"
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
                         enabled: !MainWindow.inpaintBusy
                         text: qsTranslate("RectPanel", "Delete")
                         tip: qsTranslate("RectPanel", "Ctrl+D")
                         variant: "secondary"
                         onClicked: MainWindow.clearMask()
                     }
-                    Item { Layout.fillWidth: true }
                 }
             }
 
             // ── AIConfigPanel ───────────────────────────────
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space2
+                Layout.topMargin: 9
+                Layout.leftMargin: 9
+                Layout.rightMargin: 13
+                spacing: Theme.space3
                 visible: MainWindow.drawingTool === "ai"
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("AIConfigPanel", "Profile")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppComboBox {
                         id: aiProfileCombo
@@ -389,73 +634,33 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("AIConfigPanel", "Image Model")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
-                    TextField {
-                        id: aiModelField
-                        objectName: "aiImageModelField"
+                    EditableModelCombo {
+                        objectName: "aiImageModelCombo"
                         Layout.fillWidth: true
                         Layout.preferredHeight: Theme.controlHeightSm
-                        leftPadding: Theme.space2
-                        rightPadding: Theme.space2
-                        topPadding: 0
-                        bottomPadding: 0
-                        verticalAlignment: TextInput.AlignVCenter
-                        placeholderText: qsTranslate("AIConfigPanel", "Model name")
-                        placeholderTextColor: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        selectedTextColor: Theme.inverseText
-                        selectionColor: Theme.accent
-                        text: MainWindow.aiImageModel
-                        background: Rectangle {
-                            radius: Theme.radiusMd
-                            color: Theme.bgInput
-                            border.width: 1
-                            border.color: aiModelField.activeFocus ? Theme.accent : Theme.border
+                        value: MainWindow.aiImageModel
+                        options: {
+                            MainWindow.aiProfile
+                            MainWindow.drawingTool
+                            return MainWindow.aiImageModelOptions()
                         }
-                        onEditingFinished: {
-                            if (text !== MainWindow.aiImageModel)
-                                MainWindow.setAiImageModel(text)
-                        }
-                    }
-                    Shared.AppButton {
-                        objectName: "aiImageModelDropdownButton"
-                        Layout.preferredWidth: Theme.space8
-                        Layout.preferredHeight: Theme.controlHeightSm
-                        leftPadding: 0
-                        rightPadding: 0
-                        text: "▾"
-                        variant: "secondary"
-                        onClicked: {
-                            var pos = aiModelField.mapToItem(root, 0, aiModelField.height + Theme.space1)
-                            modelOptionsPopup.x = pos.x
-                            modelOptionsPopup.y = pos.y
-                            modelOptionsPopup.open()
+                        onCommitted: function(text) {
+                            MainWindow.setAiImageModel(text)
                         }
                     }
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("AIConfigPanel", "Mask")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppComboBox {
                         id: aiMaskCombo
@@ -475,55 +680,20 @@ Item {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
                     visible: MainWindow.aiMaskMode === 0
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space2
-
-                        Text {
-                            Layout.preferredWidth: root.labelWidth
-                            text: qsTranslate("AIConfigPanel", "Thickness")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textPrimary
-                            elide: Text.ElideRight
-                        }
-                        PaintSlider {
-                            objectName: "aiBrushSizeSlider"
-                            Layout.fillWidth: true
-                            valueWidth: 0
-                            from: 1
-                            to: 1000
-                            stepSize: 1
-                            value: MainWindow.brushSize
-                            onMoved: MainWindow.setBrushSize(Math.round(value))
-                        }
-                        Shared.AppNumberField {
-                            objectName: "aiBrushSizeField"
-                            Layout.preferredWidth: Theme.space10 * 2
-                            Layout.preferredHeight: Theme.controlHeightSm
-                            minimum: 1
-                            maximum: 1000
-                            fieldValue: Math.round(MainWindow.brushSize)
-                            onValueEdited: function(newValue) {
-                                MainWindow.setBrushSize(newValue)
-                            }
-                        }
+                    ThicknessRow {
+                        sliderObjectName: "aiBrushSizeSlider"
+                        fieldObjectName: "aiBrushSizeField"
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.space2
+                        spacing: Theme.space3
 
-                        Text {
-                            Layout.preferredWidth: root.labelWidth
+                        DrawingLabel {
                             text: qsTranslate("AIConfigPanel", "Shape")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textPrimary
-                            elide: Text.ElideRight
                         }
                         Shared.AppComboBox {
                             id: aiBrushShapeCombo
@@ -544,20 +714,17 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
                     visible: MainWindow.aiMaskMode === 1
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("AIConfigPanel", "Dilate")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     PaintSlider {
                         objectName: "aiDilateSlider"
                         Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
                         valueWidth: 0
                         from: 0
                         to: 100
@@ -567,23 +734,14 @@ Item {
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Theme.border
-                }
+                DrawingSeparator {}
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("CropControls", "Crop Ratio")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppComboBox {
                         id: aiCropRatioCombo
@@ -600,10 +758,11 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
                     Shared.AppCheckBox {
                         objectName: "aiCropModeCheck"
+                        implicitHeight: 24
                         text: qsTranslate("CropControls", "Crop mode")
                         checked: MainWindow.aiCropMode
                         onToggled: {
@@ -616,11 +775,13 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
                     Shared.AppButton {
                         objectName: "aiInpaintButton"
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.preferredHeight: 34
+                        leftPadding: 14
+                        rightPadding: 14
                         enabled: !MainWindow.inpaintBusy
                         text: qsTranslate("CropControls", "Inpaint")
                         variant: "secondary"
@@ -628,7 +789,9 @@ Item {
                     }
                     Shared.AppButton {
                         objectName: "aiClearMaskButton"
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.preferredHeight: 34
+                        leftPadding: 14
+                        rightPadding: 14
                         enabled: !MainWindow.inpaintBusy
                         text: qsTranslate("CropControls", "Clear mask")
                         tip: qsTranslate("CropControls", "Erase every mask you have drawn inside the crop.")
@@ -640,7 +803,7 @@ Item {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: aspectColumn.implicitHeight + Theme.space2 * 2
+                    Layout.preferredHeight: aspectColumn.implicitHeight + Theme.space4 + Theme.spaceHalf
                     radius: Theme.radiusSm
                     color: Theme.bgRecessed
                     border.width: 1
@@ -658,37 +821,37 @@ Item {
                             Layout.fillWidth: true
                             spacing: Theme.space2
                             Text {
-                                Layout.preferredWidth: Theme.space10 * 3
+                                Layout.preferredWidth: 70
                                 text: qsTranslate("CropControls", "Model")
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                font.weight: Font.DemiBold
-                                color: Theme.textPrimary
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: Theme.textMuted
                             }
                             Text {
                                 Layout.fillWidth: true
                                 text: qsTranslate("CropControls", "Ratios")
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                font.weight: Font.DemiBold
-                                color: Theme.textPrimary
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: Theme.textMuted
                             }
                         }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.space2
                             Text {
-                                Layout.preferredWidth: Theme.space10 * 3
+                                Layout.preferredWidth: 70
                                 text: "gpt-image-2"
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
+                                font.pixelSize: 11
                                 color: Theme.textPrimary
                             }
                             Text {
                                 Layout.fillWidth: true
                                 text: "1:1 · 3:2 · 2:3"
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
+                                font.pixelSize: 11
                                 color: Theme.textPrimary
                                 wrapMode: Text.Wrap
                             }
@@ -697,17 +860,17 @@ Item {
                             Layout.fillWidth: true
                             spacing: Theme.space2
                             Text {
-                                Layout.preferredWidth: Theme.space10 * 3
+                                Layout.preferredWidth: 70
                                 text: "Nano Banana"
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
+                                font.pixelSize: 11
                                 color: Theme.textPrimary
                             }
                             Text {
                                 Layout.fillWidth: true
                                 text: "1:1 · 16:9 · 9:16 · 4:3 · 3:4"
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
+                                font.pixelSize: 11
                                 color: Theme.textPrimary
                                 wrapMode: Text.Wrap
                             }
@@ -716,41 +879,47 @@ Item {
                             Layout.fillWidth: true
                             text: qsTranslate("CropControls", "Other models follow the Nano Banana set.")
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textSecondary
+                            font.pixelSize: 11
+                            color: Theme.textMuted
                             wrapMode: Text.Wrap
                         }
                     }
                 }
             }
 
+            Item { Layout.fillHeight: true }
+
             // ── QwenPaddingPanel (shown for qwen inpainter on brush/rect) ──
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Theme.space2
+                spacing: Theme.space3
                 visible: MainWindow.qwenPaddingVisible
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Theme.border
+                    Layout.preferredHeight: 3
+                    color: "transparent"
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 1
+                        color: Theme.border
+                    }
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("QwenPaddingPanel", "Area ratio")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     PaintSlider {
                         objectName: "qwenAreaRatioSlider"
                         Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
                         valueWidth: 0
                         from: 10
                         to: 100
@@ -760,8 +929,8 @@ Item {
                     }
                     Shared.AppNumberField {
                         objectName: "qwenAreaRatioField"
-                        Layout.preferredWidth: Theme.space10 * 2
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.preferredWidth: 72
+                        Layout.preferredHeight: 22
                         minimum: 1
                         maximum: 10
                         decimals: 1
@@ -775,20 +944,15 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space2
+                    spacing: Theme.space3
 
-                    Text {
-                        Layout.preferredWidth: root.labelWidth
+                    DrawingLabel {
                         text: qsTranslate("QwenPaddingPanel", "Padding")
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
                     }
                     Shared.AppNumberField {
                         objectName: "qwenPaddingMinField"
-                        Layout.preferredWidth: Theme.space10 * 2
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.preferredWidth: 72
+                        Layout.preferredHeight: 22
                         minimum: 0
                         maximum: Math.max(0, MainWindow.qwenPaddingMax)
                         fieldValue: MainWindow.qwenPaddingMin
@@ -804,8 +968,8 @@ Item {
                     }
                     Shared.AppNumberField {
                         objectName: "qwenPaddingMaxField"
-                        Layout.preferredWidth: Theme.space10 * 2
-                        Layout.preferredHeight: Theme.controlHeightSm
+                        Layout.preferredWidth: 72
+                        Layout.preferredHeight: 22
                         minimum: Math.max(0, MainWindow.qwenPaddingMin)
                         maximum: 2048
                         fieldValue: MainWindow.qwenPaddingMax
@@ -827,38 +991,28 @@ Item {
                 color: Theme.textSecondary
             }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Theme.border
-            }
+            DrawingSeparator {}
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.space2
 
-                Text {
-                    Layout.preferredWidth: root.labelWidth
+                DrawingLabel {
+                    Layout.preferredHeight: 25
                     text: qsTranslate("DrawingPanel", "Mask Opacity")
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.textPrimary
-                    elide: Text.ElideRight
                 }
                 PaintSlider {
                     objectName: "maskOpacitySlider"
                     Layout.fillWidth: true
+                    Layout.preferredHeight: 22
+                    Layout.alignment: Qt.AlignVCenter
                     valueWidth: 0
                     value: MainWindow.maskOpacity
                     onMoved: MainWindow.setMaskOpacity(Math.round(value))
                 }
             }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Theme.border
-            }
+            DrawingSeparator {}
 
             RowLayout {
                 Layout.fillWidth: true
@@ -867,7 +1021,7 @@ Item {
                 Shared.AppButton {
                     objectName: "editInPhotoshopButton"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.controlHeightSm
+                    Layout.preferredHeight: 34
                     text: qsTranslate("DrawingPanel", "Edit in Photoshop")
                     variant: "secondary"
                     onClicked: MainWindow.triggerAction("edit_in_photoshop")
@@ -875,70 +1029,10 @@ Item {
                 Shared.AppButton {
                     objectName: "refreshFromPhotoshopButton"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.controlHeightSm
+                    Layout.preferredHeight: 34
                     text: qsTranslate("DrawingPanel", "Refresh from Photoshop")
                     variant: "secondary"
                     onClicked: MainWindow.triggerAction("refresh_from_photoshop")
-                }
-            }
-
-            Item { Layout.fillHeight: true }
-        }
-    }
-
-    Popup {
-        id: modelOptionsPopup
-        objectName: "aiImageModelPopup"
-        parent: root
-        width: Math.max(Theme.space10 * 5, aiModelField.width)
-        height: Math.min(
-            Math.max(1, MainWindow.aiImageModelOptions().length),
-            8
-        ) * Theme.controlHeightSm + Theme.space2
-        padding: Theme.space1
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-        background: Rectangle {
-            color: Theme.bgCard
-            border.width: 1
-            border.color: Theme.border
-            radius: Theme.radiusMd
-        }
-
-        contentItem: ListView {
-            clip: true
-            model: {
-                MainWindow.drawingTool
-                return MainWindow.aiImageModelOptions()
-            }
-            boundsBehavior: Flickable.StopAtBounds
-
-            delegate: Rectangle {
-                required property string modelData
-                width: ListView.view.width
-                height: Theme.controlHeightSm
-                radius: Theme.radiusSm
-                color: optionMouse.containsMouse ? Theme.bgHover : "transparent"
-
-                Text {
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.space2
-                    anchors.rightMargin: Theme.space2
-                    verticalAlignment: Text.AlignVCenter
-                    text: parent.modelData
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.textPrimary
-                    elide: Text.ElideRight
-                }
-                MouseArea {
-                    id: optionMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: {
-                        MainWindow.setAiImageModel(parent.modelData)
-                        modelOptionsPopup.close()
-                    }
                 }
             }
         }

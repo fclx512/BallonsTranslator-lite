@@ -37,6 +37,7 @@ ApplicationWindow {
     property bool draftDirty: false
     property string statusText: ""
     property string pendingAction: ""
+    property var expandedBases: ({})
 
     function fieldKeys() {
         return [
@@ -102,51 +103,88 @@ ApplicationWindow {
         return chips
     }
 
+    function toggleBaseExpanded(baseIndex) {
+        var key = String(baseIndex)
+        var next = {}
+        for (var k in window.expandedBases) {
+            if (window.expandedBases[k])
+                next[k] = true
+        }
+        if (next[key])
+            delete next[key]
+        else
+            next[key] = true
+        window.expandedBases = next
+        window.rebuildRows()
+    }
+
     function rebuildRows() {
         styleRows.clear()
         var styles = MainWindow.globalStyles
-        styleRows.append({
-            "rowType": "section",
-            "rowKey": "section:global",
-            "styleName": qsTranslate("StyleTreeWidget", "Global Style Library"),
-            "summary": "",
-            "styleCount": styles.length,
-            "globalIndex": 0,
-            "baseIndex": -1,
-            "variantKey": "",
-            "signature": "",
-            "tag": ""
-        })
-        for (var i = 0; i < styles.length; i++) {
-            var style = styles[i]
+        if (styles.length > 0) {
             styleRows.append({
-                "rowType": "global",
-                "rowKey": "global:" + String(style.name || ""),
-                "globalIndex": i,
+                "rowType": "section",
+                "rowKey": "section:global",
+                "styleName": qsTranslate("StyleTreeWidget", "Global Style Library"),
+                "summary": "",
+                "styleCount": styles.length,
+                "globalIndex": 0,
                 "baseIndex": -1,
                 "variantKey": "",
                 "signature": "",
-                "styleName": String(style.name || ""),
-                "summary": String(style.summary || ""),
-                "styleCount": 0,
-                "tag": qsTranslate("StyleTreeWidget", "Template")
+                "tag": "",
+                "expanded": false,
+                "hasVariants": false,
+                "fgColor": "",
+                "strokeColor": "",
+                "hasStroke": false
             })
+            for (var i = 0; i < styles.length; i++) {
+                var style = styles[i]
+                styleRows.append({
+                    "rowType": "global",
+                    "rowKey": "global:" + String(style.name || ""),
+                    "globalIndex": i,
+                    "baseIndex": -1,
+                    "variantKey": "",
+                    "signature": "",
+                    "styleName": String(style.name || ""),
+                    "summary": String(style.summary || ""),
+                    "styleCount": 0,
+                    "tag": qsTranslate("StyleTreeWidget", "Template"),
+                    "expanded": false,
+                    "hasVariants": false,
+                    "fgColor": String(style.textColor || "#000000"),
+                    "strokeColor": String(style.strokeColor || "#000000"),
+                    "hasStroke": Number(style.strokeWidth || 0) > 0
+                })
+            }
         }
         var nodes = window.styleTreeData.nodes || []
-        styleRows.append({
-            "rowType": "section",
-            "rowKey": "section:project",
-            "styleName": qsTranslate("StyleTreeWidget", "Project Styles"),
-            "summary": "",
-            "styleCount": nodes.length,
-            "globalIndex": -1,
-            "baseIndex": -1,
-            "variantKey": "",
-            "signature": "",
-            "tag": ""
-        })
+        if (nodes.length > 0) {
+            styleRows.append({
+                "rowType": "section",
+                "rowKey": "section:project",
+                "styleName": qsTranslate("StyleTreeWidget", "Project Styles"),
+                "summary": "",
+                "styleCount": nodes.length,
+                "globalIndex": -1,
+                "baseIndex": -1,
+                "variantKey": "",
+                "signature": "",
+                "tag": "",
+                "expanded": false,
+                "hasVariants": false,
+                "fgColor": "",
+                "strokeColor": "",
+                "hasStroke": false
+            })
+        }
         for (var n = 0; n < nodes.length; n++) {
             var node = nodes[n]
+            var nodeFields = node.fields || {}
+            var variants = node.variants || []
+            var expanded = !!window.expandedBases[String(node.baseIndex)]
             styleRows.append({
                 "rowType": "base",
                 "rowKey": "base:" + Number(node.baseIndex),
@@ -157,11 +195,18 @@ ApplicationWindow {
                 "styleName": String(node.name || ""),
                 "summary": String(node.summary || ""),
                 "styleCount": Number(node.count || 0),
-                "tag": ""
+                "tag": "",
+                "expanded": expanded,
+                "hasVariants": variants.length > 0,
+                "fgColor": String(nodeFields.textColor || "#000000"),
+                "strokeColor": String(nodeFields.strokeColor || "#000000"),
+                "hasStroke": Number(nodeFields.strokeWidth || 0) > 0
             })
-            var variants = node.variants || []
+            if (!expanded)
+                continue
             for (var v = 0; v < variants.length; v++) {
                 var variant = variants[v]
+                var variantFields = variant.fields || {}
                 styleRows.append({
                     "rowType": "variant",
                     "rowKey": "variant:" + Number(node.baseIndex) + ":" + String(variant.variantKey),
@@ -169,28 +214,43 @@ ApplicationWindow {
                     "baseIndex": Number(node.baseIndex),
                     "variantKey": String(variant.variantKey),
                     "signature": "",
-                    "styleName": String(variant.name || ""),
-                    "summary": String(variant.overrideSummary || ""),
+                    "styleName": String(variant.overrideSummary || ""),
+                    "summary": String(node.name || ""),
                     "styleCount": Number(variant.count || 0),
-                    "tag": ""
+                    "tag": "",
+                    "expanded": false,
+                    "hasVariants": false,
+                    "fgColor": String(variantFields.textColor || nodeFields.textColor || "#000000"),
+                    "strokeColor": String(variantFields.strokeColor || nodeFields.strokeColor || "#000000"),
+                    "hasStroke": Number(variantFields.strokeWidth || nodeFields.strokeWidth || 0) > 0
                 })
             }
         }
         var ungrouped = window.styleTreeData.ungrouped || []
-        styleRows.append({
-            "rowType": "section",
-            "rowKey": "section:ungrouped",
-            "styleName": qsTranslate("FontStyleManager", "Ungrouped"),
-            "summary": "",
-            "styleCount": ungrouped.length,
-            "globalIndex": -1,
-            "baseIndex": -1,
-            "variantKey": "",
-            "signature": "",
-            "tag": ""
-        })
+        if (ungrouped.length > 0) {
+            styleRows.append({
+                "rowType": "section",
+                "rowKey": "section:ungrouped",
+                "styleName": qsTranslate("FontStyleManager", "Ungrouped"),
+                "summary": "",
+                "styleCount": ungrouped.length,
+                "globalIndex": -1,
+                "baseIndex": -1,
+                "variantKey": "",
+                "signature": "",
+                "tag": "",
+                "expanded": false,
+                "hasVariants": false,
+                "fgColor": "",
+                "strokeColor": "",
+                "hasStroke": false
+            })
+        }
         for (var u = 0; u < ungrouped.length; u++) {
             var entry = ungrouped[u]
+            var entryName = String(entry.name || "")
+            if (entry.fontSize !== undefined && entryName.indexOf("px") < 0)
+                entryName += " " + String(Math.round(Number(entry.fontSize))) + "px"
             styleRows.append({
                 "rowType": "sig",
                 "rowKey": "sig:" + String(entry.signature),
@@ -198,10 +258,15 @@ ApplicationWindow {
                 "baseIndex": -1,
                 "variantKey": "",
                 "signature": String(entry.signature),
-                "styleName": String(entry.name || ""),
+                "styleName": entryName,
                 "summary": String(entry.summary || ""),
                 "styleCount": Number(entry.count || 0),
-                "tag": ""
+                "tag": "",
+                "expanded": false,
+                "hasVariants": false,
+                "fgColor": String(entry.textColor || "#000000"),
+                "strokeColor": String(entry.strokeColor || "#000000"),
+                "hasStroke": Number(entry.strokeWidth || 0) > 0
             })
         }
         var keep = window.selectedKey
@@ -210,6 +275,15 @@ ApplicationWindow {
             if (styleRows.get(r).rowKey === keep) {
                 target = r
                 break
+            }
+        }
+        if (target < 0 && keep.indexOf("variant:") === 0) {
+            var baseKey = "base:" + keep.split(":")[1]
+            for (var q = 0; q < styleRows.count; q++) {
+                if (styleRows.get(q).rowKey === baseKey) {
+                    target = q
+                    break
+                }
             }
         }
         if (target >= 0)
@@ -538,7 +612,9 @@ ApplicationWindow {
 
             // ── left: global library / project styles / ungrouped ──
             ColumnLayout {
-                Layout.preferredWidth: 300
+                Layout.fillWidth: false
+                Layout.preferredWidth: 280
+                Layout.maximumWidth: 280
                 Layout.fillHeight: true
                 spacing: Theme.space2
 
@@ -574,110 +650,141 @@ ApplicationWindow {
                             required property string variantKey
                             required property string signature
                             required property string tag
+                            required property bool expanded
+                            required property bool hasVariants
+                            required property string fgColor
+                            required property string strokeColor
+                            required property bool hasStroke
+
+                            readonly property bool isSection: rowType === "section"
+                            readonly property bool canExpand: rowType === "base" && hasVariants
 
                             width: styleList.width
-                            height: styleRow.rowType === "section"
+                            height: isSection
                                     ? Theme.controlHeight - Theme.space1
-                                    : Theme.controlHeight + Theme.space2
+                                    : Theme.controlHeight + Theme.space2 + (rowType === "variant" ? 0 : Theme.spaceHalf)
                             radius: Theme.radiusSm
-                            color: styleRow.rowType === "section"
+                            color: isSection
                                    ? Theme.bgRecessed
-                                   : (window.selectedKey === styleRow.rowKey
+                                   : (window.selectedKey === rowKey
                                       ? Theme.accentSelected : Theme.bgCard)
-                            border.width: styleRow.rowType === "section" ? 0 : 1
-                            border.color: window.selectedKey === styleRow.rowKey
+                            border.width: isSection ? 0 : 1
+                            border.color: window.selectedKey === rowKey
                                           ? Theme.accent : Theme.border
 
-                            ColumnLayout {
+                            RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: styleRow.rowType === "variant"
-                                                    ? Theme.space4 : Theme.space2
+                                anchors.leftMargin: Theme.space1
                                 anchors.rightMargin: Theme.space2
                                 anchors.topMargin: Theme.spaceHalf
                                 anchors.bottomMargin: Theme.spaceHalf
-                                spacing: 0
+                                spacing: Theme.space1
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.space1
+                                Item {
+                                    visible: !styleRow.isSection
+                                    Layout.preferredWidth: styleRow.canExpand ? 14 : 0
+                                    Layout.preferredHeight: 14
 
                                     Text {
-                                        Layout.fillWidth: true
-                                        text: styleRow.styleName
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: styleRow.rowType === "section"
-                                                        ? Theme.fontSizeSmall : Theme.fontSizeBody
-                                        font.weight: styleRow.rowType === "section"
-                                                     ? Font.DemiBold : Font.Normal
-                                        color: styleRow.rowType === "section"
-                                               ? Theme.textSecondary : Theme.textPrimary
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        visible: styleRow.rowType !== "section" && styleRow.tag.length > 0
-                                        text: styleRow.tag
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.textSecondary
-                                    }
-                                    Text {
-                                        visible: styleRow.rowType !== "section" && styleRow.tag.length === 0
-                                        text: String(styleRow.styleCount)
+                                        anchors.centerIn: parent
+                                        text: styleRow.expanded ? "▾" : "▸"
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSizeSmall
                                         color: Theme.textSecondary
                                     }
                                 }
-                                Text {
+                                Rectangle {
+                                    visible: !styleRow.isSection
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    radius: 3
+                                    color: styleRow.hasStroke ? styleRow.strokeColor : styleRow.fgColor
+                                    border.width: styleRow.hasStroke ? 0 : 1
+                                    border.color: Theme.border
+
+                                    Rectangle {
+                                        visible: styleRow.hasStroke
+                                        anchors.centerIn: parent
+                                        width: 7
+                                        height: 7
+                                        radius: 2
+                                        color: styleRow.fgColor
+                                    }
+                                }
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    visible: styleRow.rowType !== "section" && styleRow.summary.length > 0
-                                    text: styleRow.summary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: Theme.textSecondary
-                                    elide: Text.ElideRight
+                                    spacing: 0
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.space1
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: styleRow.styleName
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: styleRow.isSection
+                                                            ? Theme.fontSizeSmall : Theme.fontSizeBody
+                                            font.weight: styleRow.isSection
+                                                         ? Font.DemiBold : Font.DemiBold
+                                            color: styleRow.isSection
+                                                   ? Theme.textSecondary : Theme.textPrimary
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            visible: !styleRow.isSection && styleRow.tag.length > 0
+                                            text: styleRow.tag
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.accent
+                                        }
+                                        Text {
+                                            visible: !styleRow.isSection && styleRow.tag.length === 0
+                                            text: String(styleRow.styleCount)
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        visible: !styleRow.isSection && styleRow.summary.length > 0
+                                        text: styleRow.summary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        color: Theme.textSecondary
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                             MouseArea {
                                 anchors.fill: parent
-                                enabled: styleRow.rowType !== "section"
+                                enabled: !styleRow.isSection
                                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: window.selectRow(styleRow.index, true)
+                                onClicked: function(mouse) {
+                                    if (styleRow.canExpand && mouse.x <= Theme.space4 + 6) {
+                                        window.toggleBaseExpanded(styleRow.baseIndex)
+                                        return
+                                    }
+                                    window.selectRow(styleRow.index, true)
+                                }
                             }
                         }
                     }
                 }
-                RowLayout {
+                AppButton {
+                    objectName: "fontStyleNewButton"
                     Layout.fillWidth: true
-                    spacing: Theme.space1
-                    AppButton {
-                        objectName: "fontStyleNewButton"
-                        Layout.fillWidth: true
-                        text: qsTranslate("FontStyleManager", "New Library Style")
-                        tip: qsTranslate("FontStyleManager", "Create a new style in the global style library")
-                        onClicked: {
-                            var idx = MainWindow.newGlobalStyle()
-                            var styles = MainWindow.globalStyles
-                            var newName = idx >= 0 && idx < styles.length
-                                          ? String(styles[idx].name || "") : ""
-                            window.refreshTree()
-                            window.rebuildRows()
-                            window.selectKey("global:" + newName)
-                        }
-                    }
-                    AppButton {
-                        objectName: "fontStyleDuplicateButton"
-                        enabled: window.mode === "global" && window.globalIndex >= 0
-                        text: qsTranslate("Canvas", "Copy")
-                        onClicked: {
-                            var idx = MainWindow.duplicateGlobalStyle(window.globalIndex)
-                            var styles = MainWindow.globalStyles
-                            var dupName = idx >= 0 && idx < styles.length
-                                          ? String(styles[idx].name || "") : ""
-                            window.refreshTree()
-                            window.rebuildRows()
-                            window.selectKey("global:" + dupName)
-                        }
+                    text: qsTranslate("FontStyleManager", "New Library Style")
+                    tip: qsTranslate("FontStyleManager", "Create a new style in the global style library")
+                    onClicked: {
+                        var idx = MainWindow.newGlobalStyle()
+                        var styles = MainWindow.globalStyles
+                        var newName = idx >= 0 && idx < styles.length
+                                      ? String(styles[idx].name || "") : ""
+                        window.refreshTree()
+                        window.rebuildRows()
+                        window.selectKey("global:" + newName)
                     }
                 }
                 AppButton {
@@ -827,6 +934,20 @@ ApplicationWindow {
                         text: qsTranslate("StyleDetail", "Copy to Project")
                         onClicked: window.copyGlobalToProject()
                     }
+                    AppButton {
+                        objectName: "fontStyleDuplicateButton"
+                        visible: window.mode === "global" && window.globalIndex >= 0
+                        text: qsTranslate("Canvas", "Copy")
+                        onClicked: {
+                            var idx = MainWindow.duplicateGlobalStyle(window.globalIndex)
+                            var styles = MainWindow.globalStyles
+                            var dupName = idx >= 0 && idx < styles.length
+                                          ? String(styles[idx].name || "") : ""
+                            window.refreshTree()
+                            window.rebuildRows()
+                            window.selectKey("global:" + dupName)
+                        }
+                    }
                     Item { Layout.fillWidth: true }
                 }
             }
@@ -864,12 +985,6 @@ ApplicationWindow {
                 onClicked: deleteConfirmDialog.open()
             }
             Item { Layout.fillWidth: true }
-            AppButton {
-                objectName: "fontStyleCloseButton"
-                variant: "primary"
-                text: qsTranslate("ModelCheckDialog", "Close")
-                onClicked: window.close()
-            }
         }
     }
 

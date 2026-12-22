@@ -157,8 +157,7 @@ ApplicationWindow {
             spacing: Theme.space2
 
             Text {
-                text: window.axis === "y" ? qsTranslate("TextTransformPanel", "Y")
-                                           : qsTranslate("TextTransformPanel", "X")
+                text: window.axis === "y" ? "Y:" : "X:"
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeBody
                 color: Theme.textPrimary
@@ -178,6 +177,14 @@ ApplicationWindow {
 
         Text {
             Layout.fillWidth: true
+            text: qsTranslate("PointAlignDialog", "Drag the guide line on canvas, click a block to take its edge, or type a value")
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.textSecondary
+            wrapMode: Text.WordWrap
+        }
+
+        Text {
             text: qsTranslate("PointAlignDialog", "Apply To")
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
@@ -191,8 +198,8 @@ ApplicationWindow {
 
             AppNumberField {
                 objectName: "alignStartPage"
-                Layout.preferredWidth: Theme.comboWidthShort
-                enabled: !window.allPages
+                visible: !window.allPages
+                Layout.preferredWidth: 96
                 minimum: 1
                 maximum: Math.max(1, MainWindow.pageCount)
                 decimals: 0
@@ -202,13 +209,14 @@ ApplicationWindow {
                 }
             }
             Text {
+                visible: !window.allPages
                 text: "—"
                 color: Theme.textSecondary
             }
             AppNumberField {
                 objectName: "alignEndPage"
-                Layout.preferredWidth: Theme.comboWidthShort
-                enabled: !window.allPages
+                visible: !window.allPages
+                Layout.preferredWidth: 96
                 minimum: 1
                 maximum: Math.max(1, MainWindow.pageCount)
                 decimals: 0
@@ -222,9 +230,8 @@ ApplicationWindow {
                 horizontalAlignment: Text.AlignRight
                 text: window.rangeLabel()
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
+                font.pixelSize: Theme.fontSizeBody
                 color: Theme.textSecondary
-                elide: Text.ElideRight
             }
         }
 

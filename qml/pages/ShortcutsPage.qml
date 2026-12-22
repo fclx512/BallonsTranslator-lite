@@ -18,7 +18,8 @@ ColumnLayout {
         focus: SettingsShortcuts.recordingAction.length > 0
         Keys.onPressed: function(event) {
             if (SettingsShortcuts.recordingAction.length > 0) {
-                SettingsShortcuts.commitRecording(event.key, event.modifiers)
+                if (!event.isAutoRepeat)
+                    SettingsShortcuts.commitRecording(event.key, event.modifiers)
                 event.accepted = true
             }
         }
@@ -72,12 +73,11 @@ ColumnLayout {
                             id: actionContent
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.topMargin: actionRow.index > 0 ? Theme.spaceHalf : 0
+                            anchors.verticalCenter: parent.verticalCenter
                             spacing: Theme.spaceRow
 
                             Text {
-                                Layout.preferredWidth: Theme.configLabelWidth
+                                Layout.preferredWidth: Theme.configLabelWidth + Theme.space5
                                 Layout.alignment: Qt.AlignVCenter
                                 text: actionRow.modelData.name
                                 font.family: Theme.fontFamily
@@ -88,92 +88,121 @@ ColumnLayout {
                                 elide: Text.ElideRight
                             }
 
-                            RowLayout {
+                            Item {
                                 Layout.fillWidth: true
-                                spacing: Theme.space1
+                                Layout.preferredHeight: Theme.controlHeightSm
 
-                                Repeater {
-                                    model: actionRow.modelData.keys
+                                Row {
+                                    id: keysRow
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.space1
 
-                                    delegate: Rectangle {
-                                        id: keyPill
-                                        required property var modelData
+                                    Repeater {
+                                        model: actionRow.modelData.keys
 
-                                        implicitWidth: keyRow.implicitWidth + Theme.space2
-                                        implicitHeight: Theme.controlHeightSm
-                                        radius: Theme.radiusSm
-                                        color: keyPill.modelData.conflict ? Theme.danger : Theme.bgRecessed
-                                        border.width: 1
-                                        border.color: keyPill.modelData.conflict ? Theme.danger : Theme.border
+                                        delegate: Rectangle {
+                                            id: keyPill
+                                            required property var modelData
 
-                                        RowLayout {
-                                            id: keyRow
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.leftMargin: Theme.space2
-                                            spacing: Theme.space1
+                                            width: keyRow.implicitWidth + Theme.space2
+                                            height: Theme.controlHeightSm
+                                            radius: Theme.radiusSm
+                                            color: keyPill.modelData.conflict ? Theme.danger : Theme.bgRecessed
+                                            border.width: 1
+                                            border.color: keyPill.modelData.conflict ? Theme.danger : Theme.border
 
-                                            Text {
-                                                text: keyPill.modelData.display
-                                                font.family: Theme.fontFamily
-                                                font.pixelSize: Theme.fontSizeSmall
-                                                color: keyPill.modelData.conflict ? Theme.inverseText : Theme.textPrimary
-                                            }
-                                            IconButton {
-                                                iconSource: "../assets/icons/close.svg"
-                                                iconTint: keyPill.modelData.conflict ? Theme.inverseText : Theme.textSecondary
-                                                implicitWidth: Theme.controlHeightSm - Theme.space2
-                                                implicitHeight: Theme.controlHeightSm - Theme.space2
-                                                tip: qsTranslate("_ShortcutRow", "Remove")
-                                                onClicked: SettingsShortcuts.removeKey(actionRow.modelData.actionId, keyPill.modelData.seq)
+                                            RowLayout {
+                                                id: keyRow
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: Theme.space2
+                                                spacing: Theme.space1
+
+                                                Text {
+                                                    text: keyPill.modelData.display
+                                                    font.family: Theme.fontFamily
+                                                    font.pixelSize: Theme.fontSizeSmall
+                                                    color: keyPill.modelData.conflict ? Theme.inverseText : Theme.textPrimary
+                                                }
+                                                IconButton {
+                                                    iconSource: "../assets/icons/close.svg"
+                                                    iconTint: keyPill.modelData.conflict ? Theme.inverseText : Theme.textSecondary
+                                                    implicitWidth: Theme.controlHeightSm - Theme.space2
+                                                    implicitHeight: Theme.controlHeightSm - Theme.space2
+                                                    tip: qsTranslate("_ShortcutRow", "Remove")
+                                                    onClicked: SettingsShortcuts.removeKey(actionRow.modelData.actionId, keyPill.modelData.seq)
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                Text {
-                                    visible: actionRow.modelData.keys.length === 0
-                                    text: SettingsShortcuts.noneText
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeBody
-                                    font.italic: true
-                                    color: Theme.textMuted
-                                }
+                                    Text {
+                                        visible: actionRow.modelData.keys.length === 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: SettingsShortcuts.noneText
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeBody
+                                        font.italic: true
+                                        color: Theme.textMuted
+                                    }
 
-                                Text {
-                                    visible: SettingsShortcuts.recordingAction === actionRow.modelData.actionId
-                                    text: "…"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeBody
-                                    font.weight: Font.DemiBold
-                                    color: Theme.accent
+                                    Text {
+                                        visible: SettingsShortcuts.recordingAction === actionRow.modelData.actionId
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "…"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeBody
+                                        font.weight: Font.DemiBold
+                                        color: Theme.accent
+                                    }
                                 }
                             }
 
-                            AppButton {
-                                objectName: "shortcutAddButton_" + actionRow.modelData.actionId
-                                variant: "ghost"
-                                selected: SettingsShortcuts.recordingAction === actionRow.modelData.actionId
-                                text: "+"
-                                tip: qsTranslate("_ShortcutRow", "Add shortcut")
-                                onClicked: {
-                                    if (SettingsShortcuts.recordingAction === actionRow.modelData.actionId)
-                                        SettingsShortcuts.cancelRecording()
-                                    else
-                                        SettingsShortcuts.startRecording(actionRow.modelData.actionId)
+                            RowLayout {
+                                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                                spacing: 2
+
+                                AppButton {
+                                    objectName: "shortcutAddButton_" + actionRow.modelData.actionId
+                                    variant: "ghost"
+                                    selected: SettingsShortcuts.recordingAction === actionRow.modelData.actionId
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    implicitHeight: Theme.controlHeightSm
+                                    Layout.preferredWidth: Theme.controlHeightSm
+                                    Layout.preferredHeight: Theme.controlHeightSm
+                                    text: "+"
+                                    tip: qsTranslate("_ShortcutRow", "Add shortcut")
+                                    onClicked: {
+                                        if (SettingsShortcuts.recordingAction === actionRow.modelData.actionId)
+                                            SettingsShortcuts.cancelRecording()
+                                        else
+                                            SettingsShortcuts.startRecording(actionRow.modelData.actionId)
+                                    }
                                 }
-                            }
-                            AppButton {
-                                objectName: "shortcutClearButton_" + actionRow.modelData.actionId
-                                variant: "ghost"
-                                text: SettingsShortcuts.clearText
-                                onClicked: SettingsShortcuts.clearAction(actionRow.modelData.actionId)
-                            }
-                            AppButton {
-                                objectName: "shortcutResetButton_" + actionRow.modelData.actionId
-                                variant: "ghost"
-                                text: SettingsShortcuts.resetText
-                                onClicked: SettingsShortcuts.resetAction(actionRow.modelData.actionId)
+                                AppButton {
+                                    objectName: "shortcutClearButton_" + actionRow.modelData.actionId
+                                    variant: "ghost"
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    implicitHeight: Theme.controlHeightSm
+                                    Layout.preferredWidth: Theme.controlHeightSm + Theme.space1
+                                    Layout.preferredHeight: Theme.controlHeightSm
+                                    text: SettingsShortcuts.clearText
+                                    onClicked: SettingsShortcuts.clearAction(actionRow.modelData.actionId)
+                                }
+                                AppButton {
+                                    objectName: "shortcutResetButton_" + actionRow.modelData.actionId
+                                    variant: "ghost"
+                                    leftPadding: 0
+                                    rightPadding: 0
+                                    implicitHeight: Theme.controlHeightSm
+                                    Layout.preferredWidth: Theme.controlHeightSm + Theme.space1
+                                    Layout.preferredHeight: Theme.controlHeightSm
+                                    text: SettingsShortcuts.resetText
+                                    onClicked: SettingsShortcuts.resetAction(actionRow.modelData.actionId)
+                                }
                             }
                         }
                     }

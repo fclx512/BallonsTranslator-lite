@@ -8,7 +8,7 @@ Button {
 
     checkable: true
     focusPolicy: Qt.StrongFocus
-    implicitHeight: Theme.controlHeightSm
+    implicitHeight: 42
     leftPadding: Theme.space2
     rightPadding: Theme.space2
     topPadding: 0
@@ -26,10 +26,10 @@ Button {
     }
 
     background: Rectangle {
-        radius: Theme.radiusSm
+        radius: Theme.radiusMd
         border.width: 1
-        border.color: control.checked ? Theme.accent : Theme.border
-        color: control.checked ? Theme.accentSelected
+        border.color: control.pressed && !control.checked ? Theme.accent : Theme.border
+        color: control.checked ? Theme.accentSoft
              : control.pressed ? Theme.bgPressed
              : control.hovered ? Theme.bgHover
              : Theme.bgButton
