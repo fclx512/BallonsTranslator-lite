@@ -84,6 +84,11 @@
   管线路径。
 - 交互式单框/选区修复（`ModuleManager._blktrans_pipeline`）同样为 Qwen 保留编辑区之外的
   上下文参考画面，但只把编辑区写回 `region_inpaint_dict`，避免撤销记录携带上下文窗口。
+- 画布矩形与 QML 交互式修复对本地修复器同样保留选区外 RGB 上下文，但结果在写回与 undo 前
+  裁回用户选区（`ui/drawingpanel.py::_rect_context_request`、
+  `ui_qml/qml_inpaint_worker.py::_run`）；选区提交一次即消费，完成时校验源图/选区新鲜度。
+  Qwen 的 alpha 取样仍按工具原有 2.5× 窗口（矩形用 `QwenPadding(minimum=0)`）独立于 RGB
+  padding，其他本地修复器的矩形 alpha 取样限制在选区内。
 - 画布矩形修复对可提示修复器（`is_promptable_inpainter`）不执行「简单背景」纯色快捷填充，
   始终走模型，保留 fork 其他本地修复器的原有行为。
 - 在线 `LLMInpaint` 的「AI 修图」裁剪工具保持原路径，不经过 Qwen 的裁剪/提示词逻辑。

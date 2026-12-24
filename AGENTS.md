@@ -6,7 +6,7 @@
 
 ## 项目
 
-漫画/图片翻译工具，五阶段管线：检测 → OCR → 翻译 → 修复 → 渲染（PyQt6）。
+漫画/图片翻译工具，五阶段管线：检测 → OCR → 翻译 → 修复 → 渲染。主界面为 PySide6 + Qt Quick/QML（`qml/` + `ui_qml/`）；legacy PyQt6 模块与 QtWidgets 界面保留为 worker/参考层，其界面冻结、不再新增外观/交互。
 减法导向 fork：不加未被要求的功能；交互路径越短越好；优先复用已有方案。
 UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，用纯文本或统一 SVG；分组/密度/状态口径见 `docs/基础速查/打包控件功能使用说明.md`「统一视觉约定」。
 
@@ -27,6 +27,7 @@ UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，�
 - 删除文件前先在 `scripts/audit_registry.json` 登记 `deprecated`。
 - 画布取色只走 `ui/canvas.py::enter_color_sample_mode`；不要再往侧栏塞自绘取样视图（`ui/workbench_preview.py::_PreviewCanvas` 只服务审批预览）。
 - 全局样式库是纯模板存储，绝不自动应用到块（`utils/global_styles.py`）。
+- QML 是唯一维护界面（`qml/` + `ui_qml/`）：上游 UI 语义在 QML 重写并过 `scripts/ui_parity.py`、`ui_qml/main_window_demo.py --smoke` 与 `ui_qml/compat_regression`；共享算法/模块改动合入 legacy/shared，不为 legacy QtWidgets 界面新增外观/交互。`ui_qml/` 只导入 PySide6，不把 qtpy/PyQt6/QtWidgets 拉进 QML 进程；`utils/shared` 等由 QML 共用的模块按现有 PySide6 兼容路径使用。
 - 工作台/预览/批量的产品口径见 `docs/技术实现/AI辅助功能_设计与实现.md`，不要凭直觉改默认行为。
 
 ## 文档
