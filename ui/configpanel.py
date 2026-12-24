@@ -1993,7 +1993,7 @@ class ConfigPanel(Widget):
             "",
             self.consistent_dialogue_checker,
             note=self.tr(
-                "<p>With automatic font sizing, limit larger dialogue to the median fitted size on the page or in the selection. Similar text in a shared bubble uses one common size.</p>"
+                "<p>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one common size.</p>"
             ),
         )
         self.consistent_dialogue_row.setVisible(

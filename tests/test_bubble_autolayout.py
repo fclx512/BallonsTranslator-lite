@@ -174,6 +174,29 @@ class BubbleAutolayoutTest(unittest.TestCase):
         self.assertLessEqual(capped, 23.5)
         self.assertGreater(capped, 9.0)
 
+    def test_fitting_syncs_insertion_size_at_the_start(self):
+        from ui.text_engine.bubble_layout import fit_text_in_shape
+
+        item = self._make_item(frame=(100, 100, 300, 160), text="Hello")
+        original = item.layout.max_font_size(to_px=True)
+        result = fit_text_in_shape(item, auto_size=True, use_bubble_frame=True)
+        fitted = item.layout.max_font_size(to_px=True)
+        self.assertGreater(fitted, original)
+        self.assertAlmostEqual(result.font_size, fitted, delta=0.1)
+        self.assertAlmostEqual(item.fontformat.font_size, fitted, delta=0.1)
+        self.assertAlmostEqual(item.minFontSize(), fitted, delta=0.1)
+
+        fitted_pt = item.document().firstBlock().begin().fragment().charFormat().font().pointSizeF()
+        self.assertAlmostEqual(item.textCursor().charFormat().font().pointSizeF(), fitted_pt, delta=0.01)
+        item.startEdit()
+        item.insert_plain_text_at_cursor("A")
+        self.assertEqual(item.toPlainText(), "AHello")
+        self.assertAlmostEqual(
+            item.document().find("A").charFormat().font().pointSizeF(),
+            fitted_pt,
+            delta=0.01,
+        )
+
     def test_auto_layout_command_undoes_centering(self):
         from ui.text_engine.bubble_layout import fit_text_in_shape
         from ui.text_engine.editing.upstream_commands import AutoLayoutCommand
@@ -205,6 +228,12 @@ class BubbleAutolayoutTest(unittest.TestCase):
         detected._detected_font_size = 26.0
         detected.vertical = True
         self.assertAlmostEqual(source_font_size(detected), 26.0)
+
+        measured = TextBlock(xyxy=[0, 0, 40, 200], translation="x")
+        measured._detected_font_size = 26.0
+        measured._source_font_size = 18.0
+        measured.vertical = True
+        self.assertAlmostEqual(source_font_size(measured), 18.0)
 
         # Region fallback: -1 plus one whole-region polygon is not a line box.
         region = TextBlock(xyxy=[0, 0, 90, 200], translation="x")
@@ -317,13 +346,134 @@ class BubbleAutolayoutTest(unittest.TestCase):
             limit_dialogue_sizes(unlike)
             self.assertNotAlmostEqual(unlike[0].fitted, unlike[1].fitted, delta=0.5)
 
-            # The median cap limits the widest page dialogue and never raises
-            # the source-size ceiling of a member.
+            # The widest page dialogue may exceed the median in a roomy
+            # independent bubble, but never the source-size ceiling.
             page = [fit(90, 100), fit(140, 100), fit(240, 100)]
             self.assertGreater(page[2].fitted, page[1].fitted)
             limit_dialogue_sizes(page)
-            self.assertLessEqual(page[2].fitted, page[1].fitted + 0.2)
             self.assertLessEqual(page[2].fitted, 100.0 + 0.01)
+
+    def test_roomy_dialogue_grows_within_fork_source_limit(self):
+        from unittest.mock import patch
+        from ui.text_engine.bubble_layout import TextFit, limit_dialogue_sizes
+        from utils.config import pcfg
+        from utils.fontformat import FontFormat, TextAlignment
+
+        def fit(text, width, height, *, source, max_font, vertical=False):
+            frame = [0, 0, width, height]
+            blk = TextBlock(
+                xyxy=frame, translation=text, det_model="koharu", label="text",
+            )
+            blk._bounding_rect = frame
+            blk._source_font_size = source
+            blk.bubble_shape = BubbleShape.rectangle(tuple(frame))
+            blk.bubble_layout = True
+            blk.fontformat = FontFormat(
+                font_family="DejaVu Sans", font_size=18,
+                alignment=int(TextAlignment.Center), vertical=vertical,
+            )
+            item = self.TextBlkItem(blk, 0)
+            return TextFit(
+                item, auto_size=True, use_bubble_frame=True,
+                max_font_size=max_font,
+            )
+
+        with patch.object(pcfg, "bubble_margin_ratio", 0.75):
+            for vertical in (False, True):
+                with self.subTest(vertical=vertical):
+                    small = (96, 146) if vertical else (146, 96)
+                    large = (300, 490) if vertical else (490, 300)
+                    ordinary = [
+                        fit("AB", *small, source=20, max_font=20, vertical=vertical)
+                        for _ in range(5)
+                    ]
+                    short = fit("Hi", *large, source=40, max_font=37, vertical=vertical)
+                    punctuation = fit(
+                        "...", *large, source=40, max_font=37, vertical=vertical
+                    )
+                    limit_dialogue_sizes(ordinary + [short, punctuation])
+                    self.assertGreater(short.fitted, ordinary[0].fitted + 1.0)
+                    # The fork's source-size prior still caps the growth.
+                    self.assertLessEqual(short.fitted, 37.0 + 0.01)
+                    self.assertAlmostEqual(
+                        punctuation.fitted, ordinary[0].fitted, delta=0.1
+                    )
+                    for candidate in ordinary + [short, punctuation]:
+                        result = candidate.apply()
+                        self.assertFalse(result.overflow)
+                        self.assertAlmostEqual(
+                            candidate.item.blk.font_size, result.font_size, delta=0.1
+                        )
+
+    def test_shared_bubble_uses_measured_source_sizes(self):
+        from unittest.mock import patch
+        from ui.text_engine.bubble_layout import TextFit, limit_dialogue_sizes
+        from utils.config import pcfg
+        from utils.fontformat import FontFormat, TextAlignment
+
+        def fit(width, height, *, source, max_font, group="a" * 32, detected=-1):
+            frame = [0, 0, width, height]
+            blk = TextBlock(
+                xyxy=frame, translation="Hi", det_model="koharu", label="text",
+            )
+            blk._bounding_rect = frame
+            blk._source_font_size = source
+            blk._detected_font_size = detected
+            blk.bubble_shape = BubbleShape.rectangle(tuple(frame))
+            blk.bubble_layout = True
+            blk.bubble_group = group
+            blk.fontformat = FontFormat(
+                font_family="DejaVu Sans", font_size=18,
+                alignment=int(TextAlignment.Center),
+            )
+            item = self.TextBlkItem(blk, 0)
+            return TextFit(
+                item, auto_size=True, use_bubble_frame=True,
+                max_font_size=max_font,
+            )
+
+        with patch.object(pcfg, "bubble_margin_ratio", 0.75):
+            alike = [
+                fit(160, 100, source=18, max_font=18),
+                fit(320, 260, source=20, max_font=20),
+            ]
+            limit_dialogue_sizes(alike)
+            self.assertAlmostEqual(alike[0].fitted, alike[1].fitted, delta=0.2)
+
+            unlike = [
+                fit(160, 100, source=10, max_font=10),
+                fit(320, 260, source=20, max_font=20),
+            ]
+            limit_dialogue_sizes(unlike)
+            self.assertLess(unlike[0].fitted, unlike[1].fitted - 0.5)
+
+            # Measured ink takes precedence over the detector estimate when
+            # deciding whether two members share a size.
+            source_group = [
+                fit(160, 100, source=20, max_font=20, detected=5),
+                fit(320, 260, source=None, max_font=8, detected=5),
+            ]
+            limit_dialogue_sizes(source_group)
+            self.assertGreater(source_group[0].fitted, source_group[1].fitted + 0.5)
+
+    def test_source_font_size_validation_and_persistence(self):
+        import json
+        from utils.proj_imgtrans import TextBlkEncoder
+
+        self.assertIsNone(TextBlock()._source_font_size)
+        for invalid in (False, 0, -1, "12", [], float("nan"), float("inf"), 10**400):
+            with self.subTest(invalid=invalid):
+                block = TextBlock(translation="keep", _source_font_size=invalid)
+                self.assertEqual(block.translation, "keep")
+                self.assertIsNone(block._source_font_size)
+                block._source_font_size = invalid
+                with self.assertRaises(ValueError):
+                    block.to_dict()
+
+        block = TextBlock(translation="hi", _source_font_size=18.5)
+        payload = json.loads(json.dumps(block, cls=TextBlkEncoder))
+        self.assertEqual(payload["_source_font_size"], 18.5)
+        self.assertEqual(TextBlock(**payload)._source_font_size, 18.5)
 
     def test_bubble_group_validation_and_serialization(self):
         shape = BubbleShape.rectangle((10, 10, 60, 40))

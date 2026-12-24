@@ -1,6 +1,11 @@
+from typing import Optional, Union
+
+import numpy as np
 from qtpy.QtCore import QCoreApplication, QThread, Signal
 from qtpy.QtGui import QImage, QPixmap
+from qtpy.QtWidgets import QDialog, QWidget
 
+from utils import shared
 from utils.io_utils import imwrite
 from utils.message import create_error_dialog
 from utils.proj_imgtrans import ProjImgTrans
@@ -42,22 +47,64 @@ class ImgSaveThread(ThreadBase):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.im_save_list = []
+        # saveImg can append after the last empty check but before run returns.
+        self.finished.connect(self._start_pending_saves)
         self.failure_count = 0
+
+    def wait_for_saves(self, parent: Optional[QWidget]) -> bool:
+        """Wait for the worker and all queued writes, including saves added on exit.
+
+        With a GUI parent, cancelling the dialog leaves the saves running.
+        Headless runs and final shutdown pass None to drain without a Qt event loop.
+        """
+        progress = None
+        if (
+            parent is not None
+            and not shared.HEADLESS
+            and (self.isRunning() or self.im_save_list)
+        ):
+            progress = ProgressMessageBox(self.tr("Saving image..."), False, parent)
+            progress.task_progress_bar.progressbar.setRange(0, 0)
+            self.finished.connect(progress.accept)
+        try:
+            while True:
+                self._start_pending_saves()
+                if progress is not None and self.isRunning():
+                    if progress.exec_() != QDialog.DialogCode.Accepted:
+                        return False
+                    continue
+                # Qt can report idle during finished delivery. Join before
+                # shutdown, then check for saves queued as the worker exited.
+                if not self.wait():
+                    return False
+                if not self.im_save_list:
+                    return True
+        finally:
+            if progress is not None:
+                self.finished.disconnect(progress.accept)
+                progress.deleteLater()
 
     def saveImg(
         self,
         save_path: str,
-        img: QImage,
+        img: Union[QImage, QPixmap, np.ndarray],
         pagename_in_proj: str = "",
-        save_params: dict = None,
-        keep_alpha=False,
-    ):
+        save_params: Optional[dict] = None,
+        keep_alpha: bool = False,
+    ) -> None:
         self.im_save_list.append(
             (save_path, img, pagename_in_proj, save_params, keep_alpha)
         )
-        if self.job is None:
-            self.job = self._save_img
-            self.start()
+        self._start_pending_saves()
+
+    def _start_pending_saves(self) -> None:
+        # Called on the owner thread. An old finished signal can arrive
+        # after saveImg has already started a new run.
+        if not self.im_save_list or self.isRunning():
+            return
+        self.wait()
+        self.job = self._save_img
+        self.start()
 
     def _save_img(self):
         while True:

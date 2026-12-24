@@ -36,6 +36,7 @@ from .base import (
     DEVICE_SELECTOR,
     ProjImgTrans,
     TextDetectorBase,
+    dilate_mask,
     register_textdetectors,
 )
 
@@ -154,16 +155,42 @@ def _suppress_duplicates(
     return np.flatnonzero(keep)
 
 
-def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
-    """Infer rotation and vertical writing from Koharu's mask projection profiles.
+def _source_breadth(profile: np.ndarray) -> Optional[float]:
+    """Estimate line breadth in mask pixels from the projection across the lines.
+
+    >>> _source_breadth(np.array([0, 2, 2, 0, 10, 10, 10, 10, 0]))
+    4.0
+    """
+    # As in Koharu's measure.rs, split faint bridges and weight runs by ink.
+    # Taking the median again among the broader lines discounts ruby and
+    # columns of narrow glyphs without choosing the widest outlier.
+    edges = np.flatnonzero(np.diff(profile > profile.max() / 8, prepend=False, append=False))
+    if not len(edges):
+        return None
+    widths = edges[1::2] - edges[::2]
+    ink = np.diff(np.concatenate(([0], profile.cumsum()))[edges])[::2]
+    order = widths.argsort()
+    widths, ink = widths[order], ink[order]
+    cumulative = ink.cumsum()
+    middle = widths[np.searchsorted(cumulative, cumulative[-1] / 2)]
+    broad = np.searchsorted(widths, middle)
+    if broad:
+        middle = widths[np.searchsorted(cumulative, (cumulative[broad - 1] + cumulative[-1]) / 2)]
+    return float(middle) if middle > 1 else None
+
+
+def _mask_typography(
+    mask: np.ndarray, box: np.ndarray, *, measure_size: bool = True,
+) -> Tuple[float, bool, Optional[float]]:
+    """Infer rotation, writing direction and ink size from the same projections.
 
     ``box`` must be in the same coordinate grid as ``mask`` (the native mask
     grid for this detector).
 
     >>> mask = np.zeros((90, 60), bool)
     >>> mask[10:14, 10:50] = mask[40:44, 10:50] = mask[70:74, 10:50] = True
-    >>> _mask_angle(mask, np.array([0, 0, 60, 90]))
-    (0.0, False)
+    >>> _mask_typography(mask, np.array([0, 0, 60, 90]))
+    (0.0, False, 4.0)
     """
     # Match koharu-pipeline/stages/detection.rs: sample pixel centers within a
     # 2px margin.
@@ -174,12 +201,13 @@ def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
     y, x = np.nonzero(mask[y1:y2, x1:x2])
     fallback_vertical = bool(bottom - top > right - left)
     if not len(x):
-        return 0.0, fallback_vertical
+        return 0.0, fallback_vertical, None
     x = x.astype(np.float64) + x1 + 0.5
     y = y.astype(np.float64) + y1 + 0.5
     min_x, max_x, min_y, max_y = x.min(), x.max(), y.min(), y.max()
     scores = [float("-inf"), float("-inf")]
-    angles = [0.0, 0.0]
+    # Retain only the winning axes, not two arrays of all foreground pixels.
+    axes = [(0.0, 0.0, 1.0), (0.0, 1.0, 0.0)]
     for step in range(-90, 91):
         angle = step * 0.5
         radians = math.radians(angle)
@@ -202,11 +230,19 @@ def _mask_angle(mask: np.ndarray, box: np.ndarray) -> Tuple[float, bool]:
             histogram += np.bincount(indices + 1, weights=fraction, minlength=length)
             score = float(histogram @ histogram) / len(x)
             if score > scores[direction]:
-                scores[direction], angles[direction] = score, angle
+                scores[direction] = score
+                axes[direction] = angle, axis_x, axis_y
     close = abs(scores[0] - scores[1]) <= max(scores) * 0.02
     vertical = fallback_vertical if close else scores[1] > scores[0]
-    angle = angles[int(vertical)]
-    return (0.0 if abs(angle) < 3 else angle), vertical
+    angle, axis_x, axis_y = axes[int(vertical)]
+    size = None
+    if measure_size:
+        # Bin from the first ink pixel before snapping small tilts for OCR.
+        # The interpolated angle histogram spreads each edge over two bins.
+        across = x * axis_x + y * axis_y
+        across -= across.min()
+        size = _source_breadth(np.bincount(across.astype(np.intp)))
+    return (0.0 if abs(angle) < 3 else angle), vertical, size
 
 
 def _bounding_rect(xyxy: List[int]) -> List[int]:
@@ -338,6 +374,19 @@ class KoharuDetector(TextDetectorBase):
             "display_name": "Mask expansion size",
             "description": "Dilation kernel size for the final text region mask.",
         },
+        # Older configs stored a nonzero "mask dilate size" even when it was
+        # inactive, so the new dilation keeps its own zero-defaulted setting.
+        "extra mask dilation": {
+            "type": "int_slider",
+            "value": 0,
+            "minimum": 0,
+            "maximum": 100,
+            "display_name": "Mask dilation",
+            "description": (
+                "Expand the cleaned mask by this many pixels. "
+                "Set to 0 to disable."
+            ),
+        },
         "extract colors": {
             "type": "checkbox",
             "value": True,
@@ -357,6 +406,24 @@ class KoharuDetector(TextDetectorBase):
         # Keep the class template immutable: BaseModule patches the instance
         # params dict in place, so each detector needs its own copy.
         self.params = deepcopy(self.params)
+        raw_dilation = params.get("extra mask dilation")
+        if raw_dilation is not None:
+            value = (
+                raw_dilation.get("value", raw_dilation)
+                if isinstance(raw_dilation, dict)
+                else raw_dilation
+            )
+            maximum = self.params["extra mask dilation"]["maximum"]
+            if type(value) is not int or not 0 <= value <= maximum:
+                self.logger.warning(
+                    "Discard invalid Koharu setting 'extra mask dilation': %r",
+                    value,
+                )
+                params = {
+                    key: content
+                    for key, content in params.items()
+                    if key != "extra mask dilation"
+                }
         super().__init__(**params)
         self.model = None
         self.line_detector = None
@@ -365,6 +432,12 @@ class KoharuDetector(TextDetectorBase):
     # ── Parameter updates / model lifecycle ─────────────────────────────────
 
     def updateParam(self, param_key: str, param_content) -> None:
+        if param_key == "extra mask dilation":
+            maximum = self.params[param_key]["maximum"]
+            if type(param_content) is not int or not 0 <= param_content <= maximum:
+                raise ValueError(
+                    f"Mask dilation must be an integer from 0 to {maximum}."
+                )
         super().updateParam(param_key, param_content)
         if param_key in {"model path", "device"}:
             # The RF-DETR checkpoint and the line detector both bind a device.
@@ -636,15 +709,19 @@ class KoharuDetector(TextDetectorBase):
             text_bbox = self._bbox_from_mask(
                 member, mask_scale, width, height
             ) or bbox
-            angle, vertical = self._mask_angle_for(member, text_bbox, mask_scale)
+            label_name = ("text", "onomatopoeia")[label]
+            angle, vertical, source_size = self._mask_angle_for(
+                member, text_bbox, mask_scale, measure_size=label_name == "text"
+            )
             proposals.append(
                 {
                     "bbox": text_bbox,
-                    "label": ("text", "onomatopoeia")[label],
+                    "label": label_name,
                     "bubble_mask": None,
                     "text_mask": None,
                     "angle": angle,
                     "vertical": vertical,
+                    "source_font_size": source_size,
                 }
             )
 
@@ -686,18 +763,23 @@ class KoharuDetector(TextDetectorBase):
                             cell, mask_scale, width, height
                         ) or member_bbox
                         source_mask = clipped if np.any(clipped) else cell
-                        angle, vertical = self._mask_angle_for(
-                            source_mask, member_bbox, mask_scale
+                        label_name = ("text", "onomatopoeia")[labels[index]]
+                        angle, vertical, source_size = self._mask_angle_for(
+                            source_mask,
+                            member_bbox,
+                            mask_scale,
+                            measure_size=label_name == "text",
                         )
                         proposals.append(
                             {
                                 "bbox": cell_bbox,
-                                "label": ("text", "onomatopoeia")[labels[index]],
+                                "label": label_name,
                                 "bubble_mask": cell,
                                 "text_mask": clipped if np.any(clipped) else None,
                                 "angle": angle,
                                 "vertical": vertical,
                                 "bubble_group": group,
+                                "source_font_size": source_size,
                             }
                         )
                     continue
@@ -710,8 +792,8 @@ class KoharuDetector(TextDetectorBase):
             member_labels = {labels[index] for index, _, _ in members}
             label_name = "onomatopoeia" if member_labels == {1} else "text"
             source_mask = text_mask if np.any(text_mask) else bubble_mask
-            angle, vertical = self._mask_angle_for(
-                source_mask, bbox, mask_scale
+            angle, vertical, source_size = self._mask_angle_for(
+                source_mask, bbox, mask_scale, measure_size=label_name == "text"
             )
             proposals.append(
                 {
@@ -721,6 +803,7 @@ class KoharuDetector(TextDetectorBase):
                     "text_mask": text_mask if np.any(text_mask) else None,
                     "angle": angle,
                     "vertical": vertical,
+                    "source_font_size": source_size,
                 }
             )
         return proposals
@@ -787,6 +870,7 @@ class KoharuDetector(TextDetectorBase):
             block = self._region_block(proposal, width, height)
 
         block.label = proposal["label"]
+        block._source_font_size = proposal.get("source_font_size")
         # Always materialize both fields so downstream code can read them even
         # before the automatic-layout round adds this contract to TextBlock.
         block.bubble_shape = None
@@ -931,8 +1015,12 @@ class KoharuDetector(TextDetectorBase):
 
     @staticmethod
     def _mask_angle_for(
-        mask: np.ndarray, page_bbox: List[int], mask_scale: np.ndarray
-    ) -> Tuple[float, bool]:
+        mask: np.ndarray,
+        page_bbox: List[int],
+        mask_scale: np.ndarray,
+        *,
+        measure_size: bool = True,
+    ) -> Tuple[float, bool, Optional[float]]:
         native_box = np.array(
             [
                 page_bbox[0] * mask_scale[0],
@@ -942,7 +1030,15 @@ class KoharuDetector(TextDetectorBase):
             ],
             dtype=np.float64,
         )
-        return _mask_angle(mask, native_box)
+        angle, vertical, breadth = _mask_typography(
+            mask, native_box, measure_size=measure_size
+        )
+        source_size = None
+        if breadth is not None:
+            scale = float(mask_scale[0] if vertical else mask_scale[1])
+            if scale > 0:
+                source_size = breadth / scale
+        return angle, vertical, source_size
 
     def _mask_from_blocks(
         self, blocks: List[TextBlock], image_shape: Tuple[int, int]
@@ -958,4 +1054,7 @@ class KoharuDetector(TextDetectorBase):
                 cv2.MORPH_ELLIPSE, (2 * ksize + 1, 2 * ksize + 1), (ksize, ksize)
             )
             mask = cv2.dilate(mask, element)
+        mask = dilate_mask(
+            mask, int(self.get_param_value("extra mask dilation"))
+        )
         return mask

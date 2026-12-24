@@ -1069,6 +1069,7 @@ class ModuleManager(QObject):
 
     finish_translate_page = Signal(str)
     canvas_inpaint_finished = Signal(dict)
+    canvas_inpaint_failed = Signal()
     ai_inpaint_progress = Signal(dict)
     inpaint_th_finished = Signal()
 
@@ -1095,6 +1096,7 @@ class ModuleManager(QObject):
         # engine dropdown); it is dispatched only when the AI tool requests one.
         self._ai_inpainter = None
         self._ai_inpainter_profile = None
+        self._canvas_inpaint_request = None
 
     def setupThread(
         self,
@@ -1702,9 +1704,55 @@ class ModuleManager(QObject):
         self.finish_translate_page.emit(page_key)
 
     def on_finish_inpaint(self, inpaint_dict: dict):
-        if self.run_canvas_inpaint:
-            self.canvas_inpaint_finished.emit(inpaint_dict)
-            self.run_canvas_inpaint = False
+        if not self.run_canvas_inpaint:
+            return
+        request = self._canvas_inpaint_request
+        apply_result = request is not None and self._canvas_inpaint_source_matches(request)
+        self._canvas_inpaint_request = None
+        self.run_canvas_inpaint = False
+        if not apply_result:
+            if request is not None:
+                LOGGER.info(
+                    "Draw inpaint result discarded: source image changed, rectangle=%s",
+                    request.get("inpaint_rect"),
+                )
+                self.canvas_inpaint_failed.emit()
+            return
+        edit_rect = request.get("edit_rect")
+        if edit_rect is not None:
+            left, top = request["inpaint_rect"][:2]
+            x1, y1, x2, y2 = edit_rect
+            region = np.s_[y1 - top : y2 - top, x1 - left : x2 - left]
+            for key in ("img", "inpainted", "mask"):
+                value = inpaint_dict.get(key)
+                if value is not None:
+                    inpaint_dict[key] = value[region].copy()
+            inpaint_dict["inpaint_rect"] = list(edit_rect)
+        self.canvas_inpaint_finished.emit(inpaint_dict)
+
+    def _canvas_inpaint_source_matches(self, request: dict) -> bool:
+        source = request.get("source")
+        if source is None or source is not self.imgtrans_proj.inpainted_array:
+            return False
+        rect = request.get("inpaint_rect")
+        img = request.get("img")
+        if img is None:
+            return False
+        if rect is not None:
+            x1, y1, x2, y2 = (int(v) for v in rect[:4])
+            if (
+                x1 < 0
+                or y1 < 0
+                or y2 > source.shape[0]
+                or x2 > source.shape[1]
+                or y2 <= y1
+                or x2 <= x1
+            ):
+                return False
+            source = source[y1:y2, x1:x2]
+        if source.shape[:2] != img.shape[:2]:
+            return False
+        return np.array_equal(source, img)
 
     def canvas_inpaint(self, inpaint_dict, inpainter=None):
         if getattr(self, "background_task_active", False):
@@ -1715,7 +1763,8 @@ class ModuleManager(QObject):
         ``False`` when a previous repair is still running (so the caller can show
         feedback instead of silently losing the request).  The flag is only set
         when the request is actually dispatched, so a dropped request never leaks
-        ``run_canvas_inpaint`` into the next finish.
+        ``run_canvas_inpaint`` into the next finish.  A request carrying
+        ``edit_rect`` is cropped back to that selection after the worker finishes.
 
         ``inpainter`` is an optional module name (e.g. ``"LLMInpaint"``) to force
         a specific engine for this request — used by the "AI 修图" tool so it can
@@ -1732,6 +1781,7 @@ class ModuleManager(QObject):
             # it back to the GUI-thread slots automatically.
             inpainter.set_progress_callback(self.ai_inpaint_progress.emit)
         request = dict(inpaint_dict)
+        edit_rect = request.pop("edit_rect", None)
         if not isinstance(inpainter, str):
             active_name = getattr(inpainter or self.inpainter, "name", None)
         else:
@@ -1739,8 +1789,37 @@ class ModuleManager(QObject):
         active_name = active_name or cfg_module.inpainter
         if active_name == "qwen-image-2-1-turbo":
             request.setdefault("qwen_padding", pcfg.drawpanel.qwen_padding)
+        snapshot = {
+            **request,
+            "source": self.imgtrans_proj.inpainted_array
+            if self.imgtrans_proj is not None
+            else None,
+            "img": np.array(request["img"], copy=True),
+            "mask": np.array(request["mask"], copy=True)
+            if request.get("mask") is not None
+            else None,
+        }
+        if edit_rect is not None:
+            snapshot["edit_rect"] = list(edit_rect)
+        if not self._canvas_inpaint_source_matches(snapshot):
+            LOGGER.info(
+                "Canvas inpaint skipped: source image changed, rectangle=%s",
+                request.get("inpaint_rect"),
+            )
+            return False
+        worker_request = dict(request)
+        if worker_request.get("img") is not None:
+            worker_request["img"] = np.array(worker_request["img"], copy=True)
+        if worker_request.get("mask") is not None:
+            worker_request["mask"] = np.array(worker_request["mask"], copy=True)
+        self._canvas_inpaint_request = snapshot
         self.run_canvas_inpaint = True
-        self.inpaint(**request, inpainter=inpainter)
+        try:
+            self.inpaint(**worker_request, inpainter=inpainter)
+        except Exception:
+            self._canvas_inpaint_request = None
+            self.run_canvas_inpaint = False
+            raise
         return True
 
     def _get_ai_inpainter(self):

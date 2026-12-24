@@ -17,6 +17,15 @@ from ..base import (
 register_textdetectors = TEXTDETECTORS.register_module
 
 
+def dilate_mask(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Expand a finished detector mask by a fixed radius in page pixels."""
+    if radius <= 0:
+        return mask
+    diameter = 2 * radius + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
+    return cv2.dilate(mask, kernel)
+
+
 class TextDetectorBase(BaseModule):
     _postprocess_hooks = OrderedDict()
     _preprocess_hooks = OrderedDict()

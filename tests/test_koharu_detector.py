@@ -1,15 +1,21 @@
 """Hybrid Koharu detector: region proposals refined into line-level blocks."""
 
+import sys
 import unittest
 from copy import deepcopy
+from pathlib import Path
 from unittest import mock
 
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from modules.textdetector import detector_koharu
 from modules.textdetector.base import TEXTDETECTORS, TextBlock
 from modules.textdetector.detector_koharu import (
     KoharuDetector,
+    _mask_typography,
     _suppress_duplicates,
 )
 
@@ -115,6 +121,7 @@ class TestKoharuHybrid(unittest.TestCase):
         self.assertEqual(block.label, "text")
         self.assertIs(block.bubble_shape, sentinel)
         self.assertTrue(block.bubble_layout)
+        self.assertAlmostEqual(block._source_font_size, 20.0, delta=1.0)
 
     def test_bubble_with_only_sfx_members_is_labelled_onomatopoeia(self):
         sfx_mask = np.zeros((100, 120), bool)
@@ -135,6 +142,7 @@ class TestKoharuHybrid(unittest.TestCase):
 
         self.assertEqual(len(blocks), 1)
         self.assertEqual(blocks[0].label, "onomatopoeia")
+        self.assertIsNone(blocks[0]._source_font_size)
 
     def test_unassigned_text_region_is_rectangular_without_bubble_shape(self):
         text_mask = np.zeros((100, 120), bool)
@@ -158,6 +166,7 @@ class TestKoharuHybrid(unittest.TestCase):
         self.assertIsNone(block.bubble_shape)
         self.assertFalse(block.bubble_layout)
         self.assertEqual(block.label, "text")
+        self.assertAlmostEqual(block._source_font_size, 40.0, delta=1.0)
 
     def test_line_detector_none_falls_back_to_the_region_block(self):
         text_mask = np.zeros((100, 120), bool)
@@ -370,6 +379,107 @@ class TestKoharuHybrid(unittest.TestCase):
         self.detector.updateParam("device", "cpu")
         self.assertIsNone(self.detector.model)
         self.assertIsNone(self.detector.line_detector)
+
+    def _detect_text_mask(self, text_mask):
+        return self._run(
+            [(0, 0.9)],
+            [[0.5, 0.5, 0.5, 0.4]],
+            np.stack([text_mask]),
+            _StubLineDetector(_one_line),
+        )
+
+    def test_extra_mask_dilation_defaults_to_zero_and_expands_final_mask(self):
+        self.assertEqual(self.detector.get_param_value("extra mask dilation"), 0)
+        text_mask = np.zeros((100, 120), bool)
+        text_mask[40:60, 45:75] = True
+
+        original, blocks = self._detect_text_mask(text_mask)
+        self.detector.updateParam("extra mask dilation", 2)
+        expanded, updated = self._detect_text_mask(text_mask)
+
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        np.testing.assert_array_equal(expanded, cv2.dilate(original, kernel))
+        self.assertGreater(np.count_nonzero(expanded), np.count_nonzero(original))
+        self.assertEqual([b.xyxy for b in updated], [b.xyxy for b in blocks])
+
+        self.detector.updateParam("extra mask dilation", 0)
+        restored, _ = self._detect_text_mask(text_mask)
+        np.testing.assert_array_equal(restored, original)
+
+    def test_extra_mask_dilation_is_independent_of_legacy_dilate_size(self):
+        text_mask = np.zeros((100, 120), bool)
+        text_mask[40:60, 45:75] = True
+        self.detector.updateParam("mask dilate size", 0)
+        base_mask, _ = self._detect_text_mask(text_mask)
+
+        self.detector.updateParam("mask dilate size", 4)
+        self.assertEqual(self.detector.get_param_value("extra mask dilation"), 0)
+        legacy_mask, _ = self._detect_text_mask(text_mask)
+        legacy_kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (9, 9), (4, 4)
+        )
+        np.testing.assert_array_equal(
+            legacy_mask, cv2.dilate(base_mask, legacy_kernel)
+        )
+
+        self.detector.updateParam("extra mask dilation", 2)
+        both_mask, _ = self._detect_text_mask(text_mask)
+        extra_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        np.testing.assert_array_equal(
+            both_mask, cv2.dilate(legacy_mask, extra_kernel)
+        )
+
+    def test_invalid_extra_mask_dilation_is_rejected(self):
+        for value in (-1, 101, 1.5, True, "2", None):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.detector.updateParam("extra mask dilation", value)
+        self.assertEqual(self.detector.get_param_value("extra mask dilation"), 0)
+        self.detector.updateParam("extra mask dilation", 100)
+        self.assertEqual(self.detector.get_param_value("extra mask dilation"), 100)
+
+    def test_saved_extra_mask_dilation_is_sanitized_before_load(self):
+        for value, expected in (
+            (101, 0),
+            (-1, 0),
+            (True, 0),
+            (2.5, 0),
+            (3, 3),
+            ({"value": 5}, 5),
+        ):
+            with self.subTest(value=value):
+                detector = KoharuDetector(
+                    device="cpu", **{"extra mask dilation": value}
+                )
+                self.assertEqual(
+                    detector.get_param_value("extra mask dilation"), expected
+                )
+
+
+class TestKoharuTypography(unittest.TestCase):
+    def test_mask_typography_measures_ink_size_and_direction(self):
+        mask = np.zeros((100, 200), bool)
+        # Disconnected glyph parts in two lines, with narrow readings and
+        # sparse noise between the lines.
+        mask[12:16, 15:155] = mask[51:55, 15:155] = True
+        mask[20:40, 10:190:2] = mask[60:80, 10:190:2] = True
+        mask[40:60, 99] = True
+        for vertical, ink in ((False, mask), (True, mask.T)):
+            with self.subTest(vertical=vertical):
+                angle, direction, size = _mask_typography(
+                    ink, np.array([0, 0, *ink.shape[::-1]])
+                )
+                self.assertEqual(angle, 0.0)
+                self.assertEqual(direction, vertical)
+                self.assertAlmostEqual(size, 20, delta=1)
+
+    def test_empty_mask_has_no_source_size(self):
+        mask = np.zeros((80, 80), bool)
+        self.assertEqual(
+            _mask_typography(mask, np.array([10, 20, 50, 60]), measure_size=False),
+            (0.0, False, None),
+        )
+        self.assertEqual(detector_koharu._source_breadth(np.zeros(10)), None)
 
 
 class TestKoharuDuplicateSuppression(unittest.TestCase):

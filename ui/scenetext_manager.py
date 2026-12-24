@@ -77,11 +77,16 @@ from .textitem import TextBlkItem, TextBlock
 def source_font_size(blk) -> Optional[float]:
     """Estimate the original type size (px) from detection geometry.
 
-    Koharu records its merged line-box estimate in ``_detected_font_size``
-    (measured at ~1.0x line thickness on the sample pages). Region fallbacks
-    carry -1 and their single ``lines`` polygon is the whole region, so line
-    thickness is only trusted when the block has several line boxes.
+    Koharu records its measured source ink in ``_source_font_size`` and the
+    merged line-box estimate in ``_detected_font_size`` (the latter measured
+    at ~1.0x line thickness on the sample pages). Region fallbacks carry -1
+    for the detector estimate and their single ``lines`` polygon is the whole
+    region, so line thickness is only trusted when the block has several line
+    boxes.
     """
+    source = getattr(blk, "_source_font_size", None)
+    if type(source) in (int, float) and 0 < source <= 1e7:
+        return float(source)
     size = getattr(blk, "_detected_font_size", None)
     if size is not None and size > 0:
         return float(size)

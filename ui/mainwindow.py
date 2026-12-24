@@ -114,7 +114,6 @@ from .block_action_runner import BlockActionRunner
 from .canvas import Canvas
 from .configpanel import ConfigPanel, default_keys_for
 from .custom_widget import (
-    FrameLessMessageBox,
     ImgtransProgressMessageBox,
     MessageBox,
     ProgressMessageBox,
@@ -1956,10 +1955,7 @@ class MainWindow(mainwindow_cls):
         self.st_manager.formatpanel.resolve_text_transform_edits_for_save()
         if not self.imgtrans_proj.is_empty:
             self.conditional_save(keep_exist_as_backup=True)
-        while True:
-            if not self.imsave_thread.isRunning():
-                break
-            time.sleep(0.1)
+        self.imsave_thread.wait_for_saves(None)
         if self.auto_tate_chu_yoko_thread.isRunning():
             self.auto_tate_chu_yoko_thread.request_stop()
             self.auto_tate_chu_yoko_thread.wait()
@@ -3895,14 +3891,8 @@ class MainWindow(mainwindow_cls):
         self.canvas.setProjSaveState(True)
 
     def on_closebtn_clicked(self):
-        if self.imsave_thread.isRunning():
-            self.imsave_thread.finished.connect(self.close)
-            mb = FrameLessMessageBox()
-            mb.setText(self.tr("Saving image..."))
-            self.imsave_thread.finished.connect(mb.close)
-            mb.exec()
-            return
-        self.close()
+        if self.imsave_thread.wait_for_saves(self):
+            self.close()
 
     def on_display_lang_changed(self, lang: str):
         if lang != pcfg.display_lang:
@@ -4560,8 +4550,7 @@ class MainWindow(mainwindow_cls):
 
     def run_next_dir(self):
         if len(self.exec_dirs) == 0:
-            while self.imsave_thread.isRunning():
-                time.sleep(0.1)
+            self.imsave_thread.wait_for_saves(None)
             LOGGER.info("finished translating all dirs, quit app...")
             self.app.quit()
             return

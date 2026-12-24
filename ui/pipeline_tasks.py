@@ -18,19 +18,15 @@
 **逐页渲染**：默认写回后生成结果图，非当前页使用独立场景，不切换用户画布。
 等待图像保存回执后才清脏并放行下一页；关闭此选项则只保存数据，访问时补渲染。
 """
-import copy
 import os
 import time
 
-from qtpy.QtCore import QObject, QRectF, QTimer
-from qtpy.QtGui import QPainter
-from qtpy.QtWidgets import (
-    QGraphicsScene,
-    QMessageBox,
-)
+from qtpy.QtCore import QObject, QTimer
+from qtpy.QtWidgets import QMessageBox
 
 from ui.batch_ops import BatchWriteback
 from ui.pipeline_progress_overlay import PipelineProgressOverlay
+from ui.pipeline_render import render_page_image
 from ui.pipeline_runner import PipelineRunner, page_signature
 from utils.config import RunStatus, pcfg
 
@@ -41,42 +37,6 @@ STOP_GRACE_SECONDS = 30
 #: 强制退出前给还在写盘的图留的时间。超时也走，宁可少一张结果图，也不能
 #: 因为一个后台写盘卡住就永远退不出去。
 FORCE_EXIT_SAVE_WAIT = 3.0
-
-
-def render_page_image(project, page):
-    """Render a non-current page on the GUI thread without changing the canvas."""
-    from ui.misc import ndarray2pixmap
-    from ui.textitem import TextBlkItem
-
-    view = copy.copy(project)
-    view.set_current_img(page)
-    image = ndarray2pixmap(view.inpainted_array, return_qimg=True).copy()
-    scene = QGraphicsScene()
-    rect = QRectF(0, 0, image.width(), image.height())
-    scene.setSceneRect(rect)
-    items = []
-    try:
-        for index, block in enumerate(project.pages[page]):
-            item = TextBlkItem(copy.deepcopy(block), index)
-            items.append(item)
-            item._hide_badge = True
-            item.refresh_seq_badge()
-            item.refresh_tag_badge()
-            item.settle_overflow_state()
-            scene.addItem(item)
-        painter = QPainter(image)
-        try:
-            painter.setRenderHints(QPainter.RenderHint.Antialiasing |
-                                   QPainter.RenderHint.TextAntialiasing |
-                                   QPainter.RenderHint.SmoothPixmapTransform)
-            scene.render(painter, rect, rect)
-        finally:
-            painter.end()
-        return image
-    finally:
-        for item in items:
-            item.release_render_resources()
-        scene.clear()
 
 
 class PipelineTasks(QObject):

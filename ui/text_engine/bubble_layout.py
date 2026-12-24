@@ -1,9 +1,10 @@
 """Raster profiles and measured fitting for the existing Qt text layouts.
 
-Ported from upstream BallonsTranslator v1.5.27
+Ported from upstream BallonsTranslator v1.5.28
 ``ballontranslator/ui/text_engine/bubble_layout.py``.  Package import prefixes
 are adapted to this fork; ``TextFit`` additionally accepts a ``max_font_size``
-source-size prior used by the fork's auto-layout entry point.
+source-size prior used by the fork's auto-layout entry point, which also caps
+dialogue growth.
 """
 
 import math
@@ -32,6 +33,9 @@ from .rendering.indexing import _grapheme_ranges, _utf16_slice
 if TYPE_CHECKING:
     from .item import TextBlkItem
     from .layout import DocumentFontSizes, SceneTextLayout
+
+
+_ALIKE = .85  # Minimum smaller/larger source size ratio for comparable lettering.
 
 
 class BubbleProfile:
@@ -94,6 +98,13 @@ class BubbleProfile:
         first = max(0, math.floor(start * len(left)))
         last = min(len(left), max(first + 1, math.ceil(end * len(left))))
         return float(left[first:last].max()), float(right[first:last].min())
+
+    def room_around(self, ink: QRectF, rect: QRectF) -> QRectF:
+        """Spans crossing the actual ink, excluding tails and cut corners."""
+        width, height = rect.width(), rect.height()
+        left, right = self.band(ink.top() / height, ink.bottom() / height)
+        top, bottom = self.band(ink.left() / width, ink.right() / width, vertical=True)
+        return QRectF(left * width, top * height, (right - left) * width, (bottom - top) * height)
 
     def nested_envelope(self, vertical: bool, alignment: TextAlignment = TextAlignment.Center) -> 'BubbleProfile':
         """Fill inward pinches to bound a search without rasterizing again.
@@ -338,8 +349,8 @@ class FlowPlan:
     cost: float
 
 
-def _bubble_inset(extent: float) -> float:
-    return max(4., extent * pcfg.bubble_margin_ratio)
+def _bubble_inset(extent: float, extra: float = 0.) -> float:
+    return max(4., extent * min(1., pcfg.bubble_margin_ratio + extra))
 
 
 class BubbleFlow:
@@ -457,7 +468,8 @@ class BubbleFlow:
         return sorted(plans, key=lambda plan: plan.cost)
 
 
-def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
+def _ink_fits(layout: 'SceneTextLayout', rect: QRectF, bounds: Optional[QRectF] = None) -> bool:
+    """Check the fitted lines, collecting frame-local bounds only for dialogue growth."""
     if layout.flow_overflow or layout.shrink_width > rect.width() + .1:
         return False
     if not layout.fontformat.vertical and layout.shrink_height > rect.height():
@@ -504,6 +516,8 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
                 continue
             if not frame.contains(ink):
                 return False
+            if bounds is not None:
+                bounds |= ink
             if layout.flow_profile is not None:
                 local = ink.translated(-padding, -padding)
                 if layout.fontformat.vertical:
@@ -518,12 +532,22 @@ def _ink_fits(layout: 'SceneTextLayout', rect: QRectF) -> bool:
                     return False
         block = block.next()
     annotations = layout.annotation_ink_bounds()
-    return annotations.isEmpty() or frame.contains(annotations)
+    if not annotations.isEmpty() and not frame.contains(annotations):
+        return False
+    if bounds is not None:
+        bounds |= annotations
+        bounds.translate(-padding, -padding)
+    return True
 
 
 def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
-                  profile: Optional[BubbleProfile], cap: Optional[float] = None) -> tuple[float, float]:
+                  profile: Optional[BubbleProfile], cap: Optional[float] = None,
+                  grow_to: Optional[float] = None,
+                  max_prior: Optional[float] = None) -> tuple[float, float]:
     """Return the target and its fitted Qt size, zero for an overset fallback.
+
+    ``max_prior`` is the fork's source-size prior: growth beyond ``cap`` is only
+    attempted below this hard upper bound.
 
     >>> callable(_maximum_size)
     True
@@ -547,7 +571,7 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
         cursor = QTextCursor(doc)
         actual = 0.
 
-        def measure(size: float, *, ceiling: bool = False) -> bool:
+        def measure(size: float, *, ceiling: bool = False, bounds: Optional[QRectF] = None) -> bool:
             nonlocal actual
             # Free layout can auto-grow. Always reset the original bounds
             # before the single synchronous layout of this candidate.
@@ -557,11 +581,13 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
             if layout.flow_overflow:
                 return False
             drawn = layout.max_font_size(to_px=True)
-            if cap is not None and drawn > cap + 1e-6:
+            if cap is not None and size <= cap and drawn > cap + 1e-6:
+                return False
+            if max_prior is not None and drawn > max_prior + 1e-6:
                 return False
             # Resolve Qt fallback glyphs during the search too. Deferring
             # them until the final pass can change the line metrics on refit.
-            if _ink_fits(layout, rect):
+            if _ink_fits(layout, rect, bounds):
                 actual = drawn if layout.flow_profile is profile else 0.
                 return True
             # A larger size can move an overhanging glyph or a native word
@@ -585,11 +611,48 @@ def _maximum_size(item: 'TextBlkItem', rect: QRectF, sizes: 'DocumentFontSizes',
                 return original
             return low
 
+        def grow_dialogue(start: float, maximum: float, ink: QRectF) -> tuple[float, float]:
+            # Reuse the successful median probe. In a pinched bubble even a
+            # small fraction of the frame can fill the usable body.
+            baseline = start, actual
+            if profile is None or ink.isEmpty():
+                return baseline
+            room = profile.room_around(ink, rect)
+            if room.isEmpty() or not room.contains(ink):
+                return baseline
+            fill = max(ink.width() / room.width(), ink.height() / room.height())
+            # Taper the gain to zero as either span approaches half full.
+            target = min(maximum, start * .5 / fill)
+            # Keep the common size when the gain is less than a pixel.
+            if target < start + 1. or not any(char.isalnum() for char in doc.toPlainText()):
+                return baseline
+            larger = QRectF()
+            if not measure(target, bounds=larger):
+                return baseline
+            # Only extra growth needs extra breathing room. Ramp from the
+            # user's margin to at most another quarter of a glyph over the
+            # first 15% of growth. The live wrapping margin never changes.
+            slot = layout.flow_slots[0]
+            extent = slot.width() if vertical else slot.height()
+            gap = _bubble_inset(extent, .25 * min(1., (target / start - 1.) / .15))
+            drift = larger.center() - ink.center()
+            room = profile.room_around(larger, rect)
+            if (math.hypot(drift.x(), drift.y()) > .25 * actual
+                    or room.isEmpty() or not room.contains(larger.adjusted(-gap, -gap, gap, gap))):
+                return baseline
+            # Qt rounds the requested point size. Reapplying the unrounded
+            # ratio would add an identical edit every time Auto Layout runs.
+            return (original if actual == original else target), actual
+
+        layout.flow_profile = profile
+        if cap is not None:
+            ink = QRectF() if grow_to is not None else None
+            if measure(cap, bounds=ink):
+                if ink is not None:
+                    return grow_dialogue(cap, grow_to, ink)
+                return cap, actual
         # A notch can clear the gap between two lines as their pitch grows.
         # A single unbreakable line always straddles the same center.
-        layout.flow_profile = profile
-        if cap is not None and measure(cap):
-            return cap, actual
         if profile is not None:
             first = doc.firstBlock()
             finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Line, first.text())
@@ -669,16 +732,22 @@ class TextFit:
         if auto_size and self.original > 0:
             self.sizes = DocumentFontSizes(item.document())
             self.target, self.fitted = _maximum_size(
-                item, self.rect, self.sizes, self.profile, self.max_font_size
+                item, self.rect, self.sizes, self.profile, self.max_font_size,
+                max_prior=self.max_font_size,
             )
 
-    def limit(self, cap: float) -> None:
+    def limit(self, cap: float, *, grow_to: Optional[float] = None) -> None:
         # A smaller size can move a row into a notch. Keep the individual
         # fit if there is no valid size at or below the requested cap.
         if self.max_font_size is not None:
             cap = min(cap, self.max_font_size)
+            if grow_to is not None:
+                grow_to = min(grow_to, self.max_font_size)
         if self.fitted > cap:
-            target, fitted = _maximum_size(self.item, self.rect, self.sizes, self.profile, cap)
+            target, fitted = _maximum_size(
+                self.item, self.rect, self.sizes, self.profile, cap, grow_to,
+                max_prior=self.max_font_size,
+            )
             if fitted:
                 self.target, self.fitted = target, fitted
 
@@ -690,6 +759,13 @@ class TextFit:
         try:
             if self.target != self.original:
                 item.setRelFontSize(self.target / self.original, sizes=self.sizes)
+                # A cursor left at the start can retain Qt's initial insertion
+                # format across a resize. Follow the first run through undo too.
+                cursor = item.textCursor()
+                if cursor.atStart() and not cursor.hasSelection():
+                    item.setTextCursor(QTextCursor(item.document()))
+                elif item.isSelected():
+                    item.inline_format_changed.emit()
             item.setRect(self.rect, repaint=False)
         finally:
             item.repaint_on_changed = was_repainting
@@ -706,7 +782,7 @@ class TextFit:
 
 
 def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
-    """Cap successful measured dialogue on one page or in one selection.
+    """Balance successful dialogue fits on one page or in one selection.
 
     >>> limit_dialogue_sizes([])
     """
@@ -716,28 +792,45 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
     if len(dialogue) < 2:
         return
     page_size = median_high(fit.fitted for fit in dialogue)
+    measured = [fit.item.blk._source_font_size for fit in bubbles if fit.item.blk._source_font_size]
+    typical = median_high(measured) if measured else None
     groups: dict[str, list[tuple[float, TextFit]]] = {}
     for fit in dialogue:
         block = fit.item.blk
         if not block.bubble_layout or block.bubble_group is None:
-            fit.limit(page_size)
+            grow_to = None
+            if block.bubble_layout and fit.fitted >= page_size + 1.:
+                # The geometric mean tempers large jumps. Preserve distinctly
+                # smaller asides and give larger source lettering more room.
+                source = block._source_font_size
+                ratio = source / typical if source and typical else 1.
+                if ratio >= _ALIKE:
+                    # A merged mask can overstate the original lettering.
+                    # Use it as a bounded emphasis cue, never as a target size.
+                    reference = min(fit.fitted, page_size * min(1. / _ALIKE, max(1., ratio)))
+                    grow_to = math.sqrt(reference * fit.fitted)
+            fit.limit(page_size, grow_to=grow_to)
             continue
-        # A Koharu crop has no measured source font. Keep unknowns together,
-        # independent of the translated sizes saved by a previous fitting.
-        source = block._detected_font_size
+        # Old projects can have only a detector estimate or no measurement.
+        # A previously fitted translation must never become the source size.
+        source = block._source_font_size or block._detected_font_size
         if not isinstance(source, Real) or isinstance(source, bool) or not 0 < source <= np.finfo(float).max:
             source = 0.
         groups.setdefault(block.bubble_group, []).append((source, fit))
 
     for members in groups.values():
         members.sort(key=lambda pair: pair[0], reverse=True)
+        measured_cap = page_size
         first = 0
         while first < len(members):
             last = first + 1
-            while last < len(members) and members[last][0] >= .85 * members[first][0]:
+            while last < len(members) and members[last][0] >= _ALIKE * members[first][0]:
                 last += 1
             alike = [fit for _, fit in members[first:last]]
-            cap = min(page_size, min(fit.fitted for fit in alike))
+            # A short aside can have much more room than the main dialogue.
+            # Preserve source order where we have actual ink measurements.
+            has_ink_size = any(fit.item.blk._source_font_size for fit in alike)
+            cap = min(measured_cap if has_ink_size else page_size, min(fit.fitted for fit in alike))
             # A gap in one member's valid sizes can lower the common target.
             # Each retry strictly decreases a measured, rounded font size.
             while True:
@@ -747,6 +840,8 @@ def limit_dialogue_sizes(fits: Sequence[TextFit]) -> None:
                     cap = min(cap, fit.fitted)
                 if cap == previous:
                     break
+            if has_ink_size:
+                measured_cap = cap
             first = last
 
 

@@ -89,6 +89,7 @@ TOOL_LABEL_WIDTH = 110
 AI_MASK_BRUSH = 0
 AI_MASK_BOX = 1
 QWEN_INPAINTER_KEY = "qwen-image-2-1-turbo"
+_RECT_PADDING = QwenPadding(minimum=0)
 
 
 class _BrushThicknessSlider(PaintQSlider):
@@ -1135,6 +1136,7 @@ class DrawingPanel(Widget):
     def initDLModule(self, module_manager: ModuleManager):
         self.module_manager = module_manager
         module_manager.canvas_inpaint_finished.connect(self.on_inpaint_finished)
+        module_manager.canvas_inpaint_failed.connect(self.on_inpaint_failed)
         module_manager.ai_inpaint_progress.connect(self.on_ai_inpaint_progress)
         module_manager.inpaint_thread.inpaint_failed.connect(self.on_inpaint_failed)
 
@@ -1802,6 +1804,28 @@ class DrawingPanel(Widget):
         request["img"] = img
         request["mask"] = mask
         request["inpaint_rect"] = bounds
+        request["edit_rect"] = rect
+        if alpha_region is not None:
+            request["alpha_region"] = alpha_region
+        return request
+
+    def _rect_context_request(self, inpaint_dict: dict) -> dict:
+        """Give local rectangle inpainters surrounding context; commit the selection only."""
+        page = self.canvas.imgtrans_proj.inpainted_array
+        rect = list(inpaint_dict["inpaint_rect"])
+        alpha_bounds = rect if page.shape[2:] == (4,) else None
+        img, mask, bounds, alpha_region = inpaint_crop(
+            page,
+            inpaint_dict["mask"],
+            rect,
+            _RECT_PADDING,
+            alpha_bounds=alpha_bounds,
+        )
+        request = dict(inpaint_dict)
+        request["img"] = img
+        request["mask"] = mask
+        request["inpaint_rect"] = bounds
+        request["edit_rect"] = rect
         if alpha_region is not None:
             request["alpha_region"] = alpha_region
         return request
@@ -2060,7 +2084,8 @@ class DrawingPanel(Widget):
                 self.inpaint_mask_item.setParentItem(self.canvas.baseLayer)
                 self.inpaint_mask_item.setPos(x1, y1)
                 if self.rectPanel.auto():
-                    self.inpaintRect(inpaint_dict)
+                    self.inpaintRect(inpaint_dict, immediate=True)
+                    return
                 else:
                     self.inpaint_mask_array = inpaint_mask_array
                     self.rect_inpaint_dict = inpaint_dict
@@ -2084,15 +2109,30 @@ class DrawingPanel(Widget):
                 self.canvas.image_edit_mode = ImageEditMode.RectTool
             self.setCrossCursor()
 
-    def inpaintRect(self, inpaint_dict):
+    def inpaintRect(self, inpaint_dict: dict, *, immediate: bool = False) -> None:
+        # Consume the selection before dispatch. Space can repeat while the
+        # preview is still visible, including during module preparation.
+        self.rect_inpaint_dict = None
+        self.inpaint_mask_array = None
         img = inpaint_dict["img"]
         mask = inpaint_dict["mask"]
-        need_inpaint = inpaint_dict["need_inpaint"]
-        bground_rgb = inpaint_dict["bground_rgb"]
+        need_inpaint = inpaint_dict.get("need_inpaint", True)
+        bground_rgb = inpaint_dict.get("bground_rgb", [255, 255, 255])
+        inpainter = pcfg.module.inpainter
+        if not immediate:
+            page = self.canvas.imgtrans_proj.inpainted_array
+            x1, y1, x2, y2 = inpaint_dict["inpaint_rect"]
+            if not np.array_equal(img, page[y1:y2, x1:x2]):
+                LOGGER.info(
+                    "Draw inpaint result discarded: source image changed, rectangle=%s",
+                    inpaint_dict["inpaint_rect"],
+                )
+                self.clearInpaintItems()
+                return
         if (
             not need_inpaint
             and pcfg.module.check_need_inpaint
-            and not is_promptable_inpainter(pcfg.module.inpainter)
+            and not is_promptable_inpainter(inpainter)
         ):
             bg_pixel_value = [bground_rgb[ii] for ii in range(3)]
             # 只覆盖修复掩膜内的像素（#1364）：inpaint_dict 里的 ballon_mask
@@ -2115,7 +2155,13 @@ class DrawingPanel(Widget):
             )
             self.clearInpaintItems()
         else:
-            self.runInpaint(inpaint_dict=inpaint_dict)
+            if inpainter == QWEN_INPAINTER_KEY:
+                request = inpaint_dict
+            elif inpainter == "LLMInpaint":
+                request = inpaint_dict
+            else:
+                request = self._rect_context_request(inpaint_dict)
+            self.runInpaint(inpaint_dict=request)
 
     def on_rect_inpaintbtn_clicked(self):
         # In LLM crop-mask mode the box-select's Inpaint button (and Space)
