@@ -511,6 +511,31 @@ ApplicationWindow {
         onActivated: MainWindow.setSelectedUnderline(!MainWindow.selectedUnderline)
     }
     Shortcut {
+        sequences: window.shortcutMap["merge_blks"] || []
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.mergeSelectedBlocks()
+    }
+    Shortcut {
+        sequences: window.shortcutMap["move_up"] || []
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.moveSelectedBlocks("up")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["move_down"] || []
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.moveSelectedBlocks("down")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["move_top"] || []
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.moveSelectedBlocks("top")
+    }
+    Shortcut {
+        sequences: window.shortcutMap["move_bottom"] || []
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.moveSelectedBlocks("bottom")
+    }
+    Shortcut {
         sequences: window.shortcutMap["page_search"] || []
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.triggerAction("page_search")
@@ -522,8 +547,14 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["escape"] || []
-        enabled: MainWindow.colorSampleMode && !Pipeline.isRunning
-        onActivated: MainWindow.cancelColorSample()
+        enabled: (MainWindow.alignModeActive || MainWindow.colorSampleMode)
+                 && !Pipeline.isRunning
+        onActivated: {
+            if (MainWindow.alignModeActive)
+                MainWindow.requestAlignCancel()
+            else
+                MainWindow.cancelColorSample()
+        }
     }
     Shortcut {
         sequences: window.shortcutMap["space_inpaint"] || []

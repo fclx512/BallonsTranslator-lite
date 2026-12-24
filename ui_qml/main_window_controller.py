@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -101,7 +103,8 @@ from utils.text_effects import (
 )
 from utils.text_normalize import normalize_softbreaks
 
-from . import global_styles_qml, project_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
+from . import bubble_edit_geometry as bubble_geom
+from . import global_styles_qml, point_align_ops, project_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
 from .batch_versions import BatchVersionStore as QmlBatchVersionStore
 from .block_format_bubble import (
     BubbleShape,
@@ -120,18 +123,33 @@ from .block_format_effects import (
     parse_color as parse_effect_color,
     with_effect_param,
 )
-from .block_text_renderer import paint_block_text_image
+from .block_text_renderer import (
+    block_effect_padding,
+    measure_block_render_metrics,
+    paint_block_text_image,
+)
 from .inpaint_bridge import InpaintBridge
+from .pipeline_bridge import PipelineBridge, PipelineJob
 from .project_styles_mixin import ProjectStylesMixin
 from .region_redetect_bridge import RegionRedetectBridge
 from .settings_quickmenus import _CATALOG as _PIE_COMMAND_CATALOG
 from .settings_quickmenus import _display_name as _pie_menu_display_name
 from .settings_quickmenus import _normalize_menu as _normalize_pie_menu
 from .settings_shortcuts import _DEFAULT_SHORTCUTS, default_keys_for
+from .settings_typesetting import ensure_font_table
 from .tcy_html import auto_tcy_plain_text, auto_tcy_rich_text
 from .theme_bridge import ThemeBridge
 
 _FONTFORMAT_FIELDS = frozenset(f.name for f in dataclass_fields(FontFormat))
+_DEFAULT_FONT_FAMILIES = (
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "SimSun",
+    "SimHei",
+    "KaiTi",
+    "Arial",
+    "Times New Roman",
+)
 
 
 def _parse_fontformat(raw: dict) -> FontFormat:
@@ -191,6 +209,26 @@ _CANVAS_SCALE_MAX = 10.0
 _THUMB_PX = 96  # 48 logical px thumbnail at 2x for crisp high-DPI lists.
 _IMAGE_CACHE_LIMIT = 4
 
+# Right-click canvas menu (legacy ui/context_menu_config.py order semantics).
+# `act_ocr_fix` / `act_retranslate` stay out of QML: fork does not implement
+# the AI-assist block actions.  normalize_breaks / reorder are fork commands
+# already present in pcfg.context_menu_order.
+_CONTEXT_MENU_DEFAULT_ORDER = [
+    "copy", "paste", "delete", "delete_mask",
+    "copy_src", "paste_src",
+    "---",
+    "reset_angle", "squeeze", "auto_layout", "normalize_breaks",
+    "---",
+    "reorder",
+    "---",
+    "align", "merge", "behavior",
+    "---",
+    "translate", "ocr", "ocr_translate", "ocr_translate_inpaint", "inpaint",
+]
+_CONTEXT_MENU_IDS = frozenset(
+    cmd for cmd in _CONTEXT_MENU_DEFAULT_ORDER if cmd != "---"
+)
+
 
 
 def _as_str_list(value) -> list[str]:
@@ -222,6 +260,12 @@ def _as_int(value, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _as_source_font_size(value) -> float | None:
+    if type(value) in (int, float) and 0 < value <= 1e7:
+        return float(value)
+    return None
 
 
 def _as_rgb(value, default: tuple[int, int, int] = (0, 0, 0)) -> tuple[int, int, int]:
@@ -310,15 +354,26 @@ def _command_label(command) -> str:
     if isinstance(command, _MaskCommand):
         return str(command.label or "Mask Paint")
     if isinstance(command, _TextCommand):
-        return "Text Edit"
+        return str(command.label or "") or "Text Edit"
     if isinstance(command, _GeometryCommand):
         kind = str(getattr(command, "kind", ""))
+        if kind == "squeeze":
+            return QCoreApplication.translate("UndoCommand", "Squeeze")
+        if kind == "align":
+            return QCoreApplication.translate("Canvas", "Align")
         return "Move Blocks" if kind == "move" else "Resize Block"
+    if isinstance(command, _AngleCommand):
+        return QCoreApplication.translate("UndoCommand", "Reset Rotation")
     if isinstance(command, _BlocksCommand):
-        if str(getattr(command, "kind", "")) == "redetect":
+        kind = str(getattr(command, "kind", ""))
+        if kind == "redetect":
             return QCoreApplication.translate("UndoCommand", "Region Re-detect")
-        return "Merge Blocks"
+        if kind == "paste":
+            return QCoreApplication.translate("UndoCommand", "Paste")
+        return QCoreApplication.translate("UndoCommand", "Merge Text Blocks")
     if isinstance(command, _OrderCommand):
+        if str(getattr(command, "kind", "")) == "move":
+            return QCoreApplication.translate("UndoCommand", "Reorder Text Blocks")
         return "Path Reorder"
     if isinstance(command, _InpaintCommand):
         label = str(getattr(command, "label", "") or "")
@@ -333,7 +388,7 @@ def _command_label(command) -> str:
 def _command_page_name(command) -> str:
     if isinstance(command, _MaskCommand):
         return str(command.page_name or "")
-    if isinstance(command, (_GeometryCommand, _OrderCommand)):
+    if isinstance(command, (_GeometryCommand, _OrderCommand, _AngleCommand)):
         return str(getattr(command, "page_name", "") or "")
     if isinstance(command, _BlocksCommand):
         pages = getattr(command, "pages", None) or []
@@ -464,6 +519,9 @@ class BlockRecord:
         bubble_shape: object | None = None,
         bubble_layout: bool = False,
         bubble_group: str | None = None,
+        det_model: str | None = None,
+        detected_font_size: float = -1.0,
+        source_font_size: float | None = None,
         **legacy,
     ) -> None:
         self.bid = int(bid)
@@ -477,6 +535,9 @@ class BlockRecord:
         self.merged = bool(merged)
         self.selected = bool(selected)
         self.dirty = bool(dirty)
+        self.det_model = str(det_model) if det_model else None
+        self._detected_font_size = _as_float(detected_font_size, -1.0)
+        self._source_font_size = _as_source_font_size(source_font_size)
         raw_ff = font_format if font_format is not None else fontformat
         if isinstance(raw_ff, FontFormat):
             ff = raw_ff
@@ -1103,6 +1164,16 @@ class _TextCommand:
     kind: str
     entries: list[tuple[str, int, dict, dict]]
     geometry: list[tuple[str, int, list[float], list[float]]] = field(default_factory=list)
+    label: str = ""
+
+
+@dataclass
+class _AngleCommand:
+    """One undoable block rotation transaction (reset angle)."""
+
+    kind: str
+    page_name: str
+    entries: list[tuple[int, float, float]]
 
 
 @dataclass
@@ -1144,6 +1215,7 @@ class _InpaintCommand:
     mask_page_name: str = ""
     mask_before: QImage | None = None
     mask_after: QImage | None = None
+    text_entries: list[tuple] = field(default_factory=list)
 
 
 _TEXT_SNAPSHOT_FIELDS = (
@@ -1156,6 +1228,8 @@ _TEXT_SNAPSHOT_FIELDS = (
     "bubble_shape",
     "bubble_layout",
     "bubble_group",
+    "_source_font_size",
+    "angle",
 )
 
 
@@ -1187,6 +1261,8 @@ def _restore_block_snapshot(blk: BlockRecord, snap: dict) -> None:
             blk.bubble = copy.deepcopy(value)
         elif name == "bubble_shape":
             blk.bubble_shape = value
+        elif name == "angle":
+            blk.angle = _as_float(value, 0.0)
         elif isinstance(value, list):
             setattr(blk, name, list(value))
         elif isinstance(value, tuple):
@@ -1266,6 +1342,9 @@ def _parse_block(raw: dict, bid: int) -> BlockRecord:
         bubble_shape=raw.get("bubble_shape"),
         bubble_layout=bool(raw.get("bubble_layout", False)),
         bubble_group=raw.get("bubble_group") if isinstance(raw.get("bubble_group"), str) else None,
+        det_model=raw.get("det_model"),
+        detected_font_size=raw.get("_detected_font_size", -1.0),
+        source_font_size=raw.get("_source_font_size"),
     )
 
 
@@ -1360,6 +1439,7 @@ class TextBlockModel(QAbstractListModel):
     RenderWRole = int(Qt.ItemDataRole.UserRole) + 14
     RenderHRole = int(Qt.ItemDataRole.UserRole) + 15
     OutlineNodesRole = int(Qt.ItemDataRole.UserRole) + 16
+    TextPaddingRole = int(Qt.ItemDataRole.UserRole) + 17
 
     def __init__(self, controller: "MainWindowController"):
         super().__init__(controller)
@@ -1384,6 +1464,7 @@ class TextBlockModel(QAbstractListModel):
             self.RenderWRole,
             self.RenderHRole,
             self.OutlineNodesRole,
+            self.TextPaddingRole,
         ]
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -1407,6 +1488,7 @@ class TextBlockModel(QAbstractListModel):
             self.RenderWRole: b"textRenderW",
             self.RenderHRole: b"textRenderH",
             self.OutlineNodesRole: b"outlineNodes",
+            self.TextPaddingRole: b"textPadding",
         }
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
@@ -1450,6 +1532,12 @@ class TextBlockModel(QAbstractListModel):
             if role == self.RenderWRole:
                 return float(render_w)
             return float(render_h)
+        if role == self.TextPaddingRole:
+            return float(
+                self._controller.block_text_padding(
+                    self._controller.currentPageIndex, row
+                )
+            )
         if role == self.OutlineNodesRole:
             # Mirror legacy ui/text_engine/item.py::_paint_ui_guide: only an
             # active bubble flow constraint (bubble_layout + bubble_shape)
@@ -1620,13 +1708,21 @@ class MainWindowController(ProjectStylesMixin, QObject):
     geometryCommitted = Signal(str)
     undoStateChanged = Signal()
     textPanelChanged = Signal()
+    fontFamilyOptionsChanged = Signal()
     drawingStateChanged = Signal()
     maskChanged = Signal()
     searchChanged = Signal()
     searchFocusChanged = Signal()
+    searchResultFocusChanged = Signal()
     searchRollbackChanged = Signal()
     paletteChanged = Signal()
     colorSampleChanged = Signal()
+    alignModeChanged = Signal()
+    alignGuideChanged = Signal()
+    alignGhostsChanged = Signal()
+    alignBlockPicked = Signal(int)
+    alignPageRefreshed = Signal()
+    alignCancelRequested = Signal()
     translationPrepChanged = Signal()
     globalStylesChanged = Signal()
     projectStylesChanged = Signal()
@@ -1641,6 +1737,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     shortcutsChanged = Signal()
     pieMenuChanged = Signal()
     pieMenusChanged = Signal()
+    bubbleEditChanged = Signal()
 
     def __init__(
         self,
@@ -1662,6 +1759,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._page_index = -1
         self._page_serial = 0
         self._selected: set[int] = set()
+        self._selected_transform_index = -1
         self._page_width = 0
         self._page_height = 0
         self._image_revision = 0
@@ -1713,6 +1811,13 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._bind_inpaint_bridge(self._inpaint_bridge)
         self._last_mask_paint: dict | None = None
         self._pending_inpaint: dict | None = None
+        self._inpaint_request_serial = 0
+        self._block_task_bridge = PipelineBridge(self)
+        self._block_task_bridge.finished.connect(self._on_block_task_finished)
+        self._block_task_bridge.failed.connect(self._on_block_task_failed)
+        self._block_task_bridge.logMessage.connect(self._on_block_task_log)
+        self._pending_block_task: dict | None = None
+        self._block_task_serial = 0
         self._page_list_visible = False
         self._search_panel_visible = False
         self._overflow_mode = bool(getattr(pcfg, "overflow_mode", False))
@@ -1758,6 +1863,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._search_revision = 0
         self._search_scope = "global"
         self._search_focus_revision = 0
+        self._search_result_focus_revision = 0
+        self._search_result_focus_block = -1
+        self._search_result_focus_field = "translation"
+        self._search_result_focus_start = 0
+        self._search_result_focus_end = 0
         # Batch replace rollback state (pre-replace snapshot in .bt_batch_backup).
         self._search_replace_version_seq: int | None = None
         self._search_replace_block_count = 0
@@ -1768,6 +1878,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._palette_message = ""
         self._color_sample_mode = False
         self._color_sample_message = ""
+        # Whole-book alignment canvas mode (guide line + ghost previews).
+        self._align_mode = False
+        self._align_axis = "y"
+        self._align_target = 0.0
+        self._align_ghosts: list[list[float]] = []
         # Translation preparation drafts (glossary + story context).
         self._translation_prep_loaded = False
         self._glossary_rows: list[dict] = []
@@ -1783,6 +1898,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
             str(global_styles_path) if global_styles_path else ""
         )
         self._global_styles_message = ""
+        self._font_family_options: list[str] | None = None
+        self._font_family_options_revision = 0
+        self._fonts_controller = None
         self._workbench_merge_rows: list[dict] = []
         self._workbench_simple_rows: list[dict] = []
         self._workbench_merge_summary = ""
@@ -1825,6 +1943,13 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._pie_hold_key = -1
         self._pie_hover_cmd = ""
         self._pie_menus_revision = 0
+        self._clipboard_blocks: list[BlockRecord] = []
+        self._canvas_cursor_x = 0.0
+        self._canvas_cursor_y = 0.0
+        self._bubble_anchor_selection: set[int] = set()
+        self._bubble_drag: dict | None = None
+        self._bubble_rotation: dict | None = None
+        self._bubble_focus = False
 
         self._pages_model = PageListModel(self)
         self._blocks_model = TextBlockModel(self)
@@ -1866,10 +1991,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _on_app_state_changed(self, state) -> None:
         if state != Qt.ApplicationState.ApplicationActive:
             self.cancelPieMenu()
+            self._reset_bubble_edit()
 
     def _on_window_active_changed(self) -> None:
         if self._window is not None and not self._window.isActive():
             self.cancelPieMenu()
+            self._reset_bubble_edit()
 
     # ── dynamic shortcuts ─────────────────────────────────────
 
@@ -1914,7 +2041,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(bool)
     def setInlineEditing(self, editing: bool) -> None:
-        self._inline_editing = bool(editing)
+        editing = bool(editing)
+        if editing and not self._inline_editing:
+            self._reset_bubble_edit()
+        self._inline_editing = editing
 
     # ── quick menu (pie/ring) runtime ─────────────────────────
 
@@ -2128,9 +2258,13 @@ class MainWindowController(ProjectStylesMixin, QObject):
         except Exception:
             return False
         if event_type == QEvent.Type.ShortcutOverride:
+            if self._bubble_handle_shortcut_override(watched, event):
+                return True
             if self._pie_handle_shortcut_override(watched, event):
                 return True
         elif event_type == QEvent.Type.KeyPress:
+            if self._bubble_handle_keypress(watched, event):
+                return True
             if self._pie_handle_keypress(watched, event):
                 return True
         elif event_type == QEvent.Type.KeyRelease:
@@ -2312,8 +2446,41 @@ class MainWindowController(ProjectStylesMixin, QObject):
         }
 
     def _pie_command_enabled(self, cmd_id: str) -> bool:
-        if cmd_id == "delete":
+        if cmd_id in (
+            "copy",
+            "delete",
+            "delete_mask",
+            "reset_angle",
+            "squeeze",
+            "auto_layout",
+        ):
             return bool(self._selected)
+        if cmd_id in ("paste", "copy_src", "paste_src"):
+            return True
+        if cmd_id in (
+            "align_left",
+            "align_right",
+            "align_top",
+            "align_bottom",
+            "align_hcenter",
+            "align_vcenter",
+            "merge",
+        ):
+            return len(self._selected) >= 2
+        if cmd_id in ("align", "behavior"):
+            # Submenu/legacy-only commands without a direct run_fn: legacy
+            # cmd_enabled returns False for these.
+            return False
+        if cmd_id in (
+            "translate",
+            "ocr",
+            "ocr_translate",
+            "ocr_translate_inpaint",
+            "inpaint",
+        ):
+            return bool(self._selected)
+        if cmd_id in ("normalize_breaks", "reorder"):
+            return True
         if cmd_id == "undo":
             return bool(self._undo_stack)
         if cmd_id == "redo":
@@ -2363,8 +2530,46 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if not self._pie_command_enabled(cmd_id):
             return False
         settings = self._settings_controller
+        if cmd_id == "copy":
+            self._copy_selected_blocks()
+            return True
+        if cmd_id == "paste":
+            self._paste_clipboard_content()
+            return True
         if cmd_id == "delete":
             self.deleteSelectedBlocks(0)
+            return True
+        if cmd_id == "delete_mask":
+            self._delete_selected_mask()
+            return True
+        if cmd_id == "copy_src":
+            self._copy_selected_source()
+            return True
+        if cmd_id == "paste_src":
+            self._paste_source_to_selected()
+            return True
+        if cmd_id == "reset_angle":
+            self._reset_selected_angle()
+            return True
+        if cmd_id == "squeeze":
+            self._squeeze_selected_blocks()
+            return True
+        if cmd_id == "auto_layout":
+            self._auto_layout_selected_blocks()
+            return True
+        align_ops = {
+            "align_left": "left",
+            "align_right": "right",
+            "align_top": "top",
+            "align_bottom": "bottom",
+            "align_hcenter": "hcenter",
+            "align_vcenter": "vcenter",
+        }
+        if cmd_id in align_ops:
+            self._align_selected_blocks(align_ops[cmd_id])
+            return True
+        if cmd_id == "merge":
+            self.mergeSelectedBlocks()
             return True
         if cmd_id == "undo":
             self.undo()
@@ -2432,7 +2637,444 @@ class MainWindowController(ProjectStylesMixin, QObject):
             else:
                 self._toggle_pcfg_flag("show_decorations_during_drag", False)
             return True
+        block_modes = {
+            "translate": -1,
+            "ocr": 0,
+            "ocr_translate": 1,
+            "ocr_translate_inpaint": 2,
+            "inpaint": 3,
+        }
+        if cmd_id in block_modes:
+            return self._start_block_task(block_modes[cmd_id])
         return False
+
+    # ── right-click canvas context menu ───────────────────────
+
+    @staticmethod
+    def _merge_context_menu_order(saved: Sequence[str]) -> list[str]:
+        """Keep the user's saved order and insert new default commands."""
+        if not saved:
+            return list(_CONTEXT_MENU_DEFAULT_ORDER)
+        merged = list(saved)
+        known = {cmd for cmd in merged if cmd != "---"}
+        predecessor: dict[str, str | None] = {}
+        previous: str | None = None
+        for cmd in _CONTEXT_MENU_DEFAULT_ORDER:
+            if cmd == "---":
+                continue
+            predecessor[cmd] = previous
+            previous = cmd
+        for cmd in _CONTEXT_MENU_DEFAULT_ORDER:
+            if cmd == "---" or cmd in known:
+                continue
+            pred = predecessor.get(cmd)
+            if pred is not None and pred in known:
+                pos = merged.index(pred) + 1
+            else:
+                try:
+                    pos = merged.index("translate")
+                except ValueError:
+                    pos = len(merged)
+            merged.insert(pos, cmd)
+            known.add(cmd)
+        return merged
+
+    @Slot(result="QVariantList")
+    def contextMenuOrder(self) -> list[str]:
+        raw = getattr(pcfg, "context_menu_order", None)
+        saved = (
+            [str(item) for item in raw if isinstance(item, str)]
+            if isinstance(raw, (list, tuple))
+            else []
+        )
+        order = self._merge_context_menu_order(saved)
+        cleaned: list[str] = []
+        previous_separator = True
+        for cmd in order:
+            if cmd == "---":
+                if not previous_separator:
+                    cleaned.append(cmd)
+                    previous_separator = True
+                continue
+            if cmd not in _CONTEXT_MENU_IDS:
+                continue
+            cleaned.append(cmd)
+            previous_separator = False
+        while cleaned and cleaned[-1] == "---":
+            cleaned.pop()
+        return cleaned or list(_CONTEXT_MENU_DEFAULT_ORDER)
+
+    @Slot(str, result=bool)
+    def contextMenuChecked(self, cmd_id: str) -> bool:
+        if cmd_id == "behavior":
+            return bool(getattr(pcfg, "snap_alignment", True))
+        return bool(self._pie_command_checked(str(cmd_id or "")))
+
+    @Slot(str, result=bool)
+    def runContextMenuCommand(self, cmd_id: str) -> bool:
+        cmd_id = str(cmd_id or "")
+        if cmd_id == "behavior":
+            self._toggle_pcfg_flag("snap_alignment", True)
+            return True
+        if cmd_id == "normalize_breaks":
+            self.triggerAction("normalize_breaks")
+            return True
+        if cmd_id == "reorder":
+            self.triggerAction("path_reorder")
+            return True
+        align_ops = {
+            "align_left": "left",
+            "align_right": "right",
+            "align_top": "top",
+            "align_bottom": "bottom",
+            "align_hcenter": "hcenter",
+            "align_vcenter": "vcenter",
+            "dist_h": "dist_h",
+            "dist_v": "dist_v",
+        }
+        if cmd_id in align_ops:
+            return self._align_selected_blocks(align_ops[cmd_id])
+        block_modes = {
+            "translate": -1,
+            "ocr": 0,
+            "ocr_translate": 1,
+            "ocr_translate_inpaint": 2,
+            "inpaint": 3,
+        }
+        if cmd_id in block_modes:
+            return self._start_block_task(block_modes[cmd_id])
+        return self._execute_pie_command(cmd_id)
+
+    # ── selected-block pipeline tasks (context/pie menu) ───────
+
+    @staticmethod
+    def _block_task_label() -> str:
+        return QCoreApplication.translate("UndoCommand", "Run Pipeline")
+
+    @Slot(int, result=bool)
+    def _start_block_task(self, mode: int) -> bool:
+        import numpy as np
+
+        mode = int(mode)
+        if mode not in (-1, 0, 1, 2, 3):
+            return False
+        bridge = getattr(self, "_block_task_bridge", None)
+        if bridge is None or bridge.is_running() or self._inpaint_busy:
+            self._set_status(
+                QCoreApplication.translate(
+                    "PipelineTasks", "Wait for the current background task to finish."
+                )
+            )
+            return False
+        if not self._directory or not self._pages or not (
+            0 <= self._page_index < len(self._pages)
+        ):
+            return False
+        selected = self._selected_blocks()
+        if not selected:
+            return False
+        page = self._pages[self._page_index]
+        base_path = Path(page.base_path or page.original_path)
+        if not base_path.is_file():
+            return False
+        try:
+            base_bytes = base_path.read_bytes()
+            base_digest = hashlib.sha256(base_bytes).hexdigest()
+        except Exception as exc:
+            self._error = str(exc)
+            return False
+        try:
+            config_snapshot = json.loads(json_dump_program_config(pcfg))
+        except Exception:
+            config_snapshot = {}
+        blocks_payload: list[dict] = []
+        for blk in page.blocks:
+            raw: dict = {}
+            self._sync_block_payload(raw, blk)
+            blocks_payload.append({"id": int(blk.bid), "block": raw})
+        selected_ids = [int(blk.bid) for blk in selected]
+        before_snapshots = {
+            int(blk.bid): _snapshot_block(blk) for blk in selected
+        }
+        mask_before_array = None
+        mask_before_image = None
+        if mode > 1:
+            mask_image = self._ensure_page_mask(page)
+            if mask_image is not None:
+                mask_before_array = self._qimage_gray_array(mask_image)
+                if mask_before_array is not None:
+                    mask_before_array = np.ascontiguousarray(
+                        mask_before_array, dtype=np.uint8
+                    ).copy()
+                    mask_before_image = self._array_to_gray_qimage(
+                        mask_before_array
+                    )
+        self._block_task_serial += 1
+        request_id = self._block_task_serial
+        payload = {
+            "mode": mode,
+            "page": page.name,
+            "request_id": request_id,
+            "blocks": blocks_payload,
+            "selected_ids": selected_ids,
+        }
+        project_json = None
+        if self._project_json_path:
+            try:
+                candidate = Path(self._project_json_path)
+                if candidate.is_file():
+                    project_json = str(candidate)
+            except OSError:
+                project_json = None
+        job = PipelineJob(
+            project_dir=self._directory,
+            config_data=config_snapshot,
+            project_json=project_json,
+            task_mode="block",
+            payload=payload,
+        )
+        self._pending_block_task = {
+            "request_id": request_id,
+            "project_serial": self._project_serial,
+            "page_serial": self._page_serial,
+            "directory": self._directory,
+            "page_name": page.name,
+            "mode": mode,
+            "selected_ids": selected_ids,
+            "before_snapshots": before_snapshots,
+            "base_path": str(base_path),
+            "base_digest": base_digest,
+            "mask_before_array": mask_before_array,
+            "mask_before_image": mask_before_image,
+        }
+        self._set_status(self._block_task_label())
+        try:
+            started = bool(bridge.start(job))
+        except Exception as exc:
+            started = False
+            self._error = str(exc)
+        if not started:
+            self._pending_block_task = None
+            self._set_status(f"{self._block_task_label()}: {self._error}")
+            return False
+        return True
+
+    @Slot(str)
+    def _on_block_task_log(self, message: str) -> None:
+        # Worker logs are diagnostic; do not overwrite the status toast.
+        return None
+
+    @Slot(str)
+    def _on_block_task_failed(self, message: str) -> None:
+        self._pending_block_task = None
+        label = self._block_task_label()
+        text = str(message or "")
+        self._set_status(f"{label}: {text}" if text else label)
+
+    @Slot(object)
+    def _on_block_task_finished(self, summary) -> None:
+        import numpy as np
+
+        pending = self._pending_block_task
+        self._pending_block_task = None
+        if pending is None:
+            return
+        data = summary if isinstance(summary, dict) else {}
+
+        def _reject(reason: str) -> None:
+            self._set_status(
+                QCoreApplication.translate(
+                    "PipelineTasks", "Edited during the task; rerun this page: "
+                )
+                + reason
+            )
+
+        if str(data.get("request_id")) != str(pending["request_id"]):
+            return
+        if str(data.get("page") or "") != pending["page_name"]:
+            return
+        if int(data.get("mode", pending["mode"]) or 0) != int(pending["mode"]):
+            return
+        if self._project_serial != pending["project_serial"]:
+            _reject(pending["page_name"])
+            return
+        if self._directory != pending["directory"]:
+            _reject(pending["page_name"])
+            return
+        if self._page_serial != pending["page_serial"]:
+            _reject(pending["page_name"])
+            return
+        if self._current_page_name() != pending["page_name"]:
+            _reject(pending["page_name"])
+            return
+        page = next(
+            (p for p in self._pages if p.name == pending["page_name"]), None
+        )
+        if page is None:
+            return
+        for bid in pending["selected_ids"]:
+            blk = next((b for b in page.blocks if b.bid == bid), None)
+            if blk is None or _snapshot_block(blk) != pending["before_snapshots"].get(bid):
+                _reject(pending["page_name"])
+                return
+        base_path = Path(pending["base_path"])
+        try:
+            current_digest = hashlib.sha256(base_path.read_bytes()).hexdigest()
+        except Exception:
+            _reject(pending["page_name"])
+            return
+        if current_digest != pending["base_digest"]:
+            _reject(pending["page_name"])
+            return
+        if int(pending["mode"]) > 1 and pending["mask_before_array"] is not None:
+            current_mask = self._page_mask_numpy(page)
+            if (
+                current_mask is None
+                or current_mask.shape != pending["mask_before_array"].shape
+                or not np.array_equal(current_mask, pending["mask_before_array"])
+            ):
+                _reject(pending["page_name"])
+                return
+
+        text_entries: list[tuple] = []
+        for item in data.get("blocks") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                bid = int(item.get("id", -1))
+            except (TypeError, ValueError):
+                continue
+            before = pending["before_snapshots"].get(bid)
+            if before is None:
+                continue
+            after = copy.deepcopy(before)
+            if item.get("source_lines") is not None:
+                after["source_lines"] = _as_str_list(item.get("source_lines"))
+            if item.get("translation") is not None:
+                after["translation"] = str(item.get("translation") or "")
+            if item.get("clear_rich_text"):
+                after["rich_text"] = ""
+            if before != after:
+                text_entries.append((pending["page_name"], bid, before, after))
+
+        patches = data.get("inpaint_patches") or []
+        inpaint_applied = False
+        inpaint_command = None
+        if int(pending["mode"]) > 1 and isinstance(patches, list) and patches:
+            base_image = self._read_image_auto(pending["base_path"])
+            base_array = self._qimage_rgba_array(base_image)
+            if base_array is not None:
+                height, width = base_array.shape[:2]
+                if pending["mask_before_array"] is not None:
+                    mask_array = pending["mask_before_array"].copy()
+                else:
+                    mask_array = np.zeros((height, width), dtype=np.uint8)
+                changed = False
+                for item in patches:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        rx1, ry1, rx2, ry2 = (
+                            int(round(float(v)))
+                            for v in list(item.get("rect") or [])[:4]
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    rx1 = max(0, min(width, rx1))
+                    ry1 = max(0, min(height, ry1))
+                    rx2 = max(0, min(width, rx2))
+                    ry2 = max(0, min(height, ry2))
+                    if rx2 <= rx1 or ry2 <= ry1:
+                        continue
+                    try:
+                        patch_bytes = base64.b64decode(
+                            str(item.get("image_png_b64") or "")
+                        )
+                    except Exception:
+                        continue
+                    patch_image = QImage()
+                    if not patch_image.loadFromData(patch_bytes, "PNG"):
+                        continue
+                    patch_array = self._qimage_rgba_array(patch_image)
+                    if (
+                        patch_array is None
+                        or patch_array.shape[:2] != (ry2 - ry1, rx2 - rx1)
+                    ):
+                        continue
+                    base_array[ry1:ry2, rx1:rx2] = patch_array
+                    try:
+                        mask_bytes = base64.b64decode(
+                            str(item.get("mask_png_b64") or "")
+                        )
+                    except Exception:
+                        mask_bytes = b""
+                    if mask_bytes:
+                        mask_image = QImage()
+                        if mask_image.loadFromData(mask_bytes, "PNG"):
+                            mask_patch = self._qimage_gray_array(mask_image)
+                            if (
+                                mask_patch is not None
+                                and mask_patch.shape[:2] == (ry2 - ry1, rx2 - rx1)
+                            ):
+                                mask_array[ry1:ry2, rx1:rx2] = mask_patch
+                    changed = True
+                if changed:
+                    after_image = self._array_to_rgba_qimage(base_array)
+                    after_bytes = self._qimage_to_png_bytes(after_image)
+                    if after_bytes:
+                        target_rel = f"inpainted/{Path(page.name).stem}.png"
+                        target = Path(self._directory) / target_rel
+                        before_bytes = (
+                            target.read_bytes() if target.is_file() else None
+                        )
+                        before_base = str(
+                            page.base_path or page.original_path
+                        )
+                        mask_after_image = self._array_to_gray_qimage(mask_array)
+                        inpaint_command = _InpaintCommand(
+                            "inpaint",
+                            [
+                                (
+                                    page.name,
+                                    before_bytes,
+                                    after_bytes,
+                                    before_base,
+                                    str(target),
+                                    target_rel,
+                                )
+                            ],
+                            label=self._block_task_label(),
+                            mask_page_name=page.name,
+                            mask_before=pending["mask_before_image"],
+                            mask_after=mask_after_image,
+                            text_entries=text_entries,
+                        )
+                        inpaint_applied = True
+
+        if inpaint_command is not None and inpaint_applied:
+            self._push_undo_command(inpaint_command)
+            self._apply_inpaint_command(inpaint_command, use_before=False)
+            if int(pending["mode"]) == 3:
+                self._set_status(
+                    QCoreApplication.translate("UndoCommand", "Run Pipeline")
+                )
+            else:
+                self._set_status(
+                    QCoreApplication.translate("PipelineTasks", "Task finished")
+                )
+            return
+
+        if text_entries:
+            command = _TextCommand(
+                "pipeline",
+                text_entries,
+                label=self._block_task_label(),
+            )
+            self._push_undo_command(command)
+            self._apply_text_entries(command, use_before=False)
+        self._set_status(
+            QCoreApplication.translate("PipelineTasks", "Task finished")
+        )
 
     # ── project loading ───────────────────────────────────────
 
@@ -2569,6 +3211,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._pages = pages
         self._page_index = -1
         self._selected.clear()
+        self._selected_transform_index = -1
         self._save_state = ""
         self._search_query = ""
         self._search_results = []
@@ -2585,6 +3228,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._palette_message = ""
         self._color_sample_mode = False
         self._color_sample_message = ""
+        self._align_mode = False
+        self._align_ghosts = []
+        self.alignModeChanged.emit()
+        self.alignGhostsChanged.emit()
         self._translation_prep_loaded = False
         self._glossary_rows = []
         self._glossary_path = ""
@@ -2675,6 +3322,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
             raw_blk["tags"] = copy.deepcopy(blk.tags)
         if blk.merged or "merged" in raw_blk:
             raw_blk["merged"] = bool(blk.merged)
+        if getattr(blk, "det_model", None):
+            raw_blk["det_model"] = str(blk.det_model)
+        try:
+            detected_size = float(getattr(blk, "_detected_font_size", -1.0) or -1.0)
+        except (TypeError, ValueError):
+            detected_size = -1.0
+        if detected_size > 0:
+            raw_blk["_detected_font_size"] = detected_size
+        source_size = _as_source_font_size(getattr(blk, "_source_font_size", None))
+        if source_size is not None:
+            raw_blk["_source_font_size"] = source_size
         if blk.src_is_vertical is not None and (
             "src_is_vertical" in raw_blk
             or bool(blk.src_is_vertical) != bool(blk.vertical)
@@ -3467,10 +4125,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
     ) -> tuple[bool, float, float]:
         """Return ``(overflows, needed_width, needed_height)`` for a block.
 
-        Used both by overflow-clip rendering (yellow warning border) and by
-        the non-clipping auto-grow preview.  Geometry is estimated from the
-        block's font metrics so the QML process never needs the legacy text
-        engine; caches are invalidated with the text textures.
+        Uses the renderer's own layout measurement (same flow layout, contour
+        and typography as the painted texture), cached until text state edits
+        invalidate the text textures.
         """
         if not (0 <= page_index < len(self._pages)):
             return False, 0.0, 0.0
@@ -3505,63 +4162,28 @@ class MainWindowController(ProjectStylesMixin, QObject):
             result = (False, base_w, base_h)
             self._block_metric_cache[key] = result
             return result
-        import math
-
-        font = QFont(str(blk.font_family or "Microsoft YaHei UI"))
-        font.setPixelSize(max(1, int(round(float(blk.font_size)))))
-        font.setItalic(bool(blk.italic))
-        weight = blk.font_weight
-        if isinstance(weight, int) and weight > 0:
-            font.setWeight(QFont.Weight(min(900, max(1, weight))))
-        elif isinstance(weight, str) and weight.strip().isdigit():
-            font.setWeight(QFont.Weight(min(900, max(1, int(weight.strip())))))
-        metrics = QFontMetricsF(font)
-        size = max(1.0, float(blk.font_size))
-        lines = text.split("\n") or [""]
-        needed_w = base_w
-        needed_h = base_h
-        if bool(blk.vertical):
-            letter_step = size * max(0.5, float(blk.letter_spacing))
-            col_step = size * max(0.8, float(blk.line_spacing)) * 1.1 + size * 0.15
-            max_chars = 0
-            for line in lines:
-                count = sum(1 for ch in line if not ch.isspace())
-                max_chars = max(max_chars, count)
-                if count:
-                    text_w = metrics.horizontalAdvance(line)
-                    # Fallback for fonts where whitespace-free advances are tiny.
-                    text_w = max(text_w, size * count * max(0.5, float(blk.letter_spacing)))
-                    needed_h = max(needed_h, text_w + size * 0.4)
-            needed_w = max(needed_w, len(lines) * col_step + size * 0.3)
-            needed_h = max(needed_h, max_chars * letter_step + size * 0.4)
-        else:
-            line_step = size * max(0.5, float(blk.line_spacing)) * 1.15
-            max_line_w = 0.0
-            total_lines = 0
-            content_w = max(1.0, base_w - size * 0.3)
-            for line in lines:
-                line_w = max(
-                    metrics.horizontalAdvance(line) if line else 0.0,
-                    size * sum(1 for ch in line if not ch.isspace()) * 0.35,
-                )
-                if not line:
-                    total_lines += 1
-                    continue
-                max_line_w = max(max_line_w, line_w)
-                total_lines += max(1, int(math.ceil(line_w / content_w)))
-            needed_w = max(needed_w, max_line_w + size * 0.5)
-            needed_h = max(needed_h, total_lines * line_step + size * 0.35)
-        # Keep pathological estimates bounded to avoid giant textures.
-        max_w = max(base_w * 8.0, base_w + 2048.0)
-        max_h = max(base_h * 8.0, base_h + 2048.0)
-        needed_w = min(max(base_w, needed_w), max_w)
-        needed_h = min(max(base_h, needed_h), max_h)
-        overflows = needed_w > base_w + 0.5 or needed_h > base_h + 0.5
-        result = (overflows, needed_w, needed_h)
+        try:
+            result = measure_block_render_metrics(blk, base_w, base_h)
+        except Exception:
+            result = (False, base_w, base_h)
         if len(self._block_metric_cache) > 4096:
             self._block_metric_cache.clear()
         self._block_metric_cache[key] = result
         return result
+
+    def block_text_padding(self, page_index: int, row: int) -> float:
+        if not (0 <= page_index < len(self._pages)):
+            return 0.0
+        blocks = self._pages[page_index].blocks
+        if not (0 <= row < len(blocks)):
+            return 0.0
+        try:
+            padding = float(block_effect_padding(blocks[row]))
+        except Exception:
+            return 0.0
+        if padding <= 0.0:
+            return 0.0
+        return float(math.ceil(padding))
 
     @Slot()
     def onClipTextOverflowChanged(self) -> None:
@@ -3595,10 +4217,18 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 if overflow:
                     width = max(width, int(render_w + 0.999))
                     height = max(height, int(render_h + 0.999))
-            image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+            pad = int(round(self.block_text_padding(page_index, row)))
+            image = QImage(
+                width + 2 * pad,
+                height + 2 * pad,
+                QImage.Format.Format_ARGB32_Premultiplied,
+            )
             image.fill(Qt.GlobalColor.transparent)
             paint_block_text_image(
-                image, blk, asset_dir=self.projectPath or None
+                image,
+                blk,
+                asset_dir=self.projectPath or None,
+                padding=float(pad),
             )
             self._block_text_cache[key] = image
             self._block_text_cache.move_to_end(key)
@@ -3609,13 +4239,16 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _select_page(self, index: int, force: bool = False) -> None:
         if not self._pages:
             return
+        self._reset_bubble_edit()
         index = max(0, min(len(self._pages) - 1, int(index)))
         if not force and index == self._page_index:
             return
         page = self._pages[index]
         self._page_index = index
         self._page_serial += 1
+        self._last_mask_paint = None
         self._selected.clear()
+        self._selected_transform_index = -1
         self._page_width = page.width
         self._page_height = page.height
         self._mask_revision += 1
@@ -3647,11 +4280,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.selectedBlockCountChanged.emit()
         self.textPanelChanged.emit()
         self.maskChanged.emit()
+        if self._align_mode:
+            if self._align_ghosts:
+                self._align_ghosts = []
+                self.alignGhostsChanged.emit()
+            self.alignPageRefreshed.emit()
         if self._search_query and self._search_scope == "page":
             self._search_results = self._compute_search(self._search_query)
             self._search_revision += 1
             self.searchChanged.emit()
         self.repaintRequested.emit()
+        self.bubbleEditChanged.emit()
 
     @Slot(int)
     def selectPage(self, index: int) -> None:
@@ -3926,6 +4565,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(bool)
     def setPaintMode(self, enabled: bool) -> None:
         enabled = bool(enabled)
+        self._reset_bubble_edit()
         if enabled:
             self._paint_mode = True
             self._text_edit_mode = False
@@ -3945,6 +4585,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(bool)
     def setTextEditMode(self, enabled: bool) -> None:
         enabled = bool(enabled)
+        self._reset_bubble_edit()
         if enabled:
             self._text_edit_mode = True
             self._paint_mode = False
@@ -3984,6 +4625,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(bool)
     def setRedetectMode(self, enabled: bool) -> None:
         enabled = bool(enabled)
+        self._reset_bubble_edit()
         if enabled and not self._text_edit_mode:
             return
         if enabled == self._redetect_mode:
@@ -4458,16 +5100,52 @@ class MainWindowController(ProjectStylesMixin, QObject):
         except Exception:
             return []
 
-    @Slot(str, result="QVariantList")
-    def moduleOptions(self, kind: str) -> list[str]:
+    def _module_option_data(self, kind: str):
+        from .settings_common import (
+            module_dependency_notes,
+            module_option_groups,
+            module_registry,
+            module_separator_index,
+        )
+
         kind = str(kind)
         options = self._registry_module_options(kind)
         current = self._module_value(kind)
         if not options and current:
             options = [current]
         if current and current not in options:
-            options.insert(0, current)
-        return options
+            options = list(options) + [current]
+        notes = module_dependency_notes(module_registry(kind))
+        skip, normal, dep = module_option_groups(options, notes)
+        ordered = skip + normal + dep
+        return ordered, notes, module_separator_index(ordered, notes)
+
+    @Slot(str, result="QVariantList")
+    def moduleOptions(self, kind: str) -> list[str]:
+        ordered, _notes, _separator = self._module_option_data(kind)
+        return ordered
+
+    @Slot(str, result="QVariantList")
+    def moduleOptionTooltips(self, kind: str) -> list[str]:
+        ordered, notes, _separator = self._module_option_data(kind)
+        return [str(notes.get(name) or "") for name in ordered]
+
+    @Slot(str, result="QVariantList")
+    def moduleOptionSeparatorIndexes(self, kind: str) -> list[int]:
+        _ordered, _notes, separator = self._module_option_data(kind)
+        return [separator] if separator >= 0 else []
+
+    @Slot(str, result="QVariantList")
+    def moduleOptionRows(self, kind: str) -> list[dict]:
+        ordered, notes, separator = self._module_option_data(kind)
+        return [
+            {
+                "name": name,
+                "tooltip": str(notes.get(name) or ""),
+                "separatorBefore": index == separator,
+            }
+            for index, name in enumerate(ordered)
+        ]
 
     def _module_value(self, kind: str) -> str:
         if kind == "textdetector":
@@ -4571,10 +5249,29 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(str)
     def setDisplayLang(self, lang: str) -> None:
         lang = str(lang)
-        if lang == self._display_lang:
-            return
-        self._display_lang = lang
-        self.displayLangChanged.emit()
+        changed = False
+        if lang != self._display_lang:
+            self._display_lang = lang
+            self.displayLangChanged.emit()
+            changed = True
+        if lang != str(getattr(pcfg, "display_lang", "English")):
+            pcfg.display_lang = lang
+            if self._persist:
+                try:
+                    save_config()
+                except Exception as exc:
+                    self._error = str(exc)
+            changed = True
+        if changed:
+            message = (
+                QCoreApplication.translate(
+                    "MainWindow", "Restart to apply changes? \n"
+                )
+                .replace("\n", "")
+                .replace("\\n", "")
+                .strip()
+            )
+            self._set_status(message)
 
     @Slot(result="QVariantList")
     def recentProjects(self) -> list[str]:
@@ -4977,6 +5674,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.blocksChanged.emit()
         self.repaintRequested.emit()
         self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
         self._refresh_search_after_edit()
 
     def _apply_selected(self, mutator) -> bool:
@@ -5196,17 +5894,40 @@ class MainWindowController(ProjectStylesMixin, QObject):
         fmt = self._active_format_target()
         return fmt.font_family if fmt is not None else "Microsoft YaHei UI"
 
+    @Property(int, notify=fontFamilyOptionsChanged)
+    def fontFamilyOptionsRevision(self) -> int:
+        return self._font_family_options_revision
+
+    def attach_font_controller(self, fonts) -> None:
+        """Re-filter font options whenever exclusions/simplifications apply."""
+        self._fonts_controller = fonts
+        if fonts is not None and hasattr(fonts, "fontExclusionChanged"):
+            fonts.fontExclusionChanged.connect(self.refreshFontFamilyOptions)
+
+    @Slot()
+    def refreshFontFamilyOptions(self) -> None:
+        self._font_family_options = None
+        self._font_family_options_revision += 1
+        self.fontFamilyOptionsChanged.emit()
+
+    def _base_font_families(self) -> list[str]:
+        if self._font_family_options is not None:
+            return self._font_family_options
+        ensure_font_table()
+        if shared.ALL_FONT_FAMILIES:
+            options = list(shared.get_filtered_font_list(pcfg.excluded_fonts))
+        else:
+            excluded = set(pcfg.excluded_fonts or [])
+            excluded.update(pcfg.simplified_font_map or {})
+            options = [f for f in _DEFAULT_FONT_FAMILIES if f not in excluded]
+            if not options:
+                options = list(_DEFAULT_FONT_FAMILIES)
+        self._font_family_options = options
+        return options
+
     @Slot(result="QVariantList")
     def fontFamilyOptions(self) -> list[str]:
-        families = [
-            "Microsoft YaHei UI",
-            "Microsoft YaHei",
-            "SimSun",
-            "SimHei",
-            "KaiTi",
-            "Arial",
-            "Times New Roman",
-        ]
+        families = list(self._base_font_families())
         current = self.selectedFontFamily
         if current and current not in families:
             families.insert(0, current)
@@ -6357,16 +7078,92 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
         return self._apply_selected(mutate)
 
+    def _active_transform_index(self, blk: BlockRecord) -> int:
+        index = int(self._selected_transform_index)
+        if index < 0 or index >= len(blk.text_transform):
+            return -1
+        return index
+
     def _selected_grid_index(self, blk: BlockRecord) -> int:
+        active = int(self._selected_transform_index)
+        if active >= 0:
+            transforms = blk.text_transform
+            if active >= len(transforms):
+                return -1
+            transform = transforms[active]
+            if str(getattr(transform, "transform_type", "")) == "grid":
+                return active
+            return -1
         for index, transform in enumerate(blk.text_transform):
             if str(getattr(transform, "transform_type", "")) == "grid":
                 return index
         return -1
 
     @Property(int, notify=textPanelChanged)
+    def selectedTransformIndex(self) -> int:
+        blk = self._primary_block()
+        if blk is None:
+            return -1
+        return self._active_transform_index(blk)
+
+    @Slot(int)
+    def selectTransform(self, index: int) -> None:
+        blk = self._primary_block()
+        if blk is None:
+            target = -1
+        else:
+            target = int(index)
+            if not (0 <= target < len(blk.text_transform)):
+                target = -1
+        if target == self._selected_transform_index:
+            return
+        self._selected_transform_index = target
+        self.textPanelChanged.emit()
+
+    @Property(int, notify=textPanelChanged)
     def selectedGridTransformIndex(self) -> int:
         blk = self._primary_block()
         return self._selected_grid_index(blk) if blk is not None else -1
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def selectedGridMeshLines(self) -> list[list[list[float]]]:
+        blk = self._primary_block()
+        if blk is None:
+            return []
+        index = self._selected_grid_index(blk)
+        if index < 0:
+            return []
+        try:
+            from .block_format_transform import grid_mesh_polylines
+
+            return grid_mesh_polylines(blk.text_transform[index])
+        except Exception:
+            return []
+
+    @Slot("QVariantList", result="QVariantList")
+    def gridMeshLinesForPoints(self, points) -> list[list[list[float]]]:
+        parsed = self._parse_grid_points(points)
+        blk = self._primary_block()
+        if not parsed or blk is None:
+            return []
+        index = self._selected_grid_index(blk)
+        if index < 0:
+            return []
+        transform = blk.text_transform[index]
+        try:
+            from .block_format_transform import grid_mesh_polylines
+            from utils.fontformat import GridTextTransform
+
+            normalized = transform.normalized()
+            preview = GridTextTransform(
+                normalized.horizontal_divisions,
+                normalized.vertical_divisions,
+                normalized.interpolation,
+                parsed,
+            )
+            return grid_mesh_polylines(preview)
+        except Exception:
+            return []
 
     @Property("QVariantList", notify=textPanelChanged)
     def selectedGridControlPoints(self) -> list[list[float]]:
@@ -6717,6 +7514,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(bool, result=bool)
     def setSelectedBubbleLayout(self, enabled: bool) -> bool:
         value = bool(enabled)
+        if not value:
+            self._reset_bubble_edit()
 
         def mutate(blk: BlockRecord) -> bool:
             if value and blk.bubble_shape is None:
@@ -6730,6 +7529,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(result=bool)
     def clearSelectedBubbleShape(self) -> bool:
+        self._reset_bubble_edit()
+
         def mutate(blk: BlockRecord) -> bool:
             if blk.bubble_shape is None and not blk.bubble_layout and blk.bubble_group is None:
                 return False
@@ -6739,6 +7540,770 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return True
 
         return self._apply_selected(mutate)
+
+    # ── direct bubble anchor / tangent editing ────────────────
+
+    def _bubble_block(self) -> BlockRecord | None:
+        if len(self._selected) != 1:
+            return None
+        if (
+            not self._text_edit_mode
+            or self._paint_mode
+            or self._redetect_mode
+            or self._align_mode
+            or self._color_sample_mode
+            or self._inline_editing
+            or self._inpaint_busy
+        ):
+            return None
+        blk = self._primary_block()
+        if blk is None or blk.bubble_shape is None or not blk.bubble_layout:
+            return None
+        if self._selected_grid_index(blk) >= 0:
+            return None
+        return blk
+
+    @staticmethod
+    def _bubble_rect(blk: BlockRecord) -> tuple[float, float, float, float]:
+        rect = blk.rect()
+        return (rect.x(), rect.y(), rect.width(), rect.height())
+
+    def _bubble_selected_indices(self, blk: BlockRecord | None) -> set[int]:
+        if blk is None or blk.bubble_shape is None:
+            self._bubble_anchor_selection.clear()
+            return set()
+        self._bubble_anchor_selection.intersection_update(
+            range(len(blk.bubble_shape.nodes))
+        )
+        return set(self._bubble_anchor_selection)
+
+    def _bubble_state_from_nodes(
+        self, nodes: list[list[float]], session: dict
+    ):
+        result = bubble_geom.state_from_nodes(
+            nodes, session["rect"], session["angle"]
+        )
+        if result is None:
+            return None
+        frame, normalized = result
+        try:
+            shape = BubbleShape(frame, normalized)
+        except ValueError:
+            return None
+        return shape, True, frame
+
+    def _bubble_apply_shape(self, blk: BlockRecord, shape, frame) -> None:
+        blk.bubble_shape = shape
+        blk.bubble_layout = True
+        x, y, width, height = frame
+        blk.xyxy = [x, y, x + width, y + height]
+
+    @staticmethod
+    def _bubble_restore_session(blk: BlockRecord, session: dict) -> None:
+        _restore_block_snapshot(blk, session["before_snapshot"])
+        blk.xyxy = list(session["before_xyxy"])
+
+    def _bubble_notify_preview(self, blk: BlockRecord, *, shape_changed: bool) -> None:
+        if shape_changed:
+            self._invalidate_text_texture()
+        self._blocks_model.notify_block(blk)
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
+
+    def _bubble_capture(self, blk: BlockRecord | None) -> dict | None:
+        if blk is None or blk.bubble_shape is None or not blk.bubble_layout:
+            return None
+        rect = self._bubble_rect(blk)
+        before_shape = blk.bubble_shape
+        before_state = (before_shape, True, rect)
+        return {
+            "page_name": self._current_page_name(),
+            "bid": blk.bid,
+            "before_snapshot": _snapshot_block(blk),
+            "before_xyxy": list(blk.xyxy[:4]),
+            "rect": rect,
+            "angle": float(blk.angle or 0.0),
+            "nodes": bubble_geom.expand_nodes(
+                before_shape.nodes, rect[2], rect[3]
+            ),
+            "before_state": before_state,
+            "after": before_state,
+        }
+
+    def _bubble_commit_session(self, blk: BlockRecord, session: dict) -> bool:
+        before_snapshot = session["before_snapshot"]
+        after_snapshot = _snapshot_block(blk)
+        before_xyxy = session["before_xyxy"]
+        after_xyxy = [float(v) for v in blk.xyxy[:4]]
+        entries: list[tuple[str, int, dict, dict]] = []
+        if before_snapshot != after_snapshot:
+            entries.append(
+                (session["page_name"], session["bid"], before_snapshot, after_snapshot)
+            )
+        geometry: list[tuple[str, int, list[float], list[float]]] = []
+        if any(abs(a - b) > 1e-9 for a, b in zip(before_xyxy, after_xyxy)):
+            geometry.append(
+                (session["page_name"], session["bid"], before_xyxy, after_xyxy)
+            )
+        if not entries and not geometry:
+            return False
+        self._push_undo_command(
+            _TextCommand(
+                "bubble",
+                entries,
+                geometry=geometry,
+                label=QCoreApplication.translate("UndoCommand", "Bubble Shape"),
+            )
+        )
+        self._after_blocks_edited([blk])
+        return True
+
+    def _bubble_commit_nodes(
+        self, blk: BlockRecord, session: dict, nodes: list[list[float]]
+    ) -> bool:
+        if nodes == session["nodes"]:
+            return False
+        state = self._bubble_state_from_nodes(nodes, session)
+        if state is None:
+            return False
+        session["after"] = state
+        shape, _enabled, frame = state
+        self._bubble_apply_shape(blk, shape, frame)
+        return self._bubble_commit_session(blk, session)
+
+    def _bubble_cancel_drag(self, *, notify: bool = True) -> bool:
+        session = self._bubble_drag
+        if session is None:
+            return False
+        self._bubble_drag = None
+        blk = self._find_block(session["bid"])
+        if blk is not None:
+            snapshot = session["before_snapshot"]
+            diverged = (
+                blk.bubble_shape != snapshot.get("bubble_shape")
+                or blk.bubble_layout != snapshot.get("bubble_layout")
+                or abs(float(blk.angle or 0.0) - float(snapshot.get("angle", 0.0))) > 1e-9
+                or list(blk.xyxy[:4]) != session["before_xyxy"]
+            )
+            self._bubble_restore_session(blk, session)
+            if notify and diverged:
+                self._bubble_notify_preview(blk, shape_changed=True)
+        return True
+
+    def _bubble_cancel_rotation(self, *, notify: bool = True) -> bool:
+        session = self._bubble_rotation
+        if session is None:
+            return False
+        self._bubble_rotation = None
+        blk = self._find_block(session["bid"])
+        if blk is not None:
+            original = float(session["original_angle"])
+            diverged = abs(float(blk.angle or 0.0) - original) > 1e-9
+            blk.angle = original
+            if notify and diverged:
+                self._bubble_notify_preview(blk, shape_changed=False)
+        return True
+
+    def _reset_bubble_edit(self) -> None:
+        had_drag = self._bubble_drag is not None
+        had_rotation = self._bubble_rotation is not None
+        had_focus = bool(self._bubble_focus or self._bubble_anchor_selection)
+        if had_drag:
+            self._bubble_cancel_drag(notify=True)
+        if had_rotation:
+            self._bubble_cancel_rotation(notify=True)
+        self._bubble_anchor_selection.clear()
+        self._bubble_focus = False
+        if had_drag or had_rotation or had_focus:
+            self.bubbleEditChanged.emit()
+
+    def _bubble_select_anchor(
+        self, blk: BlockRecord, index: int, extend: bool
+    ) -> None:
+        count = len(blk.bubble_shape.nodes)
+        if not 0 <= index < count:
+            return
+        if extend:
+            self._bubble_anchor_selection.symmetric_difference_update({index})
+        elif index not in self._bubble_anchor_selection:
+            self._bubble_anchor_selection = {index}
+        self._bubble_focus = True
+
+    @Property("QVariantList", notify=bubbleEditChanged)
+    def selectedBubbleAnchors(self) -> list[int]:
+        blk = self._bubble_block()
+        if blk is None:
+            return []
+        return sorted(self._bubble_selected_indices(blk))
+
+    @Property("QVariant", notify=bubbleEditChanged)
+    def selectedBubbleEditData(self):
+        blk = self._bubble_block()
+        if blk is None or blk.bubble_shape is None:
+            return None
+        rect = self._bubble_rect(blk)
+        angle = float(blk.angle or 0.0)
+        shape = blk.bubble_shape
+        selected = self._bubble_selected_indices(blk)
+        anchors: list[list[float]] = []
+        in_handles: list[list[float]] = []
+        out_handles: list[list[float]] = []
+        in_visible: list[bool] = []
+        out_visible: list[bool] = []
+        selected_flags: list[bool] = []
+        width, height = rect[2], rect[3]
+        for index, node in enumerate(shape.nodes):
+            local = (
+                node[0] * width,
+                node[1] * height,
+                node[2] * width,
+                node[3] * height,
+                node[4] * width,
+                node[5] * height,
+            )
+            anchor_x, anchor_y = bubble_geom.local_to_page(
+                rect, angle, local[0], local[1]
+            )
+            in_x, in_y = bubble_geom.local_to_page(rect, angle, local[2], local[3])
+            out_x, out_y = bubble_geom.local_to_page(rect, angle, local[4], local[5])
+            anchors.append([anchor_x, anchor_y])
+            in_handles.append([in_x, in_y])
+            out_handles.append([out_x, out_y])
+            is_selected = index in selected
+            selected_flags.append(is_selected)
+            in_visible.append(bool(is_selected and node[2:4] != node[:2]))
+            out_visible.append(bool(is_selected and node[4:6] != node[:2]))
+        base_x, base_y = bubble_geom.top_center_base(
+            bubble_geom.expand_nodes(shape.nodes, width, height)
+        )
+        base_page = bubble_geom.local_to_page(rect, angle, base_x, base_y)
+        return {
+            "active": True,
+            "blockId": blk.bid,
+            "angle": angle,
+            "nodeCount": len(shape.nodes),
+            "selected": sorted(selected),
+            "selectedFlags": selected_flags,
+            "anchors": anchors,
+            "inHandles": in_handles,
+            "outHandles": out_handles,
+            "inVisible": in_visible,
+            "outVisible": out_visible,
+            "rotationBase": [base_page[0], base_page[1]],
+            "dragging": self._bubble_drag is not None,
+            "rotating": self._bubble_rotation is not None,
+            "canAddAnchor": len(shape.nodes) < 64,
+            "canDeleteSelected": bool(selected)
+            and len(shape.nodes) - len(selected) >= 3,
+        }
+
+    def _bubble_clear_text_focus(self) -> None:
+        window = self._window
+        if window is None:
+            return
+        try:
+            focus = window.activeFocusItem()
+        except Exception:
+            return
+        if focus is None:
+            return
+        try:
+            cls = focus.metaObject().className()
+        except Exception:
+            cls = type(focus).__name__
+        if not any(
+            token in cls
+            for token in ("TextInput", "TextEdit", "TextField", "TextArea")
+        ):
+            return
+        try:
+            focus.setFocus(False)
+        except Exception:
+            try:
+                focus.clearFocus()
+            except Exception:
+                pass
+
+    @Slot(int, bool)
+    def bubbleEditSelectAnchor(self, index: int, extend: bool) -> None:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None:
+            return
+        self._bubble_selected_indices(blk)
+        self._bubble_select_anchor(blk, int(index), bool(extend))
+        self.bubbleEditChanged.emit()
+
+    @Slot()
+    def bubbleEditClearSelection(self) -> None:
+        blk = self._bubble_block()
+        if blk is None:
+            return
+        if not self._bubble_anchor_selection and self._bubble_focus:
+            return
+        self._bubble_anchor_selection.clear()
+        self._bubble_focus = True
+        self.bubbleEditChanged.emit()
+
+    @Slot(int, int, float, float, bool, bool, result=bool)
+    def bubbleEditPress(
+        self,
+        index: int,
+        part: int,
+        page_x: float,
+        page_y: float,
+        shift: bool,
+        alt: bool,
+    ) -> bool:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None:
+            return False
+        index = int(index)
+        part = int(part)
+        if part not in (0, 1, 2) or not 0 <= index < len(blk.bubble_shape.nodes):
+            return False
+        self._bubble_cancel_drag(notify=True)
+        self._bubble_cancel_rotation(notify=True)
+        self._bubble_selected_indices(blk)
+        self._bubble_select_anchor(blk, index, bool(part == 0 and shift))
+        if part == 0 and index not in self._bubble_anchor_selection:
+            self.bubbleEditChanged.emit()
+            return False
+        session = self._bubble_capture(blk)
+        if session is None:
+            return False
+        local_x, local_y = bubble_geom.page_to_local(
+            session["rect"], session["angle"], float(page_x), float(page_y)
+        )
+        session.update(
+            {
+                "drag_index": index,
+                "drag_part": part,
+                "drag_start": (local_x, local_y),
+                "pull_handles": bool(part == 0 and alt),
+                "smooth": bool(
+                    bubble_geom.is_smooth(blk.bubble_shape.nodes[index])
+                ),
+            }
+        )
+        self._bubble_drag = session
+        self._bubble_focus = True
+        self.bubbleEditChanged.emit()
+        return True
+
+    @Slot(float, float, bool, bool, result=bool)
+    def bubbleEditMove(
+        self, page_x: float, page_y: float, shift: bool, alt: bool
+    ) -> bool:
+        session = self._bubble_drag
+        if session is None:
+            return False
+        blk = self._find_block(session["bid"])
+        if blk is None:
+            return False
+        local_x, local_y = bubble_geom.page_to_local(
+            session["rect"], session["angle"], float(page_x), float(page_y)
+        )
+        delta = (
+            local_x - session["drag_start"][0],
+            local_y - session["drag_start"][1],
+        )
+        if session["drag_part"] == 0:
+            nodes = bubble_geom.drag_anchors(
+                session["nodes"],
+                self._bubble_selected_indices(blk),
+                delta,
+                bool(shift),
+            )
+        else:
+            nodes = bubble_geom.drag_handle(
+                session["nodes"],
+                session["drag_index"],
+                session["drag_part"],
+                delta,
+                shift=bool(shift),
+                pull_handles=bool(session["pull_handles"]),
+                smooth=bool(session["smooth"]),
+                alt=bool(alt),
+            )
+        if nodes == session["nodes"]:
+            state = session["before_state"]
+        else:
+            state = self._bubble_state_from_nodes(nodes, session)
+        if state is None or state == session["after"]:
+            return False
+        session["after"] = state
+        shape, _enabled, frame = state
+        self._bubble_apply_shape(blk, shape, frame)
+        self._bubble_notify_preview(blk, shape_changed=True)
+        return True
+
+    @Slot(result=bool)
+    def bubbleEditRelease(self) -> bool:
+        session = self._bubble_drag
+        if session is None:
+            return False
+        self._bubble_drag = None
+        blk = self._find_block(session["bid"])
+        committed = False
+        if blk is not None:
+            if session["after"] == session["before_state"]:
+                snapshot = session["before_snapshot"]
+                diverged = (
+                    blk.bubble_shape != snapshot.get("bubble_shape")
+                    or blk.bubble_layout != snapshot.get("bubble_layout")
+                    or abs(float(blk.angle or 0.0) - float(snapshot.get("angle", 0.0))) > 1e-9
+                    or list(blk.xyxy[:4]) != session["before_xyxy"]
+                )
+                if diverged:
+                    self._bubble_restore_session(blk, session)
+                    self._bubble_notify_preview(blk, shape_changed=True)
+            else:
+                committed = self._bubble_commit_session(blk, session)
+        self.bubbleEditChanged.emit()
+        return committed
+
+    @Slot(result=bool)
+    def bubbleEditCancel(self) -> bool:
+        changed = False
+        if self._bubble_drag is not None:
+            changed = self._bubble_cancel_drag(notify=True) or changed
+        if self._bubble_rotation is not None:
+            changed = self._bubble_cancel_rotation(notify=True) or changed
+        if changed:
+            self.bubbleEditChanged.emit()
+        return changed
+
+    @Slot(int, result=bool)
+    def bubbleEditDoubleClickAnchor(self, index: int) -> bool:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None:
+            return False
+        index = int(index)
+        if not 0 <= index < len(blk.bubble_shape.nodes):
+            return False
+        self._bubble_cancel_drag(notify=True)
+        self._bubble_selected_indices(blk)
+        self._bubble_select_anchor(blk, index, False)
+        smooth = not bubble_geom.is_smooth(blk.bubble_shape.nodes[index])
+        session = self._bubble_capture(blk)
+        if session is None:
+            return False
+        selected = self._bubble_selected_indices(blk)
+        nodes = bubble_geom.convert_nodes(session["nodes"], selected, bool(smooth))
+        return self._bubble_commit_nodes(blk, session, nodes)
+
+    @Slot(bool, result=bool)
+    def bubbleEditConvertSelected(self, smooth: bool) -> bool:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None:
+            return False
+        self._bubble_cancel_drag(notify=True)
+        selected = self._bubble_selected_indices(blk)
+        if not selected:
+            return False
+        session = self._bubble_capture(blk)
+        if session is None:
+            return False
+        nodes = bubble_geom.convert_nodes(session["nodes"], selected, bool(smooth))
+        return self._bubble_commit_nodes(blk, session, nodes)
+
+    @Slot(result=bool)
+    def bubbleEditDeleteSelected(self) -> bool:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None:
+            return False
+        self._bubble_cancel_drag(notify=True)
+        session = self._bubble_capture(blk)
+        if session is None:
+            return False
+        selected = self._bubble_selected_indices(blk)
+        if not selected:
+            return False
+        nodes = bubble_geom.delete_nodes(session["nodes"], selected)
+        if len(nodes) < 3 or len(nodes) == len(session["nodes"]):
+            return False
+        self._bubble_anchor_selection.clear()
+        return self._bubble_commit_nodes(blk, session, nodes)
+
+    @Slot(float, float, result=bool)
+    def bubbleEditInsertAt(self, page_x: float, page_y: float) -> bool:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None or blk.bubble_shape is None:
+            return False
+        if len(blk.bubble_shape.nodes) >= 64:
+            return False
+        self._bubble_cancel_drag(notify=True)
+        session = self._bubble_capture(blk)
+        if session is None:
+            return False
+        local_x, local_y = bubble_geom.page_to_local(
+            session["rect"], session["angle"], float(page_x), float(page_y)
+        )
+        index, t, _distance = bubble_geom.insert_anchor_params(
+            session["nodes"], (local_x, local_y)
+        )
+        t = max(1e-6, min(1.0 - 1e-6, float(t)))
+        try:
+            split_nodes = bubble_geom.split_segment(
+                blk.bubble_shape.nodes, index, t
+            )
+            new_shape = BubbleShape(
+                blk.bubble_shape.frame,
+                tuple(tuple(node) for node in split_nodes),
+            )
+        except ValueError:
+            return False
+        session["after"] = (new_shape, True, session["rect"])
+        blk.bubble_shape = new_shape
+        blk.bubble_layout = True
+        self._bubble_anchor_selection = {index + 1}
+        self._bubble_focus = True
+        self._bubble_commit_session(blk, session)
+        self.bubbleEditChanged.emit()
+        return True
+
+    @Slot(float, float, float, result=bool)
+    def bubbleEditCurveHit(self, page_x: float, page_y: float, tolerance: float) -> bool:
+        blk = self._bubble_block()
+        if blk is None or blk.bubble_shape is None:
+            return False
+        rect = self._bubble_rect(blk)
+        angle = float(blk.angle or 0.0)
+        local_x, local_y = bubble_geom.page_to_local(
+            rect, angle, float(page_x), float(page_y)
+        )
+        nodes = bubble_geom.expand_nodes(blk.bubble_shape.nodes, rect[2], rect[3])
+        _index, _t, distance_sq = bubble_geom.insert_anchor_params(
+            nodes, (local_x, local_y)
+        )
+        limit = max(0.0, float(tolerance))
+        return distance_sq <= limit * limit
+
+    @Slot(float, float, float, result=bool)
+    def bubbleEditDoubleClickCurve(
+        self, page_x: float, page_y: float, tolerance: float
+    ) -> bool:
+        if not self.bubbleEditCurveHit(page_x, page_y, tolerance):
+            return False
+        return self.bubbleEditInsertAt(page_x, page_y)
+
+    def _bubble_move_selected(self, dx: float, dy: float, step: int) -> bool:
+        blk = self._bubble_block()
+        if blk is None:
+            return False
+        selected = self._bubble_selected_indices(blk)
+        if not selected:
+            return False
+        self._bubble_cancel_drag(notify=True)
+        session = self._bubble_capture(blk)
+        if session is None:
+            return False
+        nodes = bubble_geom.drag_anchors(
+            session["nodes"], selected, (dx * step, dy * step), False
+        )
+        if nodes == session["nodes"]:
+            return False
+        return self._bubble_commit_nodes(blk, session, nodes)
+
+    @Slot(float, float, result=bool)
+    def bubbleEditRotationPress(self, page_x: float, page_y: float) -> bool:
+        self._bubble_clear_text_focus()
+        blk = self._bubble_block()
+        if blk is None:
+            return False
+        self._bubble_cancel_drag(notify=True)
+        self._bubble_cancel_rotation(notify=True)
+        rect = self._bubble_rect(blk)
+        center = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+        original = float(blk.angle or 0.0)
+        start = bubble_geom.pointer_angle_degrees(
+            center, (float(page_x), float(page_y))
+        )
+        self._bubble_rotation = {
+            "page_name": self._current_page_name(),
+            "bid": blk.bid,
+            "center": center,
+            "original_angle": original,
+            "start_angle": start,
+            "before_snapshot": _snapshot_block(blk),
+            "before_xyxy": list(blk.xyxy[:4]),
+        }
+        self._bubble_focus = True
+        self.bubbleEditChanged.emit()
+        return True
+
+    @Slot(float, float, result=bool)
+    def bubbleEditRotationMove(self, page_x: float, page_y: float) -> bool:
+        session = self._bubble_rotation
+        if session is None:
+            return False
+        blk = self._find_block(session["bid"])
+        if blk is None:
+            return False
+        pointer = bubble_geom.pointer_angle_degrees(
+            session["center"], (float(page_x), float(page_y))
+        )
+        current = float(blk.angle or 0.0)
+        preview = bubble_geom.rotation_preview_angle(
+            float(session["original_angle"]),
+            float(session["start_angle"]),
+            pointer,
+            current,
+        )
+        if abs(preview - current) < 1e-9:
+            return False
+        blk.angle = float(preview)
+        self._blocks_model.notify_block(blk)
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def bubbleEditRotationRelease(self) -> bool:
+        session = self._bubble_rotation
+        if session is None:
+            return False
+        self._bubble_rotation = None
+        blk = self._find_block(session["bid"])
+        committed = False
+        if blk is not None:
+            original = float(session["original_angle"])
+            current = float(blk.angle or 0.0)
+            changed = not math.isclose(
+                math.remainder(current - original, 360.0), 0.0, abs_tol=1e-9
+            )
+            if changed:
+                after_snapshot = _snapshot_block(blk)
+                entries = [
+                    (
+                        session["page_name"],
+                        session["bid"],
+                        session["before_snapshot"],
+                        after_snapshot,
+                    )
+                ]
+                self._push_undo_command(
+                    _TextCommand(
+                        "bubble",
+                        entries,
+                        label=QCoreApplication.translate("UndoCommand", "Rotate"),
+                    )
+                )
+                self._after_blocks_edited([blk])
+                committed = True
+            else:
+                blk.angle = original
+                self._blocks_model.notify_block(blk)
+                self.blocksChanged.emit()
+                self.repaintRequested.emit()
+                self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
+        return committed
+
+    def _bubble_key_context(self, watched):
+        blk = self._bubble_block()
+        if blk is None:
+            return None
+        if self._focused_text_input(watched):
+            return None
+        if not self._watched_in_main(watched):
+            return None
+        if self._bubble_drag is None and self._bubble_rotation is None:
+            if not self._bubble_focus and not self._bubble_anchor_selection:
+                return None
+        return blk
+
+    def _bubble_handle_shortcut_override(self, watched, event) -> bool:
+        blk = self._bubble_key_context(watched)
+        if blk is None:
+            return False
+        if self._bubble_drag is not None or self._bubble_rotation is not None:
+            event.accept()
+            return True
+        key = self._event_key_value(event.key())
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        if key in (
+            self._event_key_value(Qt.Key.Key_Escape),
+            self._event_key_value(Qt.Key.Key_Delete),
+            self._event_key_value(Qt.Key.Key_Backspace),
+        ):
+            event.accept()
+            return True
+        if key == self._event_key_value(Qt.Key.Key_A) and ctrl:
+            event.accept()
+            return True
+        if key in (
+            self._event_key_value(Qt.Key.Key_Left),
+            self._event_key_value(Qt.Key.Key_Right),
+            self._event_key_value(Qt.Key.Key_Up),
+            self._event_key_value(Qt.Key.Key_Down),
+        ) and self._bubble_selected_indices(blk):
+            event.accept()
+            return True
+        return False
+
+    def _bubble_handle_keypress(self, watched, event) -> bool:
+        blk = self._bubble_key_context(watched)
+        if blk is None:
+            return False
+        key = self._event_key_value(event.key())
+        mods = event.modifiers()
+        if self._bubble_drag is not None or self._bubble_rotation is not None:
+            if key == self._event_key_value(Qt.Key.Key_Escape):
+                self.bubbleEditCancel()
+            event.accept()
+            return True
+        if key == self._event_key_value(Qt.Key.Key_Escape):
+            self._bubble_anchor_selection.clear()
+            self._bubble_focus = False
+            self.bubbleEditChanged.emit()
+            event.accept()
+            return True
+        if key in (
+            self._event_key_value(Qt.Key.Key_Delete),
+            self._event_key_value(Qt.Key.Key_Backspace),
+        ):
+            if self._bubble_anchor_selection:
+                self.bubbleEditDeleteSelected()
+            event.accept()
+            return True
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        if key == self._event_key_value(Qt.Key.Key_A) and ctrl:
+            self._bubble_anchor_selection = set(
+                range(len(blk.bubble_shape.nodes))
+            )
+            self._bubble_focus = True
+            self.bubbleEditChanged.emit()
+            event.accept()
+            return True
+        directions = {
+            self._event_key_value(Qt.Key.Key_Left): (-1, 0),
+            self._event_key_value(Qt.Key.Key_Right): (1, 0),
+            self._event_key_value(Qt.Key.Key_Up): (0, -1),
+            self._event_key_value(Qt.Key.Key_Down): (0, 1),
+        }
+        if key in directions and self._bubble_anchor_selection:
+            dx, dy = directions[key]
+            step = (
+                10
+                if bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                else 1
+            )
+            self._bubble_move_selected(dx, dy, step)
+            event.accept()
+            return True
+        return False
 
     # ── drawing panel state ───────────────────────────────────
 
@@ -6855,6 +8420,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
         busy = bool(busy)
         if busy == self._inpaint_busy:
             return
+        if busy:
+            self._reset_bubble_edit()
         self._inpaint_busy = busy
         self.inpaintStateChanged.emit()
 
@@ -7259,7 +8826,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             )
 
     @Slot(bool, bool, result=bool)
-    def finishMaskPaint(self, erase: bool, _is_rect: bool) -> bool:
+    def finishMaskPaint(self, erase: bool, is_rect: bool) -> bool:
         """Called after the canvas commits a mask stroke/box (auto-inpaint hook)."""
         if not self._auto_inpaint_enabled or bool(erase):
             return False
@@ -7275,6 +8842,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return False
         if info.get("page_name") != self._current_page_name():
             return False
+        info["is_rect"] = bool(is_rect)
         tool = self._drawing_tool
         if tool == "inpaint":
             mode = "brush"
@@ -7290,7 +8858,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(result=bool)
     def inpaintCurrentMask(self) -> bool:
-        """Manually repair the bounding box of the current page's mask."""
+        """Manually repair the current page's mask / staged rectangle selection."""
         if self._inpaint_busy:
             self._set_status(
                 QCoreApplication.translate(
@@ -7301,6 +8869,19 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if not (self._pages and 0 <= self._page_index < len(self._pages)):
             return False
         page = self._pages[self._page_index]
+        if self._drawing_tool == "rect":
+            info = self._last_mask_paint
+            if (
+                not isinstance(info, dict)
+                or info.get("page_name") != page.name
+                or not isinstance(info.get("rect"), (list, tuple))
+                or info.get("stroke_mask") is None
+            ):
+                self._set_status(
+                    QCoreApplication.translate("DrawingPanel", "No mask to inpaint")
+                )
+                return False
+            return self._trigger_mask_inpaint(info, "rect")
         mask = self._page_mask_numpy(page)
         if mask is None:
             self._set_status(
@@ -7321,9 +8902,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         x1, y1 = int(xs.min()), int(ys.min())
         x2, y2 = int(xs.max()) + 1, int(ys.max()) + 1
         cursor_mask = np.ascontiguousarray(mask[y1:y2, x1:x2])
-        mode = "ai" if self._drawing_tool == "ai" else (
-            "rect" if self._drawing_tool == "rect" else "brush"
-        )
+        mode = "ai" if self._drawing_tool == "ai" else "brush"
         return self._trigger_mask_inpaint(
             {
                 "page_name": page.name,
@@ -7377,7 +8956,26 @@ class MainWindowController(ProjectStylesMixin, QObject):
         x1, y1, x2, y2 = (int(v) for v in list(rect)[:4])
         if x2 <= x1 or y2 <= y1:
             return False
-        mask_image = self._array_to_gray_qimage(stroke_mask)
+        try:
+            import numpy as np
+
+            selection_array = np.ascontiguousarray(np.asarray(stroke_mask, dtype=np.uint8))
+            if selection_array.ndim != 2 or selection_array.shape[:2] != (
+                y2 - y1,
+                x2 - x1,
+            ):
+                return False
+        except Exception:
+            return False
+        try:
+            source_digest = hashlib.sha256(base_path.read_bytes()).hexdigest()
+        except Exception as exc:
+            self._error = str(exc)
+            self._set_status(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+            )
+            return False
+        mask_image = self._array_to_gray_qimage(selection_array)
         mask_bytes = self._qimage_to_png_bytes(mask_image)
         if not mask_bytes:
             self._set_status(
@@ -7393,6 +8991,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
             if mode == "ai"
             else str(getattr(pcfg.module, "inpainter", "") or "")
         )
+        self._inpaint_request_serial += 1
+        request_id = self._inpaint_request_serial
         job = {
             "config_data": config_snapshot,
             "base_image_path": str(base_path),
@@ -7401,18 +9001,40 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "mask_png_b64": base64.b64encode(mask_bytes).decode("ascii"),
             "mode": mode,
             "inpainter": engine_name,
+            "request_id": request_id,
         }
+        page_mask_crop = None
+        page_mask = self._page_mask_numpy(page)
+        if page_mask is None:
+            self._ensure_page_mask(page)
+            page_mask = self._page_mask_numpy(page)
+        if (
+            page_mask is not None
+            and page_mask.shape[0] >= y2
+            and page_mask.shape[1] >= x2
+        ):
+            page_mask_crop = np.ascontiguousarray(
+                page_mask[y1:y2, x1:x2]
+            ).copy()
         before_mask = info.get("before")
         after_mask = info.get("after")
         self._pending_inpaint = {
+            "request_id": request_id,
+            "project_serial": self._project_serial,
+            "page_serial": self._page_serial,
+            "directory": self._directory,
             "page_name": page.name,
             "mode": mode,
             "rect": [x1, y1, x2, y2],
             "base_path": str(base_path),
+            "source_digest": source_digest,
+            "selection_mask": selection_array.copy(),
+            "page_mask_crop": page_mask_crop,
             "mask_command": info.get("command"),
             "mask_before": before_mask.copy() if isinstance(before_mask, QImage) else None,
             "mask_after": after_mask.copy() if isinstance(after_mask, QImage) else None,
         }
+        self._last_mask_paint = None
         self._set_inpaint_busy(True)
         self._set_status(
             QCoreApplication.translate("DrawingPanel", "Inpainting...")
@@ -7433,24 +9055,90 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return True
 
     def _apply_inpaint_result(self, pending: dict, result: dict) -> None:
+        import numpy as np
+
+        pending_request_id = pending.get("request_id")
+        result_request_id = result.get("request_id")
+        if (
+            pending_request_id is not None
+            and result_request_id is not None
+            and result_request_id != pending_request_id
+        ):
+            raise ValueError("Stale inpaint result")
+        pending_page_name = str(pending.get("page_name") or "")
+        result_page_name = result.get("page_name")
+        if result_page_name and str(result_page_name) != pending_page_name:
+            raise ValueError("Inpaint result belongs to another page")
+        pending_mode = pending.get("mode")
+        result_mode = result.get("mode")
+        if result_mode and pending_mode and str(result_mode) != str(pending_mode):
+            raise ValueError("Inpaint result belongs to another tool")
+        if self._project_serial != pending.get("project_serial"):
+            raise ValueError("Project changed while inpainting")
+        if pending.get("directory") != self._directory:
+            raise ValueError("Project changed while inpainting")
+        if self._page_serial != pending.get("page_serial"):
+            raise ValueError("Page changed while inpainting")
+        if self._current_page_name() != pending_page_name:
+            raise ValueError("Page changed while inpainting")
         rect_raw = result.get("rect")
         if not isinstance(rect_raw, (list, tuple)) or len(rect_raw) < 4:
             raise ValueError("Inpaint worker returned no rect")
-        x1, y1, x2, y2 = (int(round(float(v))) for v in list(rect_raw)[:4])
-        if x2 <= x1 or y2 <= y1:
+        rx1, ry1, rx2, ry2 = (
+            int(round(float(v))) for v in list(rect_raw)[:4]
+        )
+        if rx2 <= rx1 or ry2 <= ry1:
             raise ValueError("Inpaint worker returned an empty rect")
+        selection_raw = pending.get("rect")
+        if isinstance(selection_raw, (list, tuple)) and len(selection_raw) >= 4:
+            x1, y1, x2, y2 = (int(v) for v in list(selection_raw)[:4])
+        else:
+            x1, y1, x2, y2 = rx1, ry1, rx2, ry2
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("Inpaint selection is empty")
+        if not (rx1 <= x1 and ry1 <= y1 and rx2 >= x2 and ry2 >= y2):
+            raise ValueError("Inpaint result does not cover the selection")
         crop_b64 = str(result.get("crop_png_b64") or "")
         crop_bytes = base64.b64decode(crop_b64)
         crop = QImage()
         if not crop.loadFromData(crop_bytes, "PNG"):
             raise ValueError("Inpaint worker returned an unreadable crop")
+        if crop.width() != rx2 - rx1 or crop.height() != ry2 - ry1:
+            raise ValueError("Inpaint worker returned an unexpected crop size")
+        if (rx1, ry1, rx2, ry2) != (x1, y1, x2, y2):
+            crop = crop.copy(x1 - rx1, y1 - ry1, x2 - x1, y2 - y1)
         page = next(
-            (p for p in self._pages if p.name == str(pending.get("page_name") or "")),
+            (p for p in self._pages if p.name == pending_page_name),
             None,
         )
         if page is None or not self._directory:
             raise ValueError("Project page is no longer available")
         base_path = Path(page.base_path or page.original_path)
+        if pending.get("base_path") and str(base_path) != str(pending.get("base_path")):
+            raise ValueError("Page image changed while inpainting")
+        source_digest = pending.get("source_digest")
+        if source_digest:
+            try:
+                current_digest = hashlib.sha256(base_path.read_bytes()).hexdigest()
+            except Exception as exc:
+                raise ValueError(f"Failed to read the current page image: {exc}") from exc
+            if current_digest != source_digest:
+                raise ValueError("Page image changed while inpainting")
+        page_mask_snapshot = pending.get("page_mask_crop")
+        if page_mask_snapshot is not None:
+            mask_image = self._ensure_page_mask(page)
+            current_mask = self._qimage_gray_array(mask_image)
+            if (
+                current_mask is None
+                or current_mask.shape[0] < y2
+                or current_mask.shape[1] < x2
+            ):
+                raise ValueError("Selection changed while inpainting")
+            current_crop = current_mask[y1:y2, x1:x2]
+            if current_crop.shape != page_mask_snapshot.shape or not np.array_equal(
+                current_crop, page_mask_snapshot
+            ):
+                raise ValueError("Selection changed while inpainting")
         base_image = QImage(str(base_path))
         if base_image.isNull():
             cached = self.cached_page_image(
@@ -7460,26 +9148,35 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 base_image = cached
         if base_image.isNull():
             raise ValueError("Failed to read the current page image")
+        if x2 > base_image.width() or y2 > base_image.height():
+            raise ValueError("Inpaint selection is outside the page image")
+        base_array = self._qimage_rgba_array(base_image)
+        crop_array = self._qimage_rgba_array(crop)
+        if base_array is None or crop_array is None:
+            raise ValueError("Failed to convert the repaired selection")
+        if crop_array.shape[:2] != (y2 - y1, x2 - x1):
+            raise ValueError("Inpaint worker returned an unexpected crop size")
+        region = base_array[y1:y2, x1:x2].copy()
+        selection_mask = pending.get("selection_mask")
+        if (
+            isinstance(selection_mask, np.ndarray)
+            and selection_mask.shape[:2] == region.shape[:2]
+        ):
+            edit = selection_mask > 127
+            if bool(np.any(edit)):
+                region[edit] = crop_array[edit]
+        else:
+            region[:] = crop_array
+        base_array[y1:y2, x1:x2] = region
+        after_image = self._array_to_rgba_qimage(base_array)
+        after_bytes = self._qimage_to_png_bytes(after_image)
+        if not after_bytes:
+            raise ValueError("Failed to encode the repaired image")
 
         target_rel = f"inpainted/{Path(page.name).stem}.png"
         target = Path(self._directory) / target_rel
         before_bytes = target.read_bytes() if target.is_file() else None
         before_base = str(page.base_path or page.original_path)
-
-        composed = base_image.convertToFormat(QImage.Format.Format_ARGB32)
-        painter = QPainter(composed)
-        try:
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-            painter.drawImage(
-                QRectF(x1, y1, x2 - x1, y2 - y1),
-                crop.convertToFormat(QImage.Format.Format_ARGB32),
-                QRectF(0, 0, crop.width(), crop.height()),
-            )
-        finally:
-            painter.end()
-        after_bytes = self._qimage_to_png_bytes(composed)
-        if not after_bytes:
-            raise ValueError("Failed to encode the repaired image")
 
         mask_command = pending.get("mask_command")
         combine_mask = (
@@ -7758,6 +9455,26 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Property(int, notify=searchChanged)
     def searchResultCount(self) -> int:
         return len(self._search_results)
+
+    @Property(int, notify=searchResultFocusChanged)
+    def searchResultFocusRevision(self) -> int:
+        return self._search_result_focus_revision
+
+    @Property(int, notify=searchResultFocusChanged)
+    def searchResultFocusBlockId(self) -> int:
+        return self._search_result_focus_block
+
+    @Property(str, notify=searchResultFocusChanged)
+    def searchResultFocusField(self) -> str:
+        return self._search_result_focus_field
+
+    @Property(int, notify=searchResultFocusChanged)
+    def searchResultFocusStart(self) -> int:
+        return self._search_result_focus_start
+
+    @Property(int, notify=searchResultFocusChanged)
+    def searchResultFocusEnd(self) -> int:
+        return self._search_result_focus_end
 
     @Property(str, notify=searchChanged)
     def searchScope(self) -> str:
@@ -8125,6 +9842,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                             "translation": translation.replace("\n", " ")[:160],
                             "matchField": field_name,
                             "field": field_name,
+                            "is_src": field_name == "source",
                             "text": display.replace("\n", " "),
                             "start": 0,
                             "end": 0,
@@ -8153,6 +9871,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                                 "translation": translation.replace("\n", " ")[:160],
                                 "matchField": field_name,
                                 "field": field_name,
+                                "is_src": field_name == "source",
                                 "text": field_text.replace("\n", " "),
                                 "start": int(start),
                                 "end": int(end),
@@ -8184,18 +9903,76 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._search_revision += 1
         self.searchChanged.emit()
 
-    @Slot(int, int)
-    def openSearchResult(self, page_index: int, block_id: int) -> bool:
+    @Slot(int, int, result=bool)
+    def openSearchResult(
+        self,
+        page_index: int,
+        block_id: int,
+        field: str | bool = "",
+        start: int = 0,
+        end: int = 0,
+    ) -> bool:
+        return self._open_search_result(
+            page_index, block_id, self._normalize_focus_field(field), start, end
+        )
+
+    @Slot(int, int, str, int, int, result=bool)
+    def openSearchResultRange(
+        self,
+        page_index: int,
+        block_id: int,
+        field: str,
+        start: int,
+        end: int,
+    ) -> bool:
+        return self._open_search_result(
+            page_index, block_id, self._normalize_focus_field(field), start, end
+        )
+
+    @staticmethod
+    def _normalize_focus_field(field: str | bool) -> str:
+        if isinstance(field, bool):
+            return "source" if field else "translation"
+        text = str(field or "")
+        if not text:
+            return ""
+        return "source" if text == "source" else "translation"
+
+    def _open_search_result(
+        self,
+        page_index: int,
+        block_id: int,
+        field: str,
+        start: int,
+        end: int,
+    ) -> bool:
         page_index = int(page_index)
         block_id = int(block_id)
         if not (0 <= page_index < len(self._pages)):
             return False
         if page_index != self._page_index:
             self._select_page(page_index)
+        if self._page_index != page_index:
+            return False
         blk = self._find_block(block_id)
         if blk is None:
             return False
+        if not self._text_edit_mode:
+            self.setTextEditMode(True)
         self._set_selection({block_id})
+        if field:
+            text = (
+                _source_text_from_lines(blk.source_lines)
+                if field == "source"
+                else (blk.translation or "")
+            )
+            doc_len = len(text)
+            self._search_result_focus_block = block_id
+            self._search_result_focus_field = field
+            self._search_result_focus_start = max(0, min(int(start), doc_len))
+            self._search_result_focus_end = max(0, min(int(end), doc_len))
+            self._search_result_focus_revision += 1
+            self.searchResultFocusChanged.emit()
         return True
 
     @Slot(int)
@@ -8204,7 +9981,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if not (0 <= index < len(self._search_results)):
             return False
         result = self._search_results[index]
-        return self.openSearchResult(result["pageIndex"], result["blockId"])
+        field = "source" if result.get("is_src") else "translation"
+        return self._open_search_result(
+            result["pageIndex"],
+            result["blockId"],
+            field,
+            int(result.get("start", 0)),
+            int(result.get("end", 0)),
+        )
 
     def _search_batch_store(self) -> QmlBatchVersionStore | None:
         if not self._directory:
@@ -8480,6 +10264,13 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def hitTestBlock(self, page_x: float, page_y: float) -> int:
         return self.blockAt(page_x, page_y)
 
+    @Slot(int, result=int)
+    def currentBlockRow(self, bid: int) -> int:
+        for row, blk in enumerate(self.current_blocks()):
+            if blk.bid == int(bid):
+                return row
+        return -1
+
     @Slot(int, bool, result=bool)
     def clickBlock(self, bid: int, additive: bool) -> bool:
         blk = self._find_block(bid)
@@ -8526,7 +10317,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return len(ids)
 
     def _set_selection(self, ids: set[int]) -> None:
+        self._reset_bubble_edit()
         self._selected = set(ids)
+        self._selected_transform_index = -1
         for blk in self.current_blocks():
             blk.selected = blk.bid in self._selected
         self._selection_changed()
@@ -8537,6 +10330,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.selectedBlockCountChanged.emit()
         self.textPanelChanged.emit()
         self.repaintRequested.emit()
+        self.bubbleEditChanged.emit()
 
     @Slot(int, result="QVariantList")
     def blockRect(self, bid: int) -> list[float]:
@@ -8575,6 +10369,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._refresh_page_dirty()
             self.blocksChanged.emit()
             self.repaintRequested.emit()
+            self.bubbleEditChanged.emit()
             self.geometryCommitted.emit("move")
 
     @Slot(int, float, float, float, float)
@@ -8601,7 +10396,759 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._refresh_page_dirty()
         self.blocksChanged.emit()
         self.repaintRequested.emit()
+        self.bubbleEditChanged.emit()
         self.geometryCommitted.emit("resize")
+
+    # ── block-level edits (shortcuts / pie menu / context) ────
+
+    @staticmethod
+    def _block_plain_text(blk: BlockRecord) -> str:
+        translation = str(getattr(blk, "translation", "") or "")
+        if translation:
+            return translation
+        rich = str(getattr(blk, "rich_text", "") or "")
+        return html.unescape(re.sub(r"<[^>]+>", "", rich))
+
+    @staticmethod
+    def _clipboard():
+        try:
+            return QGuiApplication.clipboard()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _block_source_font_size(blk: BlockRecord) -> float | None:
+        source = _as_source_font_size(getattr(blk, "_source_font_size", None))
+        if source is not None:
+            return source
+        raw = getattr(blk, "_detected_font_size", None)
+        try:
+            if raw is not None and float(raw) > 0:
+                return float(raw)
+        except (TypeError, ValueError):
+            pass
+        lines = getattr(blk, "lines", None)
+        if not isinstance(lines, list) or len(lines) < 2:
+            return None
+        thickness: list[float] = []
+        vertical = bool(getattr(blk, "vertical", False))
+        for line in lines:
+            if not isinstance(line, (list, tuple)):
+                continue
+            points = [
+                (float(point[0]), float(point[1]))
+                for point in line
+                if isinstance(point, (list, tuple)) and len(point) >= 2
+            ]
+            if not points:
+                continue
+            if vertical:
+                across = max(pt[0] for pt in points) - min(pt[0] for pt in points)
+            else:
+                across = max(pt[1] for pt in points) - min(pt[1] for pt in points)
+            if across > 0:
+                thickness.append(across)
+        if not thickness:
+            return None
+        thickness.sort()
+        middle = len(thickness) // 2
+        if len(thickness) % 2:
+            return float(thickness[middle])
+        return (thickness[middle - 1] + thickness[middle]) / 2.0
+
+    @Slot(float, float)
+    def setCanvasCursorPos(self, page_x: float, page_y: float) -> None:
+        self._canvas_cursor_x = float(page_x)
+        self._canvas_cursor_y = float(page_y)
+
+    def _canvas_cursor_page_pos(self) -> tuple[float, float]:
+        if self._canvas_cursor_x or self._canvas_cursor_y:
+            return self._canvas_cursor_x, self._canvas_cursor_y
+        return 0.0, 0.0
+
+    @staticmethod
+    def _shifted_block_copy(
+        blk: BlockRecord, dx: float, dy: float
+    ) -> BlockRecord:
+        clone = copy.deepcopy(blk)
+        x1, y1, x2, y2 = [float(v) for v in clone.xyxy[:4]]
+        clone.xyxy = [x1 + dx, y1 + dy, x2 + dx, y2 + dy]
+        shape = getattr(clone, "bubble_shape", None)
+        if shape is not None:
+            try:
+                clone.bubble_shape = shape.translated(dx, dy)
+            except Exception:
+                pass
+        return clone
+
+    def _copy_selected_blocks(self) -> bool:
+        blocks = self._selected_blocks()
+        if not blocks:
+            return False
+        clipboard = self._clipboard()
+        if clipboard is None:
+            return False
+        first = blocks[0]
+        x1, y1, x2, y2 = [float(v) for v in first.xyxy[:4]]
+        pos_x = int(x1 + (x2 - x1) / 2.0)
+        pos_y = int(y1 + (y2 - y1) / 2.0)
+        copied: list[BlockRecord] = []
+        texts: list[str] = []
+        for blk in blocks:
+            clone = self._shifted_block_copy(blk, -pos_x, -pos_y)
+            clone.selected = False
+            copied.append(clone)
+            texts.append(self._block_plain_text(blk).strip())
+        self._clipboard_blocks = copied
+        clipboard.setText("\n".join(texts))
+        return True
+
+    def _paste_text_into_selected(self, blocks: list[BlockRecord], text: str) -> bool:
+        n = len(blocks)
+        values = [text] * n
+        if n > 1:
+            text_list = text.rstrip().split("\n")
+            if len(text_list) > 1:
+                if len(text_list) > n:
+                    text_list = text_list[:n]
+                elif len(text_list) < n:
+                    text_list = text_list + [text_list[-1]] * (n - len(text_list))
+                values = text_list
+        page_name = self._current_page_name()
+        entries: list[tuple[str, int, dict, dict]] = []
+        changed: list[BlockRecord] = []
+        for blk, value in zip(blocks, values):
+            if blk.translation == value and blk.rich_text == "":
+                continue
+            before = _snapshot_block(blk)
+            blk.translation = value
+            blk.rich_text = ""
+            entries.append((page_name, blk.bid, before, _snapshot_block(blk)))
+            changed.append(blk)
+        if not changed:
+            return False
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                entries,
+                label=QCoreApplication.translate("UndoCommand", "Paste"),
+            )
+        )
+        self._after_blocks_edited(changed)
+        return True
+
+    def _paste_blocks_from_clipboard(self) -> bool:
+        if not self._clipboard_blocks or not self._pages:
+            return False
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        page = self._pages[self._page_index]
+        pos_x, pos_y = self._canvas_cursor_page_pos()
+        dx, dy = int(pos_x), int(pos_y)
+        before_blocks = copy.deepcopy(page.blocks)
+        before_raw = copy.deepcopy(page.raw_blocks)
+        next_bid = max((blk.bid for blk in page.blocks), default=-1) + 1
+        groups: dict[str, str] = {}
+        pasted: list[BlockRecord] = []
+        for source in self._clipboard_blocks:
+            clone = self._shifted_block_copy(source, dx, dy)
+            clone.bid = next_bid
+            next_bid += 1
+            clone.selected = True
+            clone.dirty = True
+            if clone.bubble_group is not None:
+                group = str(clone.bubble_group)
+                if group not in groups:
+                    groups[group] = uuid.uuid4().hex
+                clone.bubble_group = groups[group]
+            pasted.append(clone)
+        if not pasted:
+            return False
+        after_blocks = copy.deepcopy(page.blocks) + copy.deepcopy(pasted)
+        after_raw = copy.deepcopy(page.raw_blocks) + [{} for _ in pasted]
+        command = _BlocksCommand(
+            "paste",
+            [(page.name, before_blocks, before_raw, after_blocks, after_raw)],
+        )
+        self._push_undo_command(command)
+        self._apply_blocks_command(command, use_before=False)
+        self._set_selection({blk.bid for blk in pasted})
+        return True
+
+    def _paste_clipboard_content(self) -> bool:
+        clipboard = self._clipboard()
+        text = clipboard.text() if clipboard is not None else ""
+        blocks = self._selected_blocks()
+        if blocks:
+            return self._paste_text_into_selected(blocks, str(text or ""))
+        return self._paste_blocks_from_clipboard()
+
+    def _copy_selected_source(self) -> bool:
+        blocks = self._selected_blocks()
+        if not blocks:
+            return False
+        clipboard = self._clipboard()
+        if clipboard is None:
+            return False
+        lines = [
+            _source_text_from_lines(blk.source_lines).strip().replace("\n", " ")
+            for blk in blocks
+        ]
+        clipboard.setText("\n".join(lines))
+        return True
+
+    def _paste_source_to_selected(self) -> bool:
+        blocks = self._selected_blocks()
+        if not blocks:
+            return False
+        clipboard = self._clipboard()
+        if clipboard is None:
+            return False
+        text_list = str(clipboard.text() or "").split("\n")
+        count = min(len(blocks), len(text_list))
+        if count < 1:
+            return False
+        page_name = self._current_page_name()
+        entries: list[tuple[str, int, dict, dict]] = []
+        changed: list[BlockRecord] = []
+        for blk, value in zip(blocks[:count], text_list[:count]):
+            new_lines = [value] if value != "" else []
+            if blk.source_lines == new_lines:
+                continue
+            before = _snapshot_block(blk)
+            blk.source_lines = new_lines
+            entries.append((page_name, blk.bid, before, _snapshot_block(blk)))
+            changed.append(blk)
+        if not changed:
+            return False
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                entries,
+                label=QCoreApplication.translate("UndoCommand", "Paste Source"),
+            )
+        )
+        self._after_blocks_edited(changed)
+        return True
+
+    @staticmethod
+    def _qimage_rgba_array(image: QImage):
+        import numpy as np
+
+        if image is None or image.isNull():
+            return None
+        rgba = image.convertToFormat(QImage.Format.Format_RGBA8888)
+        width, height = rgba.width(), rgba.height()
+        if width <= 0 or height <= 0:
+            return None
+        stride = rgba.bytesPerLine()
+        try:
+            raw = bytes(rgba.constBits())
+        except Exception:
+            raw = rgba.bits().tobytes()
+        if len(raw) < stride * height:
+            return None
+        arr = np.frombuffer(raw, dtype=np.uint8, count=stride * height).reshape(
+            height, stride
+        )
+        return np.ascontiguousarray(arr[:, : width * 4]).reshape(height, width, 4).copy()
+
+    @staticmethod
+    def _array_to_rgba_qimage(array) -> QImage:
+        import numpy as np
+
+        arr = np.ascontiguousarray(array, dtype=np.uint8)
+        height, width = arr.shape[:2]
+        data = arr.tobytes()
+        return QImage(
+            data,
+            width,
+            height,
+            width * 4,
+            QImage.Format.Format_RGBA8888,
+        ).copy()
+
+    @staticmethod
+    def _read_image_auto(path: str | Path) -> QImage:
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        image = reader.read()
+        if not image.isNull():
+            return image
+        return QImage(str(path))
+
+    def _delete_selected_mask(self) -> bool:
+        import math
+
+        import numpy as np
+
+        if not self._selected or not (0 <= self._page_index < len(self._pages)):
+            return False
+        if not self._directory:
+            return False
+        page = self._pages[self._page_index]
+        mask_image = self._ensure_page_mask(page)
+        if mask_image is None:
+            return False
+        mask_arr = self._qimage_gray_array(mask_image)
+        if mask_arr is None:
+            return False
+        base_path = Path(page.base_path or page.original_path)
+        base_image = self._read_image_auto(base_path)
+        original_image = self._read_image_auto(page.original_path)
+        if base_image.isNull() or original_image.isNull():
+            return False
+        if base_image.size() != original_image.size():
+            return False
+        height, width = mask_arr.shape[:2]
+        if base_image.width() != width or base_image.height() != height:
+            return False
+        base_arr = self._qimage_rgba_array(base_image)
+        original_arr = self._qimage_rgba_array(original_image)
+        if base_arr is None or original_arr is None:
+            return False
+        selected = np.zeros((height, width), dtype=bool)
+        for blk in self._selected_blocks():
+            x1, y1, x2, y2 = [float(v) for v in blk.xyxy[:4]]
+            if x2 < x1:
+                x1, x2 = x2, x1
+            if y2 < y1:
+                y1, y2 = y2, y1
+            if x2 - x1 < 2 or y2 - y1 < 2:
+                continue
+            angle = float(blk.angle or 0.0)
+            cx = (x1 + x2) / 2.0
+            cy = (y1 + y2) / 2.0
+            half_w = (x2 - x1) / 2.0
+            half_h = (y2 - y1) / 2.0
+            if abs(angle) < 1e-6:
+                ix1 = max(0, min(width, int(round(x1))))
+                ix2 = max(0, min(width, int(round(x2))))
+                iy1 = max(0, min(height, int(round(y1))))
+                iy2 = max(0, min(height, int(round(y2))))
+                if ix2 - ix1 < 2 or iy2 - iy1 < 2:
+                    continue
+                selected[iy1:iy2, ix1:ix2] |= mask_arr[iy1:iy2, ix1:ix2] > 0
+                continue
+            radians = math.radians(angle)
+            cos_v, sin_v = math.cos(radians), math.sin(radians)
+            corners = [
+                (
+                    cx + dx * cos_v - dy * sin_v,
+                    cy + dx * sin_v + dy * cos_v,
+                )
+                for dx, dy in (
+                    (-half_w, -half_h),
+                    (half_w, -half_h),
+                    (half_w, half_h),
+                    (-half_w, half_h),
+                )
+            ]
+            bx1 = max(0, min(width, int(math.floor(min(pt[0] for pt in corners)))))
+            bx2 = max(0, min(width, int(math.ceil(max(pt[0] for pt in corners)))))
+            by1 = max(0, min(height, int(math.floor(min(pt[1] for pt in corners)))))
+            by2 = max(0, min(height, int(math.ceil(max(pt[1] for pt in corners)))))
+            if bx2 - bx1 < 2 or by2 - by1 < 2:
+                continue
+            ys, xs = np.mgrid[by1:by2, bx1:bx2]
+            dx = xs - cx
+            dy = ys - cy
+            local_x = dx * cos_v + dy * sin_v
+            local_y = -dx * sin_v + dy * cos_v
+            inside = (np.abs(local_x) <= half_w + 1e-6) & (
+                np.abs(local_y) <= half_h + 1e-6
+            )
+            selected[by1:by2, bx1:bx2] |= inside & (
+                mask_arr[by1:by2, bx1:bx2] > 0
+            )
+        if not selected.any():
+            return False
+        ys, xs = np.nonzero(selected)
+        base_arr[ys, xs, :] = original_arr[ys, xs, :]
+        mask_arr = mask_arr.copy()
+        mask_arr[ys, xs] = 0
+        after_image = self._array_to_rgba_qimage(base_arr)
+        after_bytes = self._qimage_to_png_bytes(after_image)
+        if not after_bytes:
+            return False
+        target_rel = f"inpainted/{Path(page.name).stem}.png"
+        target = Path(self._directory) / target_rel
+        before_bytes = target.read_bytes() if target.is_file() else None
+        before_base = str(page.base_path or page.original_path)
+        command = _InpaintCommand(
+            "delete_mask",
+            [
+                (
+                    page.name,
+                    before_bytes,
+                    after_bytes,
+                    before_base,
+                    str(target),
+                    target_rel,
+                )
+            ],
+            label=QCoreApplication.translate("UndoCommand", "Delete mask"),
+            mask_page_name=page.name,
+            mask_before=mask_image.copy().convertToFormat(
+                QImage.Format.Format_Grayscale8
+            ),
+            mask_after=self._array_to_gray_qimage(mask_arr),
+        )
+        self._last_mask_paint = None
+        self._push_undo_command(command)
+        self._apply_inpaint_command(command, use_before=False)
+        return True
+
+    def _reset_selected_angle(self) -> bool:
+        entries: list[tuple[int, float, float]] = []
+        changed: list[BlockRecord] = []
+        for blk in self._selected_blocks():
+            angle = float(blk.angle or 0.0)
+            if angle == 0.0:
+                continue
+            entries.append((blk.bid, angle, 0.0))
+            blk.angle = 0.0
+            blk.dirty = True
+            changed.append(blk)
+        if not changed:
+            return False
+        command = _AngleCommand("angle", self._current_page_name(), entries)
+        self._push_undo_command(command)
+        self._after_blocks_edited(changed)
+        return True
+
+    def _squeeze_selected_blocks(self) -> bool:
+        if not self._selected_blocks():
+            return False
+        page_name = self._current_page_name()
+        geometry: list[tuple[str, int, list[float], list[float]]] = []
+        changed: list[BlockRecord] = []
+        for blk in self._selected_blocks():
+            if not self._block_plain_text(blk).strip():
+                continue
+            before_xy = [float(v) for v in blk.xyxy[:4]]
+            after_xy = [float(v) for v in self._squeezed_rect(blk)]
+            if all(abs(a - b) <= 0.01 for a, b in zip(before_xy, after_xy)):
+                continue
+            blk.xyxy = after_xy
+            blk.dirty = True
+            geometry.append((page_name, blk.bid, before_xy, list(after_xy)))
+            changed.append(blk)
+        if not changed:
+            return False
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                [],
+                geometry=geometry,
+                label=QCoreApplication.translate("UndoCommand", "Squeeze"),
+            )
+        )
+        self._after_blocks_edited(changed)
+        return True
+
+    def _auto_layout_selected_blocks(self) -> bool:
+        if not self._selected_blocks():
+            return False
+        from .block_auto_layout import AutoLayoutFit, limit_dialogue_sizes
+        from .block_text_renderer import flow_profile_for_block
+
+        eligible: list[BlockRecord] = []
+        for blk in self._selected_blocks():
+            if not (
+                blk.bubble_layout or getattr(blk, "det_model", None) == "koharu"
+            ):
+                continue
+            if not self._block_plain_text(blk).strip():
+                continue
+            eligible.append(blk)
+        if not eligible:
+            return False
+        page_name = self._current_page_name()
+        snapshots = [
+            (
+                blk,
+                _snapshot_block(blk),
+                [float(v) for v in blk.xyxy[:4]],
+            )
+            for blk in eligible
+        ]
+        targets: list[QRectF] = []
+        for blk in eligible:
+            if int(blk.alignment) != 1:
+                blk.alignment = 1
+            if blk.bubble_layout and blk.bubble_shape is not None:
+                fx, fy, fw, fh = blk.bubble_shape.frame
+                targets.append(
+                    QRectF(float(fx), float(fy), float(fw), float(fh))
+                )
+            else:
+                x1, y1, x2, y2 = [float(v) for v in blk.xyxy[:4]]
+                targets.append(
+                    QRectF(
+                        x1,
+                        y1,
+                        max(1.0, x2 - x1),
+                        max(1.0, y2 - y1),
+                    )
+                )
+        auto_size = int(getattr(pcfg, "let_fntsize_flag", 0) or 0) == 0
+        try:
+            if auto_size:
+                fits = []
+                for blk, target in zip(eligible, targets):
+                    cap = self._block_source_font_size(blk)
+                    if cap is None or cap <= 0:
+                        cap = max(float(blk.font_size), 4.0)
+                    fits.append(
+                        AutoLayoutFit(
+                            blk,
+                            target,
+                            flow_profile_for_block(blk),
+                            cap,
+                        )
+                    )
+                if (
+                    bool(getattr(pcfg, "consistent_dialogue_size", False))
+                    and len(eligible) > 1
+                ):
+                    limit_dialogue_sizes(fits)
+                for fit in fits:
+                    blk = fit.blk
+                    if abs(float(blk.font_size) - float(fit.target)) > 0.05:
+                        blk.font_size = fit.target
+            for blk, target in zip(eligible, targets):
+                rect = [
+                    float(target.x()),
+                    float(target.y()),
+                    float(target.x() + target.width()),
+                    float(target.y() + target.height()),
+                ]
+                if any(abs(a - b) > 0.01 for a, b in zip(blk.xyxy, rect)):
+                    blk.xyxy = rect
+        except Exception:
+            for blk, before_snap, before_xy in snapshots:
+                _restore_block_snapshot(blk, before_snap)
+                blk.xyxy = before_xy
+            raise
+        entries: list[tuple[str, int, dict, dict]] = []
+        geometry: list[tuple[str, int, list[float], list[float]]] = []
+        changed: list[BlockRecord] = []
+        for blk, before_snap, before_xy in snapshots:
+            after = _snapshot_block(blk)
+            after_xy = [float(v) for v in blk.xyxy[:4]]
+            if before_snap != after:
+                entries.append((page_name, blk.bid, before_snap, after))
+            moved = any(
+                abs(a - b) > 0.01 for a, b in zip(before_xy, after_xy)
+            )
+            if moved:
+                geometry.append((page_name, blk.bid, before_xy, after_xy))
+            if before_snap != after or moved:
+                blk.dirty = True
+                changed.append(blk)
+        if not changed:
+            return False
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                entries,
+                geometry=geometry,
+                label=QCoreApplication.translate("Canvas", "Auto layout"),
+            )
+        )
+        self._after_blocks_edited(changed)
+        return True
+
+    def _align_selected_blocks(self, operation: str) -> bool:
+        blocks = self._selected_blocks()
+        if len(blocks) < 2:
+            return False
+        data = [(blk, [float(v) for v in blk.xyxy[:4]]) for blk in blocks]
+        if operation == "left":
+            target = min(rect[0] for _, rect in data)
+            deltas = [(target - rect[0], 0.0) for _, rect in data]
+        elif operation == "right":
+            target = max(rect[2] for _, rect in data)
+            deltas = [(target - rect[2], 0.0) for _, rect in data]
+        elif operation == "top":
+            target = min(rect[1] for _, rect in data)
+            deltas = [(0.0, target - rect[1]) for _, rect in data]
+        elif operation == "bottom":
+            target = max(rect[3] for _, rect in data)
+            deltas = [(0.0, target - rect[3]) for _, rect in data]
+        elif operation == "hcenter":
+            target = sum((rect[0] + rect[2]) / 2.0 for _, rect in data) / len(data)
+            deltas = [(target - (rect[0] + rect[2]) / 2.0, 0.0) for _, rect in data]
+        elif operation == "vcenter":
+            target = sum((rect[1] + rect[3]) / 2.0 for _, rect in data) / len(data)
+            deltas = [(0.0, target - (rect[1] + rect[3]) / 2.0) for _, rect in data]
+        elif operation in ("dist_h", "dist_v"):
+            if len(data) < 3:
+                return False
+            horizontal = operation == "dist_h"
+            ordered = sorted(
+                data,
+                key=lambda item: item[1][0] if horizontal else item[1][1],
+            )
+            index = 0 if horizontal else 1
+            extent = 2 if horizontal else 3
+            sizes = [rect[extent] - rect[index] for _, rect in ordered]
+            start = ordered[0][1][index]
+            end = ordered[-1][1][extent]
+            gap = (end - start - sum(sizes)) / (len(ordered) - 1)
+            cursor = start
+            targets: dict[int, float] = {}
+            for (blk, rect), size in zip(ordered, sizes):
+                targets[blk.bid] = cursor - rect[index]
+                cursor += size + gap
+            deltas = [
+                (targets[blk.bid], 0.0)
+                if horizontal
+                else (0.0, targets[blk.bid])
+                for blk, _rect in data
+            ]
+        else:
+            return False
+        entries: list[tuple[int, list[float], list[float]]] = []
+        for (blk, before), (dx, dy) in zip(data, deltas):
+            if abs(dx) <= 0.5 and abs(dy) <= 0.5:
+                continue
+            after = [
+                before[0] + dx,
+                before[1] + dy,
+                before[2] + dx,
+                before[3] + dy,
+            ]
+            entries.append((blk.bid, before, after))
+        if not entries:
+            return False
+        command = _GeometryCommand("align", self._current_page_name(), entries)
+        self._push_undo_command(command)
+        self._apply_geometry_entries(command, use_before=False)
+        return True
+
+    @Slot()
+    def mergeSelectedBlocks(self) -> None:
+        if not self._text_edit_mode:
+            return
+        selected = self._selected_blocks()
+        if len(selected) < 2 or not self._pages:
+            return
+        page = self._pages[self._page_index]
+        selected_ids = {blk.bid for blk in selected}
+        survivor_id = selected[0].bid
+        x1s = [float(blk.xyxy[0]) for blk in selected]
+        y1s = [float(blk.xyxy[1]) for blk in selected]
+        x2s = [float(blk.xyxy[2]) for blk in selected]
+        y2s = [float(blk.xyxy[3]) for blk in selected]
+        translations = [
+            str(blk.translation or "").strip()
+            for blk in selected
+            if str(blk.translation or "").strip()
+        ]
+        all_lines: list = []
+        for blk in selected:
+            if isinstance(blk.lines, list):
+                all_lines.extend(copy.deepcopy(blk.lines))
+        merged = copy.deepcopy(selected[0])
+        merged.source_lines = [
+            _source_text_from_lines(blk.source_lines) for blk in selected
+        ]
+        merged.translation = "\n".join(translations)
+        merged.rich_text = "<br>".join(
+            str(blk.rich_text or "") for blk in selected
+        )
+        merged.xyxy = [min(x1s), min(y1s), max(x2s), max(y2s)]
+        merged.lines = all_lines
+        merged.merged = True
+        merged.selected = True
+        merged.dirty = True
+        before_blocks = copy.deepcopy(page.blocks)
+        before_raw = copy.deepcopy(page.raw_blocks)
+        raw_by_bid: dict[int, dict] = {}
+        for index, blk in enumerate(page.blocks):
+            raw = (
+                page.raw_blocks[index]
+                if index < len(page.raw_blocks)
+                and isinstance(page.raw_blocks[index], dict)
+                else {}
+            )
+            raw_by_bid[blk.bid] = copy.deepcopy(raw)
+        after_blocks: list[BlockRecord] = []
+        for blk in page.blocks:
+            if blk.bid == survivor_id:
+                after_blocks.append(merged)
+            elif blk.bid not in selected_ids:
+                after_blocks.append(copy.deepcopy(blk))
+        after_raw = [
+            copy.deepcopy(raw_by_bid.get(blk.bid, {})) for blk in after_blocks
+        ]
+        command = _BlocksCommand(
+            "merge",
+            [
+                (
+                    page.name,
+                    before_blocks,
+                    before_raw,
+                    after_blocks,
+                    after_raw,
+                )
+            ],
+        )
+        self._push_undo_command(command)
+        self._apply_blocks_command(command, use_before=False)
+
+    @Slot(str)
+    def moveSelectedBlocks(self, mode: str) -> None:
+        if not self._text_edit_mode or not self._pages:
+            return
+        blocks = self.current_blocks()
+        n = len(blocks)
+        if n < 2 or not self._selected:
+            return
+        selected_idxs = sorted(
+            index
+            for index, blk in enumerate(blocks)
+            if blk.bid in self._selected
+        )
+        num_selected = len(selected_idxs)
+        if num_selected == 0 or num_selected == n:
+            return
+        selected_set = set(selected_idxs)
+        first_selected = selected_idxs[0]
+        last_selected = selected_idxs[-1]
+        others = [index for index in range(n) if index not in selected_set]
+        mode = str(mode or "")
+        if mode == "top":
+            if first_selected == 0:
+                return
+            insert_at = 0
+        elif mode == "bottom":
+            if last_selected == n - 1:
+                return
+            insert_at = len(others)
+        elif mode == "up":
+            if first_selected == 0:
+                return
+            insert_at = first_selected - 1
+        elif mode == "down":
+            if first_selected + num_selected >= n:
+                return
+            insert_at = first_selected + 1
+        else:
+            return
+        insert_at = max(0, min(insert_at, len(others)))
+        result_indices = others[:insert_at] + selected_idxs + others[insert_at:]
+        if len(result_indices) != n:
+            return
+        before_ids = [blk.bid for blk in blocks]
+        after_ids = [blocks[index].bid for index in result_indices]
+        if after_ids == before_ids:
+            return
+        command = _OrderCommand("move", self._current_page_name(), before_ids, after_ids)
+        self._push_undo_command(command)
+        self._apply_order_command(command, use_before=False)
 
     def _current_page_name(self) -> str:
         if 0 <= self._page_index < len(self._pages):
@@ -8742,6 +11289,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.blocksChanged.emit()
         self.repaintRequested.emit()
         self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
         self._refresh_search_after_edit()
 
     def _apply_mask_command(
@@ -8804,6 +11352,38 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._refresh_page_dirty()
             self.blocksChanged.emit()
             self.repaintRequested.emit()
+            self.bubbleEditChanged.emit()
+
+    def _apply_angle_command(
+        self, command: _AngleCommand, *, use_before: bool
+    ) -> None:
+        page_index = next(
+            (i for i, page in enumerate(self._pages) if page.name == command.page_name),
+            -1,
+        )
+        if page_index < 0:
+            return
+        if page_index != self._page_index:
+            self._select_page(page_index)
+        page = self._pages[page_index]
+        by_id = {blk.bid: blk for blk in page.blocks}
+        changed_any = False
+        for bid, before, after in command.entries:
+            blk = by_id.get(bid)
+            if blk is None:
+                continue
+            blk.angle = float(before if use_before else after)
+            blk.dirty = True
+            changed_any = True
+            if page.name == self._current_page_name():
+                self._blocks_model.notify_block(blk)
+        if changed_any:
+            self._invalidate_text_texture()
+            self._mark_unsaved()
+            self._refresh_page_dirty()
+            self.blocksChanged.emit()
+            self.repaintRequested.emit()
+            self.bubbleEditChanged.emit()
 
     def _selection_ids(self) -> set[int]:
         return set(self._selected)
@@ -8846,6 +11426,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.blocksChanged.emit()
         self.repaintRequested.emit()
         self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
         self._refresh_search_after_edit()
 
     def _apply_order_command(
@@ -8880,6 +11461,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.blocksChanged.emit()
         self.repaintRequested.emit()
         self.textPanelChanged.emit()
+        self.bubbleEditChanged.emit()
         self._refresh_search_after_edit()
 
     def _apply_inpaint_command(
@@ -8937,18 +11519,42 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 if self._directory:
                     self._persist_page_mask(mask_page)
                 mask_changed = True
-        if not changed_any and not mask_changed:
+        text_changed = False
+        if command.text_entries:
+            for page_name, bid, before, after in command.text_entries:
+                page = next((p for p in self._pages if p.name == page_name), None)
+                if page is None:
+                    continue
+                blk = next((b for b in page.blocks if b.bid == bid), None)
+                if blk is None:
+                    continue
+                _restore_block_snapshot(blk, before if use_before else after)
+                blk.dirty = True
+                text_changed = True
+                if page.name == self._current_page_name():
+                    self._blocks_model.notify_block(blk)
+            if text_changed:
+                self._invalidate_text_texture()
+                self._refresh_page_dirty()
+        if not changed_any and not mask_changed and not text_changed:
             return
         if current_reload and 0 <= self._page_index < len(self._pages):
             self._request_page_images(self._page_index)
         self._mark_unsaved()
         if mask_changed:
             self.maskChanged.emit()
+        if text_changed:
+            self.blocksChanged.emit()
+            self.textPanelChanged.emit()
+            self.bubbleEditChanged.emit()
+            self._refresh_search_after_edit()
         self.repaintRequested.emit()
 
     def _apply_command(self, command, *, use_before: bool) -> None:
         if isinstance(command, _GeometryCommand):
             self._apply_geometry_entries(command, use_before=use_before)
+        elif isinstance(command, _AngleCommand):
+            self._apply_angle_command(command, use_before=use_before)
         elif isinstance(command, _TextCommand):
             snapshots = getattr(command, "style_snapshots", None)
             if snapshots:
@@ -9069,7 +11675,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     # ── Normalize Breaks ──────────────────────────────────────
 
     def _squeezed_rect(self, blk: BlockRecord) -> list[float]:
-        text = blk.translation or ""
+        text = self._block_plain_text(blk)
         lines = text.split("\n") or [""]
         font = QFont(blk.font_family or "Microsoft YaHei UI")
         font.setPixelSize(max(4, int(round(blk.font_size))))
@@ -9179,24 +11785,194 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return {"left": x1, "center": x1 + w / 2.0, "right": x2}.get(mode, x1)
 
     def _smart_default_target(self, axis: str, mode: str, blocks) -> int:
-        values = []
-        for blk in blocks:
-            if abs(float(blk.angle or 0.0)) > 1e-9:
-                continue
-            values.append(self._block_edge_value(blk.xyxy, axis, mode))
-        if not values:
-            return 0
-        counts = Counter(round(v, 3) for v in values)
-        best = max(counts.values())
-        modes = sorted(v for v, c in counts.items() if c == best)
-        mid = modes[len(modes) // 2] if len(modes) % 2 else modes[len(modes) // 2 - 1]
-        return int(round(min(modes, key=lambda v: (abs(v - mid), v))))
+        return point_align_ops.smart_default_target(blocks, axis, mode)
 
     @Slot(str, str, result=int)
     def alignDefaultTarget(self, axis: str, mode: str) -> int:
         axis = "x" if str(axis) == "x" else "y"
         current = self.current_blocks()
         return self._smart_default_target(axis, mode, current)
+
+    @Slot(result="QVariantMap")
+    def alignDialogSettings(self) -> dict:
+        """Persisted whole-book align choices (legacy ``pcfg.point_align_*``)."""
+        axis = str(getattr(pcfg, "point_align_axis", "y") or "y")
+        if axis not in ("x", "y"):
+            axis = "y"
+        edge_y = str(getattr(pcfg, "point_align_edge_y", "top") or "top")
+        if edge_y not in ("top", "center", "bottom"):
+            edge_y = "top"
+        edge_x = str(getattr(pcfg, "point_align_edge_x", "left") or "left")
+        if edge_x not in ("left", "center", "right"):
+            edge_x = "left"
+        return {
+            "axis": axis,
+            "edge": edge_y if axis == "y" else edge_x,
+            "edgeY": edge_y,
+            "edgeX": edge_x,
+            "allPages": bool(getattr(pcfg, "point_align_all_pages", True)),
+        }
+
+    def _persist_align_settings(self) -> None:
+        if not self._persist:
+            return
+        try:
+            save_config()
+        except Exception as exc:
+            self._error = str(exc)
+
+    @Slot(str)
+    def setAlignDialogAxis(self, axis: str) -> None:
+        value = "x" if str(axis) == "x" else "y"
+        if getattr(pcfg, "point_align_axis", "y") == value:
+            return
+        pcfg.point_align_axis = value
+        self._persist_align_settings()
+
+    @Slot(str, str)
+    def setAlignDialogEdge(self, axis: str, edge: str) -> None:
+        axis = "x" if str(axis) == "x" else "y"
+        if axis == "y":
+            valid = ("top", "center", "bottom")
+            if edge not in valid or getattr(pcfg, "point_align_edge_y", "top") == edge:
+                return
+            pcfg.point_align_edge_y = edge
+        else:
+            valid = ("left", "center", "right")
+            if edge not in valid or getattr(pcfg, "point_align_edge_x", "left") == edge:
+                return
+            pcfg.point_align_edge_x = edge
+        self._persist_align_settings()
+
+    @Slot(bool)
+    def setAlignDialogAllPages(self, enabled: bool) -> None:
+        value = bool(enabled)
+        if bool(getattr(pcfg, "point_align_all_pages", True)) == value:
+            return
+        pcfg.point_align_all_pages = value
+        self._persist_align_settings()
+
+    # ── Whole-book alignment canvas mode ──────────────────────
+
+    @Property(bool, notify=alignModeChanged)
+    def alignModeActive(self) -> bool:
+        return self._align_mode
+
+    @Property(str, notify=alignGuideChanged)
+    def alignAxis(self) -> str:
+        return self._align_axis
+
+    @Property(float, notify=alignGuideChanged)
+    def alignTarget(self) -> float:
+        return self._align_target
+
+    @Property("QVariantList", notify=alignGhostsChanged)
+    def alignGhosts(self) -> list[list[float]]:
+        return [list(rect) for rect in self._align_ghosts]
+
+    @Slot(str, float)
+    def enterAlignMode(self, axis: str, target: float) -> None:
+        axis = "x" if str(axis) == "x" else "y"
+        if self._color_sample_mode:
+            self.setColorSampleMode(False)
+        self._reset_bubble_edit()
+        self._align_mode = True
+        self._align_axis = axis
+        self._align_target = float(target)
+        self._align_ghosts = []
+        self.alignModeChanged.emit()
+        self.alignGuideChanged.emit()
+        self.alignGhostsChanged.emit()
+
+    @Slot()
+    def leaveAlignMode(self) -> None:
+        if not self._align_mode and not self._align_ghosts:
+            return
+        self._align_mode = False
+        self._align_ghosts = []
+        self.alignModeChanged.emit()
+        self.alignGhostsChanged.emit()
+
+    @Slot(str, float)
+    def setAlignGuide(self, axis: str, target: float) -> None:
+        if not self._align_mode:
+            return
+        axis = "x" if str(axis) == "x" else "y"
+        target = float(target)
+        if axis == self._align_axis and abs(target - self._align_target) < 1e-9:
+            return
+        self._align_axis = axis
+        self._align_target = target
+        self.alignGuideChanged.emit()
+
+    @Slot(float)
+    def updateAlignTarget(self, value: float) -> None:
+        if not self._align_mode:
+            return
+        target = float(int(round(float(value))))
+        if abs(target - self._align_target) < 1e-9:
+            return
+        self._align_target = target
+        self.alignGuideChanged.emit()
+
+    @Slot("QVariantList")
+    def setAlignGhosts(self, rects) -> None:
+        ghosts: list[list[float]] = []
+        for raw in rects or []:
+            try:
+                values = [float(v) for v in list(raw)[:4]]
+            except (TypeError, ValueError):
+                continue
+            if len(values) == 4:
+                ghosts.append(values)
+        self._align_ghosts = ghosts
+        self.alignGhostsChanged.emit()
+
+    @Slot(int)
+    def pickAlignBlock(self, bid: int) -> None:
+        if not self._align_mode:
+            return
+        if self._find_block(bid) is None:
+            return
+        self.alignBlockPicked.emit(int(bid))
+
+    @Slot(int, result=bool)
+    def alignBlockExists(self, bid: int) -> bool:
+        return self._find_block(bid) is not None
+
+    @Slot(int, str, str, result=float)
+    def alignBlockEdge(self, bid: int, axis: str, mode: str) -> float:
+        blk = self._find_block(bid)
+        if blk is None:
+            return 0.0
+        axis = "x" if str(axis) == "x" else "y"
+        modes = (
+            ("left", "center", "right")
+            if axis == "x"
+            else ("top", "center", "bottom")
+        )
+        if mode not in modes:
+            mode = modes[0]
+        return float(point_align_ops.block_edge_value_for_block(blk, axis, mode))
+
+    @Slot(str, str, float, result="QVariantList")
+    def alignGhostRects(self, axis: str, mode: str, target: float) -> list[list[float]]:
+        axis = "x" if str(axis) == "x" else "y"
+        modes = (
+            ("left", "center", "right")
+            if axis == "x"
+            else ("top", "center", "bottom")
+        )
+        if mode not in modes:
+            mode = modes[0]
+        return point_align_ops.ghost_rects(
+            self.current_blocks(), axis, mode, float(target)
+        )
+
+    @Slot()
+    def requestAlignCancel(self) -> None:
+        if self._align_mode:
+            self.alignCancelRequested.emit()
 
     @Slot(bool, int, int, str, str, float, result=int)
     def applyWholeBookAlign(
@@ -9670,6 +12446,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
         enabled = bool(enabled)
         if enabled == self._color_sample_mode:
             return
+        if enabled:
+            self._reset_bubble_edit()
         self._color_sample_mode = enabled
         self._color_sample_message = (
             QCoreApplication.translate(

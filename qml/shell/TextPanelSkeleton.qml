@@ -35,6 +35,13 @@ Item {
     property var sourceEditor: null
     property var translationEditor: null
 
+    // Pending search-result focus request (MainWindowController drives it).
+    property int pendingFocusBlockId: -1
+    property string pendingFocusField: "translation"
+    property int pendingFocusStart: 0
+    property int pendingFocusEnd: 0
+    property int pendingFocusAttempts: 0
+
     // Rail popups + legacy input assist.
     property string activeRailPanel: ""
     property int railAnchorY: Theme.space1
@@ -78,6 +85,71 @@ Item {
         root.sourceCursor = 0
         root.sourceSelectionStart = 0
         root.sourceSelectionEnd = 0
+    }
+
+    function findEditor(item, editorName, blockId) {
+        if (!item)
+            return null
+        if (item.objectName === editorName && item.blockId === blockId)
+            return item
+        var children = item.children || []
+        for (var i = 0; i < children.length; ++i) {
+            var found = root.findEditor(children[i], editorName, blockId)
+            if (found)
+                return found
+        }
+        return null
+    }
+
+    function applyPendingSearchFocus() {
+        if (root.pendingFocusBlockId < 0 || !root.visible)
+            return
+        var row = MainWindow.currentBlockRow(root.pendingFocusBlockId)
+        if (row < 0) {
+            root.pendingFocusBlockId = -1
+            return
+        }
+        if (root.pendingFocusField === "source")
+            root.showSource = true
+        else
+            root.showTranslation = true
+        blockListView.positionViewAtIndex(row, ListView.Contain)
+        blockListView.forceLayout()
+        var editorName = root.pendingFocusField === "source"
+                ? "sourceTextEditor" : "translationTextEditor"
+        var editor = root.findEditor(blockListView.contentItem, editorName,
+                                     root.pendingFocusBlockId)
+        if (!editor || !editor.visible) {
+            if (root.pendingFocusAttempts < 12) {
+                root.pendingFocusAttempts += 1
+                focusRetryTimer.restart()
+            }
+            return
+        }
+        root.pendingFocusBlockId = -1
+        root.pendingFocusAttempts = 0
+        if (root.pendingFocusField === "source") {
+            root.sourceEditor = editor
+            root.lastFocusedTarget = "source"
+        } else {
+            root.translationEditor = editor
+            root.lastFocusedTarget = "translation"
+        }
+        editor.forceActiveFocus()
+        var docLen = String(editor.text).length
+        var start = Math.max(0, Math.min(docLen, root.pendingFocusStart))
+        var end = Math.max(start, Math.min(docLen, root.pendingFocusEnd))
+        editor.select(start, end)
+        root.captureEditorSelection()
+    }
+
+    function requestSearchResultFocus() {
+        root.pendingFocusBlockId = MainWindow.searchResultFocusBlockId
+        root.pendingFocusField = MainWindow.searchResultFocusField
+        root.pendingFocusStart = MainWindow.searchResultFocusStart
+        root.pendingFocusEnd = MainWindow.searchResultFocusEnd
+        root.pendingFocusAttempts = 0
+        root.applyPendingSearchFocus()
     }
 
     function railTitle(key) {
@@ -870,6 +942,8 @@ Item {
                                 font.pixelSize: 14
                                 model: {
                                     var current = MainWindow.selectedFontFamily
+                                    if (MainWindow.fontFamilyOptionsRevision < 0)
+                                        return []
                                     var options = MainWindow.fontFamilyOptions()
                                     if (current.length > 0 && options.indexOf(current) < 0)
                                         options.unshift(current)
@@ -1585,10 +1659,20 @@ Item {
         id: panelOps
     }
 
+    Timer {
+        id: focusRetryTimer
+        interval: 16
+        repeat: false
+        onTriggered: root.applyPendingSearchFocus()
+    }
+
     Connections {
         target: MainWindow
         function onSelectionChanged() {
             root.resetStoredSelection()
+        }
+        function onSearchResultFocusChanged() {
+            root.requestSearchResultFocus()
         }
         function onSoftKeyboardChanged() {
             if (!MainWindow.softKeyboardEnabled) {

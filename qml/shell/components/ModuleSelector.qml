@@ -16,11 +16,25 @@ Item {
     property string iconSource: ""
     property string currentValue: ""
     property string tip: ""
+    property int optionsRevision: 0
+
+    readonly property var optionRows: {
+        root.currentValue
+        root.optionsRevision
+        return MainWindow.moduleOptionRows(root.kind)
+    }
 
     readonly property int _iconPx: Theme.iconSize + Theme.spaceHalf
 
     implicitWidth: moduleRow.implicitWidth + 2 * Theme.space2
     implicitHeight: Theme.space8
+
+    Connections {
+        target: MainWindow
+        function onModulesChanged() {
+            root.optionsRevision += 1
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -132,20 +146,32 @@ Item {
         }
 
         Repeater {
-            model: MainWindow.moduleOptions(root.kind)
+            model: root.optionRows
 
             ItemDelegate {
                 id: optionDelegate
-                required property string modelData
+                required property var modelData
+
+                readonly property string optionName: optionDelegate.modelData
+                                                   ? String(optionDelegate.modelData.name || "")
+                                                   : ""
+                readonly property string optionTip: optionDelegate.modelData
+                                                  ? String(optionDelegate.modelData.tooltip || "")
+                                                  : ""
+                readonly property bool showSeparator: optionDelegate.modelData
+                                                      ? Boolean(optionDelegate.modelData.separatorBefore)
+                                                      : false
 
                 width: moduleMenu.availableWidth
-                implicitHeight: Theme.controlHeightSm
+                implicitHeight: Theme.controlHeightSm + (showSeparator ? Theme.space2 : 0)
                 padding: 0
+                hoverEnabled: true
 
                 contentItem: Text {
                     leftPadding: Theme.space2
                     rightPadding: Theme.space2
-                    text: optionDelegate.modelData
+                    topPadding: optionDelegate.showSeparator ? Theme.space2 : 0
+                    text: optionDelegate.optionName
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeBody
                     color: Theme.textPrimary
@@ -155,9 +181,43 @@ Item {
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: optionDelegate.highlighted ? Theme.bgHover : "transparent"
+                    Rectangle {
+                        visible: optionDelegate.showSeparator
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: Theme.space2
+                        anchors.rightMargin: Theme.space2
+                        height: 1
+                        color: Theme.border
+                    }
+                }
+                HoverHandler {
+                    id: optionHover
+                }
+                ToolTip {
+                    visible: optionHover.hovered && optionDelegate.optionTip.length > 0
+                    delay: 300
+                    padding: Theme.space3
+                    text: optionDelegate.optionTip
+
+                    contentItem: Text {
+                        width: Math.min(implicitWidth, Theme.comboWidthMedium)
+                        text: optionDelegate.optionTip
+                        wrapMode: Text.Wrap
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.textPrimary
+                    }
+                    background: Rectangle {
+                        color: Theme.bgCard
+                        border.width: 1
+                        border.color: Theme.border
+                        radius: Theme.radiusMd
+                    }
                 }
                 onClicked: {
-                    MainWindow.setModuleChoice(root.kind, optionDelegate.modelData)
+                    MainWindow.setModuleChoice(root.kind, optionDelegate.optionName)
                     moduleMenu.close()
                 }
             }

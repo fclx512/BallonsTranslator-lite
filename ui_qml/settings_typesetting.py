@@ -208,6 +208,53 @@ class FontListModel(QAbstractListModel):
                 return
 
 
+_QML_FONT_FACES: Optional[List[dict]] = None
+_QML_FONT_FAMILIES: List[str] = []
+_QML_FONT_DISPLAY: List[str] = []
+
+
+def ensure_font_table() -> None:
+    """Populate ``utils.shared`` font tables through PySide6 when still empty.
+
+    Counterpart of ``utils.shared.init_font_list`` without importing qtpy
+    inside the QML process. Failed/empty attempts are cached so repeated
+    dropdown bindings do not rescan the system font directory.
+    """
+    global _QML_FONT_FACES, _QML_FONT_FAMILIES, _QML_FONT_DISPLAY
+    if shared.ALL_FONT_FAMILIES or _QML_FONT_FACES is not None:
+        return
+    try:
+        families = [
+            f for f in QFontDatabase.families() if not f.startswith("@")
+        ]
+
+        def styles_of(family: str):
+            return QFontDatabase.styles(family)
+
+        def weight_of(family: str, style: str) -> int:
+            return int(QFontDatabase.weight(family, style))
+
+        faces = font_scan.scan_font_faces()
+        data = font_scan.merge_families(families, styles_of, weight_of, faces)
+        display = _drop_unloadable_families(
+            data["display_families"], data["alias_to_canonical"]
+        )
+        shared.ALL_FONT_FAMILIES = display
+        shared.FONT_STYLES = data["styles"]
+        shared.FONT_FAMILY_ALIAS = data["canonical_to_aliases"]
+        shared.FONT_PS_NAMES = data["ps_index"]
+        _QML_FONT_FACES = faces
+        _QML_FONT_FAMILIES = families
+        _QML_FONT_DISPLAY = list(display)
+    except Exception as exc:  # never let font enumeration crash the UI
+        from utils.logger import logger as LOGGER
+
+        LOGGER.warning(f"QML font enumeration failed: {exc}")
+        _QML_FONT_FACES = []
+        _QML_FONT_FAMILIES = []
+        _QML_FONT_DISPLAY = []
+
+
 class FontExclusionController(BaseSettingsController):
     availableChanged = Signal()
     excludedChanged = Signal()
@@ -269,41 +316,19 @@ class FontExclusionController(BaseSettingsController):
     # ── font database ────────────────────────────────────────
 
     def _ensure_fonts(self) -> None:
-        if self._fonts_ready or shared.ALL_FONT_FAMILIES:
-            self._fonts_ready = True
-            if not self._font_families:
-                self._font_families = list(shared.ALL_FONT_FAMILIES)
+        if self._fonts_ready:
             return
-        try:
-            families = [
-                f for f in QFontDatabase.families() if not f.startswith("@")
-            ]
-
-            def styles_of(family: str):
-                return QFontDatabase.styles(family)
-
-            def weight_of(family: str, style: str) -> int:
-                return int(QFontDatabase.weight(family, style))
-
-            faces = font_scan.scan_font_faces()
-            data = font_scan.merge_families(
-                families, styles_of, weight_of, faces
-            )
-            display = _drop_unloadable_families(
-                data["display_families"], data["alias_to_canonical"]
-            )
-            shared.ALL_FONT_FAMILIES = display
-            shared.FONT_STYLES = data["styles"]
-            shared.FONT_FAMILY_ALIAS = data["canonical_to_aliases"]
-            shared.FONT_PS_NAMES = data["ps_index"]
-            self._font_faces = faces
-            self._font_families = families
-        except Exception as exc:  # never let font enumeration crash the page
-            from utils.logger import logger as LOGGER
-
-            LOGGER.warning(f"QML font enumeration failed: {exc}")
+        ensure_font_table()
+        if shared.ALL_FONT_FAMILIES and not (
+            _QML_FONT_FACES is not None
+            and shared.ALL_FONT_FAMILIES == _QML_FONT_DISPLAY
+        ):
+            # External/test font tables (legacy init or fixtures) win.
+            self._font_families = list(shared.ALL_FONT_FAMILIES)
             self._font_faces = []
-            self._font_families = []
+        else:
+            self._font_faces = list(_QML_FONT_FACES or [])
+            self._font_families = list(_QML_FONT_FAMILIES)
         self._fonts_ready = True
 
     # ── dialog plumbing ──────────────────────────────────────

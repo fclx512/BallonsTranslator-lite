@@ -17,6 +17,7 @@ Job JSON (written by ``ui_qml/inpaint_bridge.py``)::
       "mask_png_b64": "...",          # grayscale mask crop, same size as rect
       "mode": "brush" | "rect" | "ai",
       "inpainter": "" | "LLMInpaint", # optional engine override
+      "request_id": 1,                # echoed back for stale-result checks
       "fake_inpaint": {...}           # TEST ONLY: deterministic fill
     }
 
@@ -24,9 +25,10 @@ Protocol (stdout, one JSON object per line, prefix ``BT_INPAINT_EVENT ``):
 
     started -> done
 
-``done.result`` carries the expanded ``rect`` and a PNG crop (base64) of the
-repaired layer; the controller composites it onto the project's inpainted
-layer and records one unified undo command.
+``done.result`` carries the user selection ``rect`` and a PNG crop (base64) of
+the repaired selection, plus the larger ``inference_rect`` window used to give
+local inpainters surrounding context. The controller composites the selection
+crop onto the project's inpainted layer and records one unified undo command.
 """
 
 from __future__ import annotations
@@ -214,20 +216,32 @@ def _run(job: dict) -> dict:
     padding = getattr(getattr(pcfg, "drawpanel", None), "qwen_padding", None)
     if not isinstance(padding, QwenPadding):
         padding = QwenPadding()
-    alpha_bounds = None
-    if img.ndim == 3 and img.shape[2] == 4:
-        if mode == "rect":
-            alpha_bounds = qwen_inpaint_window(
-                rect, page_w, page_h, QwenPadding(minimum=0)
-            )
-        else:
-            alpha_bounds = enlarge_window(rect, page_w, page_h)
-
+    is_rgba = img.ndim == 3 and img.shape[2] == 4
+    is_llm = engine_name == "LLMInpaint"
+    alpha_region = None
     if qwen_active:
+        alpha_bounds = None
+        if is_rgba:
+            # Preserve each tool's original alpha neighborhood as RGB padding changes.
+            alpha_bounds = (
+                qwen_inpaint_window(rect, page_w, page_h, QwenPadding(minimum=0))
+                if mode == "rect"
+                else enlarge_window(rect, page_w, page_h)
+            )
         img_crop, mask_pad, bounds, alpha_region = inpaint_crop(
             img, mask, rect, padding, alpha_bounds=alpha_bounds
         )
         options = {"qwen_padding": padding}
+        if alpha_region is not None:
+            options["alpha_region"] = alpha_region
+    elif mode == "rect" and not is_llm:
+        # Give local rectangle inpainters surrounding pixels, including at page
+        # corners, while keeping alpha sampling inside the selection.
+        alpha_bounds = rect if is_rgba else None
+        img_crop, mask_pad, bounds, alpha_region = inpaint_crop(
+            img, mask, rect, QwenPadding(minimum=0), alpha_bounds=alpha_bounds
+        )
+        options = {}
         if alpha_region is not None:
             options["alpha_region"] = alpha_region
     else:
@@ -263,13 +277,24 @@ def _run(job: dict) -> dict:
     if inpainted_crop is None:
         raise RuntimeError("Inpainter returned no image")
     inpainted_crop = np.asarray(inpainted_crop)
-    if inpainted_crop.shape[:2] != (bounds[3] - bounds[1], bounds[2] - bounds[0]):
+    expected_shape = (bounds[3] - bounds[1], bounds[2] - bounds[0])
+    if inpainted_crop.shape[:2] != expected_shape:
         raise RuntimeError("Inpainter returned an unexpected crop size")
+    # Inference may read extra context, but the callback owns only the selection.
+    left, top, _right, _bottom = bounds
+    sx1, sy1 = x1 - left, y1 - top
+    sx2, sy2 = x2 - left, y2 - top
+    if sx2 <= sx1 or sy2 <= sy1:
+        raise RuntimeError("Selection is outside the inference window")
+    selection_crop = inpainted_crop[sy1:sy2, sx1:sx2]
     return {
-        "rect": [int(v) for v in bounds],
-        "crop_png_b64": _encode_png(inpainted_crop),
+        "rect": [int(v) for v in rect],
+        "inference_rect": [int(v) for v in bounds],
+        "crop_png_b64": _encode_png(selection_crop),
         "engine": engine_name,
         "mode": mode,
+        "request_id": job.get("request_id"),
+        "page_name": str(job.get("page_name") or ""),
     }
 
 

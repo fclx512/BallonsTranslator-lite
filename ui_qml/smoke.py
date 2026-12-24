@@ -857,6 +857,21 @@ def _section_pipeline(ctx) -> str:
     try:
         td = pipeline._stages["textdetector"]
         module = td.module
+        # Module combos group skip -> separator -> normal/deps like legacy.
+        for state in pipeline._stages.values():
+            keys = list(state.keys)
+            skip = [k for k in keys if k.lower().startswith("none")]
+            assert keys[: len(skip)] == skip
+            assert len(state.module_tooltips) == len(keys)
+            rest_tips = [
+                bool(state.module_tooltips[idx])
+                for idx in range(len(skip), len(keys))
+            ]
+            assert rest_tips == sorted(rest_tips), (state.stage, keys, rest_tips)
+            expected_sep = len(skip) if len(skip) < len(keys) else -1
+            assert state.module_separator_index == expected_sep, state.stage
+        assert any(pipeline._stages["textdetector"].module_tooltips)
+        assert not any(pipeline._stages["translator"].module_tooltips)
         rows = {row["key"]: row for row in td.params_model.rows()}
         assert "merge text lines" in rows and rows["merge text lines"]["kind"] == "bool"
         assert rows["confidence threshold"]["kind"] == "line"
@@ -1138,6 +1153,25 @@ def _section_pipeline(ctx) -> str:
             assert inp.params["gpu blocks"]["value"] == high
             pipeline.setParamIntSlider("inpainter", "gpu blocks", low - 50)
             assert inp.params["gpu blocks"]["value"] == low
+
+        # Koharu exposes the upstream extra mask dilation as a clamped int slider.
+        td = pipeline._stages["textdetector"]
+        if "koharu" in td.keys:
+            pipeline.setModule("textdetector", td.keys.index("koharu"))
+            td = pipeline._stages["textdetector"]
+            td_rows = {row["key"]: row for row in td.params_model.rows()}
+            dilation = td_rows["extra mask dilation"]
+            assert dilation["kind"] == "int_slider"
+            assert dilation["minValue"] == 0
+            assert dilation["maxValue"] == 100
+            assert dilation["textValue"] == "0"
+            assert dilation["label"] == QCoreApplication.translate(
+                "ParamWidget", "Mask dilation"
+            )
+            pipeline.setParamIntSlider("textdetector", "extra mask dilation", 150)
+            assert td.params["extra mask dilation"]["value"] == 100
+            pipeline.setParamIntSlider("textdetector", "extra mask dilation", -5)
+            assert td.params["extra mask dilation"]["value"] == 0
     finally:
         pcfg.module.textdetector = old_td_module
         pcfg.module.textdetector_params = old_td_params
@@ -1562,8 +1596,11 @@ def _section_typesetting(ctx) -> str:
         fonts.hideSelected()
         assert "Smoke Font A" not in model_names(fonts.availableModel)
         assert "Smoke Font A" in model_names(fonts.excludedModel)
+        exclusion_signals: list[bool] = []
+        fonts.fontExclusionChanged.connect(lambda: exclusion_signals.append(True))
         fonts.acceptDialog()
         assert "Smoke Font A" in pcfg.excluded_fonts
+        assert exclusion_signals == [True]
         fonts.setExcludedChecked("Smoke Font A", True)
         fonts.showSelected()
         assert "Smoke Font A" in model_names(fonts.availableModel)
@@ -1632,6 +1669,31 @@ def _section_quick_menus(ctx) -> str:
         assert menu["slots"][4] == ["translate", "inpaint"]
         assert menu["direction"] == "left" and menu["trigger"] == old_trigger
 
+        # Reorder inside one slot, reject a move into a full slot, and remove
+        # via the drag-back path (same removeCommand slot as palette drops).
+        qm.addCommand(4, 1, "translate", 4, 0)
+        menu = pcfg.pie_menus[0]
+        assert menu["slots"][4] == ["inpaint", "translate"]
+        qm.addCommand(5, 99, "reset_angle", -1, -1)
+        assert pcfg.pie_menus[0]["slots"][5] == [
+            "drag_decorations",
+            "snap_alignment",
+            "reset_angle",
+        ]
+        qm.addCommand(5, 0, "inpaint", 4, 0)
+        menu = pcfg.pie_menus[0]
+        assert menu["slots"][4] == ["inpaint", "translate"]
+        assert len(menu["slots"][5]) == 3
+        qm.addCommand(6, 0, "reset_angle", -1, -1)
+        assert pcfg.pie_menus[0]["slots"][6] == []
+        qm.addCommand(6, 0, "translate", 4, 1)
+        assert pcfg.pie_menus[0]["slots"][6] == ["translate"]
+        assert pcfg.pie_menus[0]["slots"][4] == ["inpaint"]
+        qm.removeCommand(6, 0)
+        assert pcfg.pie_menus[0]["slots"][6] == []
+        qm.addCommand(4, 99, "translate", -1, -1)
+        assert pcfg.pie_menus[0]["slots"][4] == ["inpaint", "translate"]
+
         # List layout is independent; pcfg shape reloads through a new controller.
         qm.setStyleIndex(1)
         qm.addCommand(0, 99, "translate", -1, -1)
@@ -1639,6 +1701,23 @@ def _section_quick_menus(ctx) -> str:
         clone = QuickMenusController(persist=False)
         assert "translate" in clone._menus[0]["panels"][0]
         assert "translate" in clone._menus[0]["slots"][4]
+
+        # List reorder/move guards and drag-back removal.
+        panels_before = [list(p) for p in pcfg.pie_menus[0]["panels"]]
+        assert panels_before[0] == ["copy", "copy_src", "translate"]
+        qm.addCommand(0, 0, "translate", 0, 2)
+        panels = pcfg.pie_menus[0]["panels"]
+        assert panels[0] == ["translate", "copy", "copy_src"]
+        qm.addCommand(0, 0, "paste", 1, 0)
+        panels = pcfg.pie_menus[0]["panels"]
+        assert panels[0] == ["translate", "copy", "copy_src"]
+        assert panels[1] == ["paste", "paste_src"]
+        qm.addCommand(1, 0, "copy", 0, 1)
+        panels = pcfg.pie_menus[0]["panels"]
+        assert panels[0] == ["translate", "copy_src"]
+        assert panels[1] == ["copy", "paste", "paste_src"]
+        qm.removeCommand(1, 0)
+        assert pcfg.pie_menus[0]["panels"][1] == ["paste", "paste_src"]
 
         # Sector count change keeps trigger/direction and existing state.
         qm.setDirectionIndex(0)
@@ -1650,7 +1729,7 @@ def _section_quick_menus(ctx) -> str:
         qm._menus = [_normalize_menu(m) for m in old_menus]
         qm._current = 0
         qm._reload()
-    return "quick menus: slot add/cap/move, list panels, persistence, state preserved OK"
+    return "quick menus: slot add/cap/reorder/move/remove, list panels, guards, persistence, state preserved OK"
 
 
 def _section_translation_prep(ctx) -> str:

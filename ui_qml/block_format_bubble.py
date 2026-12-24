@@ -602,6 +602,21 @@ class BubbleBandProfile:
             return 0.5, 0.5
         return low, high
 
+    def room_around(self, ink: QRectF, rect: QRectF) -> QRectF:
+        """Contour spans crossed by *ink*, excluding tails and cut corners."""
+        width = max(1.0, float(rect.width()))
+        height = max(1.0, float(rect.height()))
+        left, right = self.band(ink.top() / height, ink.bottom() / height)
+        top, bottom = self.band(
+            ink.left() / width, ink.right() / width, vertical=True
+        )
+        return QRectF(
+            left * width,
+            top * height,
+            (right - left) * width,
+            (bottom - top) * height,
+        )
+
 
 __all__ = [
     "SHAPE_ELLIPSE",

@@ -91,7 +91,8 @@ from .block_format_bubble import (
 from .block_format_effects import (
     FilterContext,
     apply_filter_rgba,
-    normalize_filter_params,
+    filter_expands_alpha,
+    filter_tile_halo,
     resolve_filter_id,
 )
 from .block_format_transform import compile_block_transform
@@ -155,6 +156,86 @@ DEFAULT_FONT_FAMILY = "Microsoft YaHei UI"
 MIN_PIXEL_SIZE = 4
 MAX_FIT_ITERATIONS = 24
 FIT_STEP = 0.92
+EFFECT_RASTER_GUARD = 2.0
+
+
+def flow_inset(
+    extent: float,
+    extra: float = 0.0,
+    rules: TypographyRules | None = None,
+) -> float:
+    """Space kept between bubble contour bands and text ink in flow layout."""
+    if rules is None:
+        rules = read_typography_rules()
+    ratio = min(1.0, max(0.0, float(rules.bubble_margin_ratio)) + float(extra))
+    return max(4.0, float(extent) * ratio)
+
+
+def _flow_extent_for_styles(
+    styles: Sequence[_RunStyle],
+    vertical: bool,
+    scale: float,
+    base_extent: float | None = None,
+) -> float:
+    """Mirror legacy flow line/column extent (glyph ink plus annotations)."""
+    if base_extent is None:
+        if styles:
+            base_extent = max(
+                _font_info(style, scale).glyph_width
+                if vertical
+                else _font_info(style, scale).tight_height
+                for style in styles
+            )
+        else:
+            info = _font_info(_RunStyle(), scale)
+            base_extent = info.glyph_width if vertical else info.tight_height
+    extent = max(1.0, float(base_extent)) + 0.5
+    if styles:
+        max_px = max(max(2.0, float(style.size) * scale) for style in styles)
+        if any(str(getattr(style, "ruby_text", "") or "") for style in styles):
+            extent += max_px * 0.75 + 2.0
+        if any(
+            str(getattr(style, "emphasis_style", "none") or "none")
+            in EMPHASIS_GLYPHS
+            for style in styles
+        ):
+            extent += max_px * 0.5
+    return extent
+
+
+def block_flow_extent(blk, font_size: float) -> float:
+    """Return the legacy flow extent for ``blk`` at ``font_size`` pixels."""
+    size = max(1.0, float(font_size))
+    base_style = replace(_base_style_from_block(blk), size=size)
+    paragraphs = _paragraphs_for_block(blk, base_style)
+    styles = [
+        run.style for paragraph in paragraphs for run in paragraph.runs
+    ]
+    return _flow_extent_for_styles(
+        styles, bool(getattr(blk, "vertical", False)), 1.0
+    )
+
+
+def _flow_bounds(flow_profile) -> QRectF:
+    """Normalized contour bounds, falling back to the full block rect."""
+    full = QRectF(0.0, 0.0, 1.0, 1.0)
+    bounds = getattr(flow_profile, "bounds", None)
+    if not isinstance(bounds, QRectF):
+        return full
+    values = (
+        bounds.x(),
+        bounds.y(),
+        bounds.width(),
+        bounds.height(),
+    )
+    if not all(math.isfinite(float(value)) for value in values):
+        return full
+    if bounds.width() <= 1e-6 or bounds.height() <= 1e-6:
+        return full
+    clipped = bounds.intersected(full)
+    if clipped.width() <= 1e-6 or clipped.height() <= 1e-6:
+        return full
+    return clipped
 
 _VOID_TAGS = frozenset({"br", "img", "hr", "input", "meta", "link", "area", "base", "col", "embed", "param", "source", "track", "wbr"})
 _SKIP_TAGS = frozenset({"head", "style", "title", "script"})
@@ -223,6 +304,7 @@ class _RunStyle:
     ruby_position: str = DEFAULT_RUBY_POSITION
     ligature_common: str = "default"
     ligature_discretionary: str = "enabled"
+    ligature_historical: str = "default"
     ligature_contextual: str = "default"
     oldstyle_nums: str = "default"
 
@@ -296,6 +378,9 @@ def _base_style_from_block(blk) -> _RunStyle:
         ligature_discretionary=_normalize_typography_state(
             _typography_value(blk, "ligature_discretionary", "enabled"),
             "enabled",
+        ),
+        ligature_historical=_normalize_typography_state(
+            _typography_value(blk, "ligature_historical", "default")
         ),
         ligature_contextual=_normalize_typography_state(
             _typography_value(blk, "ligature_contextual", "default")
@@ -808,6 +893,7 @@ def _apply_declarations(style: _RunStyle, declarations: dict[str, str]) -> _RunS
                 result,
                 ligature_common="disabled",
                 ligature_discretionary="disabled",
+                ligature_historical="disabled",
                 ligature_contextual="disabled",
             )
         elif tokens == ["normal"]:
@@ -815,6 +901,7 @@ def _apply_declarations(style: _RunStyle, declarations: dict[str, str]) -> _RunS
                 result,
                 ligature_common="default",
                 ligature_discretionary="default",
+                ligature_historical="default",
                 ligature_contextual="default",
             )
         else:
@@ -828,6 +915,10 @@ def _apply_declarations(style: _RunStyle, declarations: dict[str, str]) -> _RunS
                     updates["ligature_discretionary"] = "enabled"
                 elif token == "no-discretionary-ligatures":
                     updates["ligature_discretionary"] = "disabled"
+                elif token == "historical-ligatures":
+                    updates["ligature_historical"] = "enabled"
+                elif token == "no-historical-ligatures":
+                    updates["ligature_historical"] = "disabled"
                 elif token == "contextual":
                     updates["ligature_contextual"] = "enabled"
                 elif token == "no-contextual":
@@ -1464,6 +1555,7 @@ def _sane_rect(rect: QRectF, px: float) -> bool:
 _LIGATURE_FEATURE_TAGS = {
     "common": ("liga", "clig"),
     "discretionary": ("dlig",),
+    "historical": ("hlig",),
     "contextual": ("calt",),
 }
 FONT_FEATURE_SUPPORTED = bool(
@@ -1475,9 +1567,13 @@ FONT_FEATURE_SUPPORTED = bool(
 
 def _style_feature_values(style: _RunStyle) -> tuple[tuple[str, int], ...]:
     values: list[tuple[str, int]] = []
+    identity_spacing = abs(float(style.letter_spacing) - 1.0) <= 1e-9
     for axis, tags in _LIGATURE_FEATURE_TAGS.items():
         state = getattr(style, f"ligature_{axis}", "default")
         if state not in ("enabled", "disabled"):
+            continue
+        if axis == "historical" and state == "enabled" and not identity_spacing:
+            # Legacy leaves hlig unset while tracking suppresses it.
             continue
         value = 1 if state == "enabled" else 0
         for tag in tags:
@@ -1651,6 +1747,9 @@ def _key_path(key, text: str) -> tuple[QPainterPath, QRectF]:
 
 _COMMON_LIGATURE_SEQUENCES = frozenset(("ffi", "ffl", "fi", "fl", "ff"))
 _DISCRETIONARY_LIGATURE_SEQUENCES = frozenset(("ft", "st", "ct", "sp"))
+_HISTORICAL_LIGATURE_SEQUENCES = frozenset(
+    ("ct", "st", "fs", "sf", "\u017ft", "\u017fl", "\u017f\u017f", "\u017fs", "\u017fh", "\u017fk", "\u017fb")
+)
 
 
 @lru_cache(maxsize=4096)
@@ -1662,7 +1761,7 @@ def _ligature_substitutes(
     italic: bool,
     features: tuple[tuple[str, int], ...],
 ) -> bool:
-    if not FONT_FEATURE_SUPPORTED or len(text) < 2:
+    if len(text) < 2:
         return False
     try:
         _font, metrics, _info = _font_bundle(
@@ -1687,15 +1786,23 @@ def _merge_ligature_atoms(atoms: Sequence[object], scale: float) -> list[object]
         if (
             not isinstance(atom, _GlyphAtom)
             or len(atom.text) != 1
-            or not atom.text.isascii()
             or not atom.text.isalpha()
         ):
             result.append(atom)
             index += 1
             continue
         style = atom.style
-        allow_common = style.ligature_common != "disabled"
+        identity_spacing = abs(float(style.letter_spacing) - 1.0) <= 1e-9
+        # Legacy `sync_native_ligature_shaping`: optional features are
+        # suppressed by non-identity tracking unless explicitly enabled
+        # (common/discretionary override tracking; historical does not).
+        allow_common = style.ligature_common == "enabled" or (
+            style.ligature_common == "default" and identity_spacing
+        )
         allow_discretionary = style.ligature_discretionary == "enabled"
+        allow_historical = (
+            style.ligature_historical == "enabled" and identity_spacing
+        )
         merged = False
         for length in (3, 2):
             if index + length > total:
@@ -1705,7 +1812,6 @@ def _merge_ligature_atoms(atoms: Sequence[object], scale: float) -> list[object]
                 isinstance(item, _GlyphAtom)
                 and item.style == style
                 and len(item.text) == 1
-                and item.text.isascii()
                 and item.text.isalpha()
                 for item in sequence
             ):
@@ -1716,6 +1822,8 @@ def _merge_ligature_atoms(atoms: Sequence[object], scale: float) -> list[object]
             ) or (
                 allow_discretionary
                 and text in _DISCRETIONARY_LIGATURE_SEQUENCES
+            ) or (
+                allow_historical and text in _HISTORICAL_LIGATURE_SEQUENCES
             )
             if not allowed:
                 continue
@@ -2321,12 +2429,7 @@ def _layout_horizontal(
         tuple[_Paragraph, tuple[object, ...], tuple[float, float] | None]
     ] = []
     if flow_profile is not None:
-        inset = max(4.0, min(rect.width(), rect.height()) * 0.03)
-        bounds = flow_profile.bounds
-        shape_top = rect.top() + bounds.top() * rect.height() + inset
-        shape_bottom = rect.top() + bounds.bottom() * rect.height() - inset
-        shape_center = rect.top() + bounds.center().y() * rect.height()
-        available_h = max(1.0, shape_bottom - shape_top)
+        bounds = _flow_bounds(flow_profile)
         max_style = base_style
         for _para, atoms in logical:
             for atom in atoms:
@@ -2334,6 +2437,20 @@ def _layout_horizontal(
                     if style.size > max_style.size:
                         max_style = style
         estimate_h = _font_info(max_style, scale).tight_height
+        flow_styles = [
+            style
+            for _para, atoms in logical
+            for atom in atoms
+            for style in _atom_styles(atom)
+        ]
+        inset = flow_inset(
+            _flow_extent_for_styles(flow_styles, False, scale, estimate_h),
+            rules=rules,
+        )
+        shape_top = rect.top() + bounds.top() * rect.height() + inset
+        shape_bottom = rect.top() + bounds.bottom() * rect.height() - inset
+        shape_center = rect.top() + bounds.center().y() * rect.height()
+        available_h = max(1.0, shape_bottom - shape_top)
         step_est = max(
             1.0,
             estimate_h
@@ -2553,7 +2670,7 @@ def _layout_horizontal(
     content_w = max((line.line_w for line in lines), default=0.0)
     if flow_profile is not None:
         shape_center_y = (
-            rect.top() + flow_profile.bounds.center().y() * rect.height()
+            rect.top() + _flow_bounds(flow_profile).center().y() * rect.height()
         )
         y_shift = shape_center_y - total_h / 2.0
     else:
@@ -2807,9 +2924,18 @@ def _layout_vertical(
     wrapped: list[
         tuple[_Paragraph, tuple[object, ...], tuple[float, float] | None]
     ] = []
-    inset = max(4.0, min(rect.width(), rect.height()) * 0.03)
     if flow_profile is not None:
-        bounds = flow_profile.bounds
+        flow_styles = [
+            style
+            for _para, atoms in logical
+            for atom in atoms
+            for style in _atom_styles(atom)
+        ]
+        inset = flow_inset(
+            _flow_extent_for_styles(flow_styles, True, scale, base_w),
+            rules=rules,
+        )
+        bounds = _flow_bounds(flow_profile)
         shape_left = rect.left() + bounds.left() * rect.width() + inset
         shape_right = rect.left() + bounds.right() * rect.width() - inset
         shape_center_x = rect.left() + bounds.center().x() * rect.width()
@@ -3017,7 +3143,7 @@ def _layout_vertical(
     content_h_max = max((column.content_h for column in columns), default=0.0)
     alignment = _block_alignment(blk)
     if flow_profile is not None:
-        bounds = flow_profile.bounds
+        bounds = _flow_bounds(flow_profile)
         profile_left = rect.left() + bounds.left() * rect.width()
         profile_right = rect.left() + bounds.right() * rect.width()
         total_left = (profile_left + profile_right - total_w) / 2.0
@@ -3413,6 +3539,163 @@ def _plan_fits(plan: _LayoutPlan, rect: QRectF) -> bool:
         plan.width <= max(rect.width(), 1.0) + 0.5
         and plan.height <= max(rect.height(), 1.0) + 0.5
     )
+
+
+@dataclass(frozen=True)
+class BlockLayoutMeasure:
+    """Result of measuring a block's own flow layout at one font size."""
+
+    font_size: float
+    width: float
+    height: float
+    ink: QRectF
+    flow_overflow: bool
+    fits: bool
+    vertical: bool
+    rendered_px: int
+
+
+@lru_cache(maxsize=64)
+def _band_profile_cached(shape) -> BubbleBandProfile:
+    return BubbleBandProfile(shape)
+
+
+def flow_profile_for_block(blk):
+    """Return the cached contour profile the renderer uses for ``blk``."""
+    if not bool(getattr(blk, "bubble_layout", False)):
+        return None
+    raw_shape = getattr(blk, "bubble_shape", None)
+    shape = (
+        raw_shape
+        if hasattr(raw_shape, "nodes")
+        else load_bubble_shape(raw_shape)
+    )
+    if shape is None:
+        return None
+    try:
+        return _band_profile_cached(shape)
+    except Exception:
+        return None
+
+
+def _plan_ink_bounds(plan: _LayoutPlan, blk) -> QRectF:
+    slant = _as_float(getattr(blk, "glyph_slant_angle", 0.0), 0.0)
+    bounds = QRectF()
+    for draw in plan.glyphs:
+        path, bbox = _key_path(draw.font_key, draw.text)
+        if path.isEmpty():
+            continue
+        rect = _mapped_path(draw, path, bbox, slant).boundingRect()
+        if rect.isEmpty():
+            continue
+        bounds = rect if bounds.isNull() else bounds.united(rect)
+    return bounds
+
+
+_NO_PROFILE = object()
+
+
+def measure_block_layout(
+    blk,
+    rect: QRectF,
+    font_size: float,
+    *,
+    flow_profile=_NO_PROFILE,
+    rules: TypographyRules | None = None,
+    include_ink: bool = True,
+) -> BlockLayoutMeasure:
+    """Measure the renderer's flow layout without painting a texture.
+
+    ``flow_profile`` defaults to the same contour activation and cache the
+    painting path uses; pass ``None`` explicitly to measure a plain rectangle.
+    """
+    rect = QRectF(rect)
+    size = max(1.0, float(font_size))
+    if flow_profile is _NO_PROFILE:
+        flow_profile = flow_profile_for_block(blk)
+    base_style = _base_style_from_block(blk)
+    style = replace(base_style, size=size)
+    paragraphs = _paragraphs_for_block(blk, style)
+    vertical = bool(getattr(blk, "vertical", False))
+    rendered_px = max(MIN_PIXEL_SIZE, int(round(size)))
+    if not paragraphs or not _paragraphs_have_text(paragraphs):
+        return BlockLayoutMeasure(
+            size, 0.0, 0.0, QRectF(), False, True, vertical, rendered_px
+        )
+    rules = rules if rules is not None else read_typography_rules()
+    if vertical:
+        plan = _layout_vertical(
+            paragraphs,
+            blk,
+            rect,
+            style,
+            1.0,
+            flow_profile=flow_profile,
+            rules=rules,
+        )
+    else:
+        plan = _layout_horizontal(
+            paragraphs,
+            blk,
+            rect,
+            style,
+            1.0,
+            flow_profile=flow_profile,
+            rules=rules,
+        )
+    ink = _plan_ink_bounds(plan, blk) if include_ink else QRectF()
+    return BlockLayoutMeasure(
+        font_size=size,
+        width=float(plan.width),
+        height=float(plan.height),
+        ink=ink,
+        flow_overflow=bool(plan.flow_overflow),
+        fits=_plan_fits(plan, rect),
+        vertical=vertical,
+        rendered_px=rendered_px,
+    )
+
+
+def measure_block_render_metrics(
+    blk,
+    base_width: float | None = None,
+    base_height: float | None = None,
+) -> tuple[bool, float, float]:
+    """Return ``(overflows, needed_width, needed_height)`` from layout.
+
+    Same shape as ``MainWindowController.block_render_metrics`` but derived
+    from the renderer's own layout plan at the block's current font size,
+    matching the legacy overflow criterion (layout size vs display rect).
+    """
+    if base_width is None or base_height is None:
+        xyxy = [float(v) for v in (getattr(blk, "xyxy", (0, 0, 1, 1)) or (0, 0, 1, 1))[:4]]
+        if base_width is None:
+            base_width = max(1.0, xyxy[2] - xyxy[0])
+        if base_height is None:
+            base_height = max(1.0, xyxy[3] - xyxy[1])
+    base_w = max(1.0, float(base_width))
+    base_h = max(1.0, float(base_height))
+    base_style = _base_style_from_block(blk)
+    paragraphs = _paragraphs_for_block(blk, base_style)
+    if not paragraphs or not _paragraphs_have_text(paragraphs):
+        return False, base_w, base_h
+    measure = measure_block_layout(
+        blk,
+        QRectF(0.0, 0.0, base_w, base_h),
+        base_style.size,
+    )
+    needed_w = max(base_w, float(measure.width))
+    needed_h = max(base_h, float(measure.height))
+    max_w = max(base_w * 8.0, base_w + 2048.0)
+    max_h = max(base_h * 8.0, base_h + 2048.0)
+    needed_w = min(needed_w, max_w)
+    needed_h = min(needed_h, max_h)
+    overflows = (
+        bool(measure.flow_overflow)
+        or needed_w > base_w + 0.5
+        or needed_h > base_h + 0.5
+    )
+    return overflows, needed_w, needed_h
 
 
 def _max_style_size(paragraphs: Sequence[_Paragraph], base_style: _RunStyle) -> float:
@@ -3897,6 +4180,106 @@ def _effect_stack_for_block(blk, font_px: float) -> TextEffectStack:
     return TextEffectStack(opacity, tuple(effects))
 
 
+def _effect_padding_for_stack(
+    stack, font_px: float, render_scale: float = 1.0
+) -> float:
+    """Mirror legacy conservative effect padding for one stable stack."""
+    font_px = max(1.0, float(font_px))
+    effects = list(getattr(stack, "effects", ()) or ())
+    active_strokes = [
+        effect
+        for effect in effects
+        if isinstance(effect, StrokeEffect)
+        and not effect.is_neutral()
+    ]
+    stroke_outset = 0.0
+    if active_strokes:
+        stroke_outset = max(
+            font_px
+            * (float(stroke.width) + 0.05)
+            * (0.0 if stroke.position == "inside" else 0.5)
+            for stroke in active_strokes
+        )
+    padding = stroke_outset
+    exterior_padding = None
+    for effect in effects:
+        if getattr(effect, "enabled", True) is False:
+            continue
+        if effect.is_neutral():
+            continue
+        if isinstance(effect, ShadowEffect) and effect.shadow_type != "inner":
+            blur = max(0.0, float(effect.blur)) * font_px
+            spread = max(0.0, float(effect.spread)) * font_px
+            distance = max(0.0, float(effect.distance)) * font_px
+            radians = math.radians(float(effect.angle))
+            dx = math.cos(radians) * distance
+            dy = math.sin(radians) * distance
+            reach = 0.0 if effect.shadow_type == "long" else blur + spread
+            effect_padding = (
+                stroke_outset + reach + max(abs(dx), abs(dy))
+            )
+            exterior_padding = (
+                effect_padding
+                if exterior_padding is None
+                else max(exterior_padding, effect_padding)
+            )
+        elif isinstance(effect, GlowEffect) and effect.glow_type != "inner":
+            size = max(0.0, float(effect.size)) * font_px
+            spread = max(0.0, float(effect.spread)) * font_px
+            effect_padding = stroke_outset + size + spread
+            exterior_padding = (
+                effect_padding
+                if exterior_padding is None
+                else max(exterior_padding, effect_padding)
+            )
+    if exterior_padding is not None:
+        padding = max(padding, exterior_padding + EFFECT_RASTER_GUARD)
+    filter_padding = 0.0
+    for effect in effects:
+        if (
+            not isinstance(effect, FilterEffect)
+            or not bool(getattr(effect, "enabled", True))
+        ):
+            continue
+        if not filter_expands_alpha(effect.filter_id):
+            continue
+        worst = 0.0
+        for scale in (0.5, float(render_scale)):
+            if scale <= 0.0:
+                continue
+            halo = filter_tile_halo(
+                effect.filter_id,
+                effect.params_dict(),
+                scale,
+                schema_version=effect.schema_version,
+            )
+            if halo > 0:
+                worst = max(worst, halo / scale)
+        filter_padding += worst
+    padding += filter_padding
+    if padding > 0.0:
+        # Match legacy QTextLayout 26.6 fixed-point outward rounding.
+        padding = math.ceil(math.nextafter(padding * 64.0, -math.inf)) / 64.0
+    return max(0.0, float(padding))
+
+
+def block_effect_padding(
+    blk, font_px: float | None = None, render_scale: float = 1.0
+) -> float:
+    """Return the transparent padding legacy reserves around a block surface."""
+    if font_px is None:
+        base_style = _base_style_from_block(blk)
+        paragraphs = _paragraphs_for_block(blk, base_style)
+        font_px = (
+            _max_style_size(paragraphs, base_style)
+            if paragraphs
+            else base_style.size
+        )
+    font_px = max(1.0, float(font_px))
+    stack = _effect_stack_for_block(blk, font_px)
+    return _effect_padding_for_stack(stack, font_px, render_scale)
+
+
 def _effect_paint_brush(paint, width: int, height: int) -> QBrush | None:
     if isinstance(paint, SolidPaint):
         return QBrush(QColor(int(paint.color[0]), int(paint.color[1]), int(paint.color[2])))
@@ -4246,49 +4629,13 @@ def _load_asset_qimage(asset, asset_dir) -> QImage | None:
         return None
 
 
-def _procedural_texture_image(paint: TexturePaint) -> QImage | None:
-    """Deterministic fallback pattern when a TexturePaint asset is missing.
-
-    The asset reference is kept untouched in project data; this only gives
-    the renderer a visible, stable pattern instead of crashing or painting
-    nothing for an unreadable/missing raster file.
-    """
-    asset = paint.asset
-    if asset is None:
-        return None
-    digest = "".join(ch for ch in str(getattr(asset, "digest", "")) if ch in "0123456789abcdef")
-    seed = int(digest[:8], 16) if len(digest) >= 8 else 0x5A17
-    red_a = 96 + (seed & 0x3F)
-    green_a = 96 + ((seed >> 6) & 0x3F)
-    blue_a = 96 + ((seed >> 12) & 0x3F)
-    red_b = 200 - (seed & 0x1F)
-    green_b = 200 - ((seed >> 5) & 0x1F)
-    blue_b = 200 - ((seed >> 10) & 0x1F)
-    image = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(QColor(red_a, green_a, blue_a, 255))
-    painter = QPainter(image)
-    try:
-        color_b = QColor(red_b, green_b, blue_b, 255)
-        for y in range(0, 32, 8):
-            for x in range(0, 32, 8):
-                if ((x // 8) + (y // 8)) % 2 == 0:
-                    painter.fillRect(x, y, 8, 8, color_b)
-    finally:
-        painter.end()
-    return image
-
-
 def _texture_paint_image(
     paint: TexturePaint,
     width: int,
     height: int,
     asset_dir=None,
-    *,
-    fallback: bool = True,
 ) -> QImage | None:
     source = _load_asset_qimage(paint.asset, asset_dir)
-    if source is None and fallback:
-        source = _procedural_texture_image(paint)
     if source is None or source.isNull() or width <= 0 or height <= 0:
         return None
     try:
@@ -4520,9 +4867,18 @@ def _paint_plan(
     height: int,
     font_px: float,
     asset_dir=None,
+    *,
+    padding: float = 0.0,
+    logical_width: float | None = None,
+    logical_height: float | None = None,
 ) -> None:
     stack = _effect_stack_for_block(blk, font_px)
     slant = _as_float(getattr(blk, "glyph_slant_angle", 0.0), 0.0)
+    padding = max(0.0, float(padding))
+    if logical_width is None:
+        logical_width = max(1.0, float(width) - 2.0 * padding)
+    if logical_height is None:
+        logical_height = max(1.0, float(height) - 2.0 * padding)
     overall_opacity = max(
         0.0, min(1.0, float(getattr(stack, "overall_opacity", 1.0)))
     )
@@ -4695,14 +5051,20 @@ def _paint_plan(
         if isinstance(effect, FilterEffect):
             try:
                 rgba = _rgba_array_from_image(surface)
-                context = FilterContext(1.0, 0, 0, False)
+                context = FilterContext(
+                    1.0,
+                    -int(round(padding)),
+                    -int(round(padding)),
+                    False,
+                    float(logical_width),
+                    float(logical_height),
+                )
                 filtered = apply_filter_rgba(
                     rgba,
                     effect.filter_id,
-                    normalize_filter_params(
-                        effect.filter_id, effect.params_dict()
-                    ),
+                    effect.params_dict(),
                     context,
+                    schema_version=effect.schema_version,
                 )
                 if (
                     filtered is not None
@@ -4722,7 +5084,6 @@ def _paint_plan(
                     width,
                     height,
                     asset_dir,
-                    fallback=False,
                 )
             except Exception:
                 layer = None
@@ -4823,7 +5184,9 @@ def _paint_plan(
     painter.restore()
 
 
-def _paint_block_bubble_background(image: QImage, blk, width: int, height: int) -> None:
+def _paint_block_bubble_background(
+    image: QImage, blk, width: int, height: int, padding: float = 0.0
+) -> None:
     raw_bubble = getattr(blk, "bubble", None)
     raw_shape = getattr(blk, "bubble_shape", None)
     has_bubble = raw_bubble is not None
@@ -4845,8 +5208,18 @@ def _paint_block_bubble_background(image: QImage, blk, width: int, height: int) 
     else:
         style = BubbleStyle()
         region = None
-    base_rect = QRectF(0.0, 0.0, float(width), float(height))
-    rect = QRectF(region) if region is not None else base_rect
+    padding = max(0.0, float(padding))
+    base_rect = QRectF(
+        padding,
+        padding,
+        max(1.0, float(width) - 2.0 * padding),
+        max(1.0, float(height) - 2.0 * padding),
+    )
+    rect = (
+        QRectF(region).translated(padding, padding)
+        if region is not None
+        else base_rect
+    )
     body = None
     # Legacy bubble style owns the visible body when present; otherwise paint
     # the upstream cubic flow shape as a default-style bubble body so a
@@ -4927,23 +5300,40 @@ def _warp_image(
     return result.copy()
 
 
-def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
-    """Paint the translated text of ``blk`` into the transparent ``image``."""
+def paint_block_text_image(
+    image: QImage, blk, asset_dir=None, *, padding: float = 0.0
+) -> None:
+    """Paint the translated text of ``blk`` into the transparent ``image``.
+
+    When ``padding`` is positive the caller has allocated a transparent
+    border of ``padding`` logical pixels on every side (image size is the
+    block rect plus ``2 * padding``); layout, bubble background and filter
+    coordinates remain anchored to the original unpadded block rect.
+    """
     if image is None or image.isNull():
         return
     width = image.width()
     height = image.height()
     if width <= 0 or height <= 0:
         return
+    padding = max(0.0, float(padding))
+    if width <= 2.0 * padding or height <= 2.0 * padding:
+        padding = 0.0
+    logical_width = max(1.0, float(width) - 2.0 * padding)
+    logical_height = max(1.0, float(height) - 2.0 * padding)
     try:
-        _paint_block_bubble_background(image, blk, width, height)
+        _paint_block_bubble_background(
+            image, blk, width, height, padding=padding
+        )
     except Exception:
         pass
     base_style = _base_style_from_block(blk)
     paragraphs = _paragraphs_for_block(blk, base_style)
     if not paragraphs or not _paragraphs_have_text(paragraphs):
         return
-    rect = QRectF(0.0, 0.0, float(width), float(height))
+    rect = QRectF(
+        padding, padding, logical_width, logical_height
+    )
     max_size = _max_style_size(paragraphs, base_style)
     # Read once per paint: every fit iteration and the final glyph plan must
     # share one snapshot of the global typography switches.
@@ -4951,19 +5341,7 @@ def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
     scale = 1.0
     plan: _LayoutPlan | None = None
     vertical = bool(getattr(blk, "vertical", False))
-    flow_profile = None
-    if bool(getattr(blk, "bubble_layout", False)):
-        raw_shape = getattr(blk, "bubble_shape", None)
-        shape = (
-            raw_shape
-            if hasattr(raw_shape, "nodes")
-            else load_bubble_shape(raw_shape)
-        )
-        if shape is not None:
-            try:
-                flow_profile = BubbleBandProfile(shape)
-            except Exception:
-                flow_profile = None
+    flow_profile = flow_profile_for_block(blk)
     for _attempt in range(MAX_FIT_ITERATIONS):
         if vertical:
             plan = _layout_vertical(
@@ -5006,7 +5384,18 @@ def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
         layer_painter = QPainter(layer)
         layer_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         layer_painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        _paint_plan(layer_painter, plan, blk, width, height, font_px, asset_dir=asset_dir)
+        _paint_plan(
+            layer_painter,
+            plan,
+            blk,
+            width,
+            height,
+            font_px,
+            asset_dir=asset_dir,
+            padding=padding,
+            logical_width=logical_width,
+            logical_height=logical_height,
+        )
         layer_painter.end()
         warped = _warp_image(layer, mapper, width, height)
         if warped is not None:
@@ -5017,5 +5406,16 @@ def paint_block_text_image(image: QImage, blk, asset_dir=None) -> None:
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-    _paint_plan(painter, plan, blk, width, height, font_px, asset_dir=asset_dir)
+    _paint_plan(
+        painter,
+        plan,
+        blk,
+        width,
+        height,
+        font_px,
+        asset_dir=asset_dir,
+        padding=padding,
+        logical_width=logical_width,
+        logical_height=logical_height,
+    )
     painter.end()

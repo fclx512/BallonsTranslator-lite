@@ -31,6 +31,10 @@ Item {
     // Block currently being edited inline on the canvas; its baked translation
     // texture is hidden so the live TextEdit overlay is the only text shown.
     property int editingBlockId: -1
+    // Selected block whose bubble anchors are being edited on the canvas;
+    // legacy hides the 8 rectangle resize handles while the bubble control
+    // owns the block's geometry.
+    property int bubbleEditBlockId: -1
 
     readonly property real invZoom: zoom > 0.0001 ? 1.0 / zoom : 1.0
     // Legacy TextBlkItem guide colors (ui/textitem.py TEXTRECT_*).
@@ -86,6 +90,7 @@ Item {
                 required property bool textOverflows
                 required property real textRenderW
                 required property real textRenderH
+                required property real textPadding
                 required property var outlineNodes
 
                 readonly property bool usePreview: root.previewActive && root.previewBlockId === blockDelegate.blockId
@@ -105,14 +110,15 @@ Item {
                 // to the block box (yellow warning border when it overflows);
                 // with it off, the texture auto-grows to show the full text.
                 Image {
-                    x: 0
-                    y: 0
-                    width: (!Settings.clipTextOverflow && blockDelegate.textOverflows)
-                           ? Math.max(blockDelegate.effectiveW, blockDelegate.textRenderW)
-                           : blockDelegate.effectiveW
-                    height: (!Settings.clipTextOverflow && blockDelegate.textOverflows)
-                            ? Math.max(blockDelegate.effectiveH, blockDelegate.textRenderH)
-                            : blockDelegate.effectiveH
+                    readonly property real pad: Math.max(0, blockDelegate.textPadding || 0)
+                    x: -pad
+                    y: -pad
+                    width: ((!Settings.clipTextOverflow && blockDelegate.textOverflows)
+                            ? Math.max(blockDelegate.effectiveW, blockDelegate.textRenderW)
+                            : blockDelegate.effectiveW) + 2 * pad
+                    height: ((!Settings.clipTextOverflow && blockDelegate.textOverflows)
+                             ? Math.max(blockDelegate.effectiveH, blockDelegate.textRenderH)
+                             : blockDelegate.effectiveH) + 2 * pad
                     visible: blockDelegate.translationText.length > 0
                              && blockDelegate.blockId !== root.editingBlockId
                     source: blockDelegate.translationText.length > 0
@@ -173,6 +179,7 @@ Item {
                         id: handleRect
                         required property var modelData
                         visible: blockDelegate.selected
+                                 && blockDelegate.blockId !== root.bubbleEditBlockId
                         width: Theme.space2 * root.invZoom
                         height: width
                         x: modelData[0] * blockDelegate.width - width / 2

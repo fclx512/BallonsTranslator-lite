@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Ballons.Theme 1.0
+import Ballons.Shell 1.0
 import "../components"
 
 // Editable style parameter form shared by global-library, base-style,
@@ -21,12 +22,33 @@ ColumnLayout {
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.textSecondary
     }
-    AppTextField {
+    AppComboBox {
         objectName: "fontStyleFamilyField"
         Layout.fillWidth: true
-        fieldValue: String(form.fields.fontFamily || "")
-        onEdited: function(newValue) {
-            form.fieldEdited("fontFamily", newValue)
+        model: {
+            // Re-evaluate when exclusions/simplifications change the font list.
+            var revision = MainWindow ? MainWindow.fontFamilyOptionsRevision : 0
+            var options = (MainWindow && MainWindow.fontFamilyOptions)
+                    ? (MainWindow.fontFamilyOptions() || []) : []
+            var current = String(form.fields.fontFamily || "")
+            if (current && options.indexOf(current) < 0) {
+                var merged = options.slice()
+                merged.unshift(current)
+                return merged
+            }
+            return options
+        }
+        currentIndex: {
+            var current = String(form.fields.fontFamily || "")
+            var items = model || []
+            var index = items.indexOf(current)
+            return index >= 0 ? index : 0
+        }
+        onActivated: function(index) {
+            var items = model || []
+            var value = String(items[index] || "")
+            if (value !== String(form.fields.fontFamily || ""))
+                form.fieldEdited("fontFamily", value)
         }
     }
 

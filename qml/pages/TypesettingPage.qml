@@ -259,7 +259,7 @@ ColumnLayout {
         SettingRow {
             visible: SettingsTypesetting.letAutolayout
             label: ""
-            note: qsTranslate("ConfigPanel", "<p>With automatic font sizing, limit larger dialogue to the median fitted size on the page or in the selection. Similar text in a shared bubble uses one common size.</p>")
+            note: qsTranslate("ConfigPanel", "<p>Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one common size.</p>")
 
             AppCheckBox {
                 text: qsTranslate("ConfigPanel", "Consistent dialogue size")

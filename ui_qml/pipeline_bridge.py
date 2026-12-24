@@ -56,7 +56,7 @@ from PySide6.QtCore import (
 
 EVENT_PREFIX = "BT_PIPE_EVENT "
 PROTOCOL_VERSION = 1
-TASK_MODES = ("recognize", "translate", "inpaint", "render")
+TASK_MODES = ("recognize", "translate", "inpaint", "render", "block")
 
 # Environment keys owned by the PySide6/QML process that must not leak into
 # the bundled PyQt6 worker (mixing Qt plugin trees or Python paths).
@@ -91,6 +91,7 @@ class PipelineJob:
     cpu: bool = False
     keep_work_dir: bool = False
     extra_env: dict[str, str] = field(default_factory=dict)
+    payload: dict[str, Any] | None = None
 
     def normalized(self) -> "PipelineJob":
         mode = str(self.task_mode or "recognize")
@@ -110,6 +111,7 @@ class PipelineJob:
             cpu=bool(self.cpu),
             keep_work_dir=bool(self.keep_work_dir),
             extra_env=dict(self.extra_env or {}),
+            payload=dict(self.payload) if isinstance(self.payload, dict) else None,
         )
 
 
@@ -354,6 +356,7 @@ class PipelineBridge(QObject):
             "render_after_pipeline": job.render_after_pipeline,
             "work_dir": str(work_dir),
             "cancel_flag": str(cancel_flag),
+            "payload": job.payload if isinstance(job.payload, dict) else None,
         }
         job_path.write_text(json.dumps(job_spec, ensure_ascii=False, indent=2), encoding="utf-8")
 

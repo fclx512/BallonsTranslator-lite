@@ -1200,6 +1200,14 @@ Item {
                     onModelDataChanged: gridInterpCombo.syncFromModel()
                     color: Theme.bgRecessed
                     radius: Theme.radiusSm
+                    border.width: MainWindow.selectedTransformIndex === transformCard.modelData.index ? 1 : 0
+                    border.color: Theme.accent
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton
+                        onClicked: MainWindow.selectTransform(transformCard.modelData.index)
+                    }
 
                     ColumnLayout {
                         id: transformColumn

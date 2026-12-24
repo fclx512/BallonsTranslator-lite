@@ -1339,8 +1339,8 @@
             <translation>统一对白字号</translation>
         </message>
         <message>
-            <source>&lt;p&gt;With automatic font sizing, limit larger dialogue to the median fitted size on the page or in the selection. Similar text in a shared bubble uses one common size.&lt;/p&gt;</source>
-            <translation>&lt;p&gt;开启自动字号时，将较大的对白限制为页面或选区中已拟合字号的上中位数。同一共享气泡内字号相近的文字使用统一字号。&lt;/p&gt;</translation>
+            <source>&lt;p&gt;Automatic font sizing balances dialogue around the page or selection median. Short text can grow in roomy bubbles. Similar text in a shared bubble uses one common size.&lt;/p&gt;</source>
+            <translation>&lt;p&gt;开启自动字号时，以页面或选区中已拟合字号的上中位数为基准平衡对白字号。宽松气泡里的短文字可以放大。同一共享气泡内字号相近的文字使用统一字号。&lt;/p&gt;</translation>
         </message>
         <message>
             <source>&lt;p&gt;Switch the built-in light/dark color pair. Both pairs stay available and the choice is saved to &lt;b&gt;config.json&lt;/b&gt;.&lt;/p&gt;</source>
@@ -2485,7 +2485,7 @@ Run detection + OCR to populate text blocks.</source>
             <source>saved</source>
             <translation>已保存</translation>
         </message>
-        <message>
+        <message type="obsolete">
             <location filename="..\ui\mainwindow.py" line="1943" />
             <source>Saving image...</source>
             <translation>保存中...</translation>
@@ -3724,6 +3724,15 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="../ui_qml/settings_pipeline.py" />
             <source>Mask expansion size</source>
             <translation>掩膜膨胀尺寸</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/settings_pipeline.py" />
+            <source>Mask dilation</source>
+            <translation>掩膜膨胀</translation>
+        </message>
+        <message>
+            <source>Expand the cleaned mask by this many pixels. Set to 0 to disable.</source>
+            <translation>将清理后的掩膜向外扩展指定的像素数。设为 0 可关闭。</translation>
         </message>
         <message>
             <location filename="../ui_qml/settings_pipeline.py" />
@@ -6029,6 +6038,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Failed to save image.</source>
             <translation>保存图像失败。</translation>
         </message>
+        <message>
+            <source>Saving image...</source>
+            <translation>保存中...</translation>
+        </message>
     </context>
     <context>
         <name>ImgTransProjFileIOThread</name>
@@ -6679,6 +6692,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <translation>整本对齐</translation>
         </message>
         <message>
+            <source>Bubble Shape</source>
+            <translation>气泡形状</translation>
+        </message>
+        <message>
             <source>Block Bubble</source>
             <translation>块气泡</translation>
         </message>
@@ -7034,6 +7051,34 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Grain</source>
             <translation>颗粒</translation>
+        </message>
+        <message>
+            <source>Ink Brush</source>
+            <translation>水墨笔刷</translation>
+        </message>
+        <message>
+            <source>Start Density</source>
+            <translation>起始端密度</translation>
+        </message>
+        <message>
+            <source>End Density</source>
+            <translation>末端密度</translation>
+        </message>
+        <message>
+            <source>Gradient Direction</source>
+            <translation>渐变方向</translation>
+        </message>
+        <message>
+            <source>Streak Direction</source>
+            <translation>拉丝方向</translation>
+        </message>
+        <message>
+            <source>Grain Size</source>
+            <translation>颗粒大小</translation>
+        </message>
+        <message>
+            <source>Streak</source>
+            <translation>拉丝程度</translation>
         </message>
         <message>
             <source>Hardness</source>

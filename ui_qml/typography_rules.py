@@ -79,6 +79,7 @@ class TypographyRules:
     compact_vertical_punctuation: bool = True
     halfwidth_jp_corner_brackets: bool = False
     halfwidth_jp_corner_brackets_horizontal: bool = False
+    bubble_margin_ratio: float = 0.75
 
     @property
     def simplified_punctuation_position(self) -> bool:
@@ -111,6 +112,17 @@ def read_typography_rules() -> TypographyRules:
         halfwidth_jp_corner_brackets_horizontal=bool(
             getattr(pcfg, "halfwidth_jp_corner_brackets_horizontal", False)
         ),
+        bubble_margin_ratio=max(
+            0.0,
+            min(
+                1.0,
+                float(
+                    getattr(pcfg, "bubble_margin_ratio", 0.75)
+                    if getattr(pcfg, "bubble_margin_ratio", 0.75) is not None
+                    else 0.75
+                ),
+            ),
+        ),
     )
 
 
@@ -128,6 +140,7 @@ def typography_render_key(rules: TypographyRules | None = None) -> tuple:
         bool(rules.compact_vertical_punctuation),
         bool(rules.halfwidth_jp_corner_brackets),
         bool(rules.halfwidth_jp_corner_brackets_horizontal),
+        round(float(rules.bubble_margin_ratio), 4),
     )
 
 

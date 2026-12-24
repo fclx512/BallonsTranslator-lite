@@ -115,6 +115,7 @@ class MainWindowContext:
     shortcuts: ShortcutsController | None = None
     quick_menus: QuickMenusController | None = None
     typesetting: TypesettingController | None = None
+    fonts: FontExclusionController | None = None
 
     def find_child_window(self, object_name: str) -> QQuickWindow | None:
         for root in self.engine.rootObjects():
@@ -211,6 +212,7 @@ def create_main_window_context(
     project = ProjectController(persist=persist)
     typesetting = TypesettingController(persist=persist)
     fonts = FontExclusionController(persist=persist)
+    controller.attach_font_controller(fonts)
     app_settings = AppController(persist=persist)
     workbench = WorkbenchController(persist=persist)
     models = ModelsController(persist=persist)
@@ -301,6 +303,7 @@ def create_main_window_context(
         shortcuts=shortcuts,
         quick_menus=quick_menus,
         typesetting=typesetting,
+        fonts=fonts,
     )
     window = context.window
     context.window_ref = window
@@ -450,6 +453,7 @@ def create_main_window_context(
         typesetting.compactPunctuationChanged,
         typesetting.halfwidthCornerBracketsChanged,
         typesetting.halfwidthHorizontalChanged,
+        typesetting.bubbleMarginChanged,
     ):
         signal.connect(controller.onTextRenderConfigChanged)
     run_pipeline.cancelRequested.connect(_on_pipeline_cancel)
@@ -457,6 +461,11 @@ def create_main_window_context(
     run_pipeline.finished.connect(_on_pipeline_finished)
     run_pipeline.failed.connect(_on_pipeline_failed)
     run_pipeline.cancelled.connect(_on_pipeline_cancelled)
+    def _on_pipeline_state_changed() -> None:
+        if run_pipeline.isRunning:
+            controller._reset_bubble_edit()
+
+    run_pipeline.stateChanged.connect(_on_pipeline_state_changed)
 
     # ── settings host boundaries ──────────────────────────────
     # Pipeline module actions (flush/pushbtn) run in SettingsPipeline's own
@@ -545,9 +554,11 @@ def find_block_editor(window: QQuickWindow, object_name: str, block_id: int):
         item = queue[index]
         index += 1
         try:
+            raw_block_id = item.property("blockId")
             if (
                 item.objectName() == object_name
-                and int(item.property("blockId") or -1) == int(block_id)
+                and raw_block_id is not None
+                and int(raw_block_id) == int(block_id)
             ):
                 return item
         except Exception:
@@ -679,6 +690,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
     QTest.qWaitForWindowExposed(window)
     wait_for_image(ctx)
     _wait(150)
+    # Automation event loops do not tick QML Behavior animations; disable them
+    # so panel width transitions settle before coordinate-based clicks.
+    ctx.theme.set_animation_enabled(False)
 
     results: list[str] = []
     checks: list[tuple[str, bool]] = []
@@ -1020,6 +1034,63 @@ def run_smoke(ctx: MainWindowContext) -> int:
         early_style_win.close()
     _wait(60)
 
+    # 8b. Display language writes pcfg + restart prompt; persist=False stays unsaved.
+    import utils.shared as shared_mod
+
+    old_display_lang = str(getattr(pcfg, "display_lang", "English"))
+    old_controller_lang = controller.displayLang
+    old_lang_status = controller.statusMessage
+    old_persist = controller._persist
+    old_config_path = shared_mod.CONFIG_PATH
+    config_before = (
+        Path(old_config_path).read_bytes() if Path(old_config_path).is_file() else None
+    )
+    new_lang = "zh_CN" if old_display_lang != "zh_CN" else "English"
+    tmp_lang = tempfile.TemporaryDirectory(prefix="btl_qml_main_lang_")
+    try:
+        controller.setDisplayLang(new_lang)
+        expected_prompt = (
+            QCoreApplication.translate("MainWindow", "Restart to apply changes? \n")
+            .replace("\n", "")
+            .replace("\\n", "")
+            .strip()
+        )
+        config_after = (
+            Path(old_config_path).read_bytes()
+            if Path(old_config_path).is_file()
+            else None
+        )
+        check(
+            "display language writes pcfg + prompt without persisting",
+            str(pcfg.display_lang) == new_lang
+            and controller.displayLang == new_lang
+            and controller.statusMessage == expected_prompt
+            and config_after == config_before,
+            f"lang={pcfg.display_lang} status={controller.statusMessage!r}",
+        )
+        shared_mod.CONFIG_PATH = str(Path(tmp_lang.name) / "config.json")
+        controller._persist = True
+        controller.setDisplayLang(old_display_lang)
+        saved_path = Path(shared_mod.CONFIG_PATH)
+        saved = (
+            json.loads(saved_path.read_text(encoding="utf-8"))
+            if saved_path.is_file()
+            else {}
+        )
+        check(
+            "display language persists when persist=True",
+            str(saved.get("display_lang")) == old_display_lang,
+            f"saved={saved.get('display_lang')!r}",
+        )
+    finally:
+        shared_mod.CONFIG_PATH = old_config_path
+        controller._persist = old_persist
+        pcfg.display_lang = old_display_lang
+        controller._display_lang = old_controller_lang
+        controller.displayLangChanged.emit()
+        controller.setStatus(old_lang_status)
+        tmp_lang.cleanup()
+
     # 9. right panel card click selects block (real QTest click inside list)
     controller.setTextEditMode(True)
     controller.clearBlockSelection()
@@ -1096,6 +1167,51 @@ def run_smoke(ctx: MainWindowContext) -> int:
         and controller.canUndo,
         f"family={blk0.font_family} size={blk0.font_size} weight={blk0.font_weight} align={blk0.alignment} rgb={blk0.frgb}",
     )
+    from utils import shared as shared_mod
+
+    current_family = controller.selectedFontFamily
+    font_options = controller.fontFamilyOptions()
+    font_db_ready = bool(shared_mod.ALL_FONT_FAMILIES)
+    check(
+        "font family dropdown lists real fonts with current family",
+        (
+            len(font_options) > 7 and current_family in font_options
+            if font_db_ready
+            else len(font_options) >= 2 and current_family in font_options
+        ),
+        f"count={len(font_options)} db={font_db_ready} current={current_family}",
+    )
+    old_excluded = list(pcfg.excluded_fonts or [])
+    old_simplified = dict(pcfg.simplified_font_map or {})
+    font_controller = ctx.fonts
+    try:
+        target = next((f for f in font_options if f != current_family), "")
+        rev_before = controller.fontFamilyOptionsRevision
+        pcfg.excluded_fonts = old_excluded + ([target] if target else [])
+        font_controller.fontExclusionChanged.emit()
+        filtered_options = controller.fontFamilyOptions()
+        check(
+            "font exclusion refresh removes hidden font and keeps current",
+            bool(target)
+            and target not in filtered_options
+            and current_family in filtered_options
+            and controller.fontFamilyOptionsRevision > rev_before,
+            f"target={target!r} rev={rev_before}->{controller.fontFamilyOptionsRevision} "
+            f"has_target={target in filtered_options} has_current={current_family in filtered_options}",
+        )
+        pcfg.excluded_fonts = old_excluded + [current_family]
+        font_controller.fontExclusionChanged.emit()
+        echo_options = controller.fontFamilyOptions()
+        check(
+            "excluded current font stays in options for echo",
+            current_family in echo_options,
+            f"current={current_family!r} count={len(echo_options)}",
+        )
+    finally:
+        pcfg.excluded_fonts = old_excluded
+        pcfg.simplified_font_map = old_simplified
+        font_controller.fontExclusionChanged.emit()
+
     align_right = find_item(window, "alignRightButton")
     if align_right is not None:
         controller.setSelectedAlignment(0)
@@ -1140,6 +1256,18 @@ def run_smoke(ctx: MainWindowContext) -> int:
         "module options come from registry",
         registry_ok,
         ", ".join(registry_details),
+    )
+    module_rows = controller.moduleOptionRows("textdetector")
+    module_tips = controller.moduleOptionTooltips("textdetector")
+    module_seps = controller.moduleOptionSeparatorIndexes("textdetector")
+    check(
+        "module option rows carry separator + dependency tooltips",
+        bool(module_rows)
+        and len(module_tips) == len(module_rows)
+        and any(bool(row.get("tooltip")) for row in module_rows)
+        and any(bool(row.get("separatorBefore")) for row in module_rows)
+        and module_seps == [1],
+        f"rows={len(module_rows)} seps={module_seps}",
     )
     old_translator = controller.translatorName
     new_choice = next(
@@ -1204,20 +1332,47 @@ def run_smoke(ctx: MainWindowContext) -> int:
         len(search_hits) == 1
         and search_hits[0]["pageIndex"] == 0
         and search_hits[0]["blockId"] == 0
-        and search_hits[0]["matchField"] == "translation",
+        and search_hits[0]["matchField"] == "translation"
+        and search_hits[0].get("is_src") is False
+        and search_hits[0]["start"] == 0
+        and search_hits[0]["end"] == len("Smoke 译文"),
         str(search_hits[:1]),
     )
-    jumped = bool(search_hits) and controller.openSearchResult(
-        search_hits[0]["pageIndex"], search_hits[0]["blockId"]
-    )
     _wait(120)
+    force_frame(window)
+    search_row = find_item(window, "searchResultItem")
+    if search_row is not None:
+        _click_item(window, search_row)
+    else:
+        controller.openSearchResultRange(
+            search_hits[0]["pageIndex"],
+            search_hits[0]["blockId"],
+            "translation",
+            search_hits[0]["start"],
+            search_hits[0]["end"],
+        )
+        _wait(160)
+    hit_editor = find_block_editor(window, "translationTextEditor", 0)
+    expected_hit = (
+        search_hits[0]["text"][search_hits[0]["start"]:search_hits[0]["end"]]
+        if search_hits
+        else ""
+    )
     check(
-        "search result jumps to page and selects block",
-        jumped
+        "search result jumps to page, selects block and selects hit in editor",
+        search_row is not None
         and controller.currentPageIndex == 0
         and controller.selectedBlockCount == 1
-        and controller.selectedBlockId == 0,
-        f"page={controller.currentPageIndex} selected={controller.selectedBlockCount}",
+        and controller.selectedBlockId == 0
+        and hit_editor is not None
+        and bool(hit_editor.property("activeFocus"))
+        and str(hit_editor.property("selectedText")) == expected_hit
+        and int(hit_editor.property("selectionStart")) == search_hits[0]["start"]
+        and int(hit_editor.property("selectionEnd")) == search_hits[0]["end"]
+        and controller.rightPanelIndex == 1,
+        f"page={controller.currentPageIndex} selected={controller.selectedBlockCount} "
+        f"editor={hit_editor.property('selectedText') if hit_editor is not None else None} "
+        f"row={search_row is not None} panel={controller.rightPanelIndex}",
     )
     controller.setSearchQuery("")
     controller.setSearchPanelVisible(False)
@@ -1816,6 +1971,139 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"target={default_target} count={aligned_count}/{range_count}",
         )
 
+        # 16c2. Whole-book align canvas mode: guide/ghost, blank click, block
+        #       pick, guide drag, page refresh reset and Esc cancel.
+        controller.loadProject(str(tools_project))
+        _wait(80)
+        controller.selectPage(0)
+        controller.requestFitToWindow()
+        _wait(350)
+        controller.triggerAction("whole_book_align")
+        _wait(350)
+        align_dialog_win = ctx.find_child_window("wholeBookAlignWindow")
+        align_canvas = find_item(window, "canvasView")
+        align_guide = find_item(window, "alignGuide")
+        align_zoom = float(align_canvas.property("zoom")) if align_canvas is not None else 0.0
+        align_pan_x = float(align_canvas.property("panX")) if align_canvas is not None else 0.0
+        align_pan_y = float(align_canvas.property("panY")) if align_canvas is not None else 0.0
+
+        def _align_window_point(local_x, local_y):
+            point = align_canvas.mapToScene(QPointF(local_x, local_y))
+            return QPoint(round(point.x()), round(point.y()))
+
+        def _align_click_page(page_x, page_y):
+            point = _align_window_point(
+                align_pan_x + page_x * align_zoom,
+                align_pan_y + page_y * align_zoom)
+            QTest.mouseClick(
+                window, Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier, point)
+            _wait(200)
+
+        align_open_ok = (
+            align_dialog_win is not None
+            and align_dialog_win.isVisible()
+            and align_canvas is not None
+            and controller.alignModeActive
+            and align_guide is not None
+            and bool(align_guide.property("visible"))
+            and int(round(float(align_dialog_win.property("targetValue"))))
+                == int(round(float(controller.alignTarget)))
+            and len(controller.alignGhosts) > 0
+        )
+        _align_click_page(700, 60)
+        blank_ok = (
+            abs(float(controller.alignTarget) - 60.0) < 1e-6
+            and int(round(float(align_dialog_win.property("targetValue")))) == 60
+            and len(controller.alignGhosts) > 0
+        )
+        _align_click_page(365, 220)
+        pick_ok = (
+            int(align_dialog_win.property("pickedBlockId")) == 0
+            and abs(float(controller.alignTarget) - 120.0) < 1e-6
+            and int(round(float(align_dialog_win.property("targetValue")))) == 120
+            and len(controller.alignGhosts) > 0
+        )
+        align_drag_x = align_pan_x + 400 * align_zoom
+        align_drag_y0 = align_pan_y + 120 * align_zoom
+        align_drag_y1 = align_pan_y + 200 * align_zoom
+        QTest.mousePress(
+            window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            _align_window_point(align_drag_x, align_drag_y0))
+        QTest.mouseMove(
+            window, _align_window_point(align_drag_x, (align_drag_y0 + align_drag_y1) / 2))
+        QTest.mouseMove(window, _align_window_point(align_drag_x, align_drag_y1))
+        QTest.mouseRelease(
+            window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            _align_window_point(align_drag_x, align_drag_y1))
+        _wait(220)
+        drag_ok = (
+            abs(float(controller.alignTarget) - 200.0) < 1e-6
+            and int(round(float(align_dialog_win.property("targetValue")))) == 200
+        )
+        check(
+            "whole-book align canvas guide/ghost reacts to click, block pick and drag",
+            align_open_ok and blank_ok and pick_ok and drag_ok,
+            f"open={align_open_ok} blank={blank_ok} pick={pick_ok} drag={drag_ok} "
+            f"target={controller.alignTarget} ghosts={len(controller.alignGhosts)}",
+        )
+        controller.selectPage(1)
+        _wait(250)
+        page_reset_ok = (
+            int(align_dialog_win.property("pickedBlockId")) == -1
+            and abs(float(controller.alignTarget) - 150.0) < 1e-6
+            and int(round(float(align_dialog_win.property("targetValue")))) == 150
+            and not bool(align_dialog_win.property("userSetTarget"))
+            and len(controller.alignGhosts) == 1
+        )
+        align_dialog_win.requestActivate()
+        _wait(120)
+        QTest.keyClick(align_dialog_win, Qt.Key.Key_Escape)
+        _wait(250)
+        cancel_ok = (
+            not align_dialog_win.isVisible()
+            and not controller.alignModeActive
+            and len(controller.alignGhosts) == 0
+            and not bool(align_guide.property("visible"))
+        )
+        check(
+            "whole-book align resets on page change and exits on Esc",
+            page_reset_ok and cancel_ok,
+            f"reset={page_reset_ok} cancel={cancel_ok} target={controller.alignTarget}",
+        )
+        _align_cfg_before = (
+            getattr(pcfg, "point_align_axis", "y"),
+            getattr(pcfg, "point_align_edge_y", "top"),
+            getattr(pcfg, "point_align_edge_x", "left"),
+            bool(getattr(pcfg, "point_align_all_pages", True)),
+        )
+        try:
+            controller.setAlignDialogAxis("x")
+            controller.setAlignDialogEdge("x", "center")
+            controller.setAlignDialogAllPages(False)
+            align_cfg = controller.alignDialogSettings()
+            align_cfg_ok = (
+                align_cfg.get("axis") == "x"
+                and align_cfg.get("edge") == "center"
+                and align_cfg.get("edgeY") == "top"
+                and align_cfg.get("edgeX") == "center"
+                and align_cfg.get("allPages") is False
+            )
+        finally:
+            (
+                pcfg.point_align_axis,
+                pcfg.point_align_edge_y,
+                pcfg.point_align_edge_x,
+                pcfg.point_align_all_pages,
+            ) = _align_cfg_before
+        check(
+            "whole-book align settings persist axis/edge/all-pages",
+            align_cfg_ok,
+            f"settings={controller.alignDialogSettings()}",
+        )
+        controller.loadProject(str(tools_project))
+        _wait(80)
+
         # 16d. Path reorder: stroke/order apply, undo/redo and save/reload
         controller.loadProject(str(tools_project))
         _wait(80)
@@ -2080,6 +2368,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         }
         fmt_blocks[0]["bubble_layout"] = True
         fmt_blocks[0]["bubble_group"] = "0123456789abcdef0123456789abcdef"
+        fmt_blocks[0]["_source_font_size"] = 21.5
         fmt_blocks[0]["fontformat"].update(
             {
                 "font_size": 32,
@@ -2186,6 +2475,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and fmt_blk0.bubble_shape is not None
             and fmt_blk0.bubble_layout
             and fmt_blk0.bubble_group == "0123456789abcdef0123456789abcdef"
+            and fmt_blk0._source_font_size == 21.5
+            and controller._block_source_font_size(fmt_blk0) == 21.5
         )
         check(
             "full FontFormat effects/transforms/bubble parse",
@@ -2308,6 +2599,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and isinstance(saved_fmt_blk.get("bubble_shape"), dict)
             and saved_fmt_blk.get("bubble_layout") is True
             and saved_fmt_blk.get("bubble_group") == "0123456789abcdef0123456789abcdef"
+            and saved_fmt_blk.get("_source_font_size") == 21.5
         )
         check(
             "effects/transform/bubble/unknown JSON writeback",
@@ -2331,6 +2623,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and fmt_blk0.bubble_shape is not None
             and fmt_blk0.bubble_layout
             and fmt_blk0.bubble_group == "0123456789abcdef0123456789abcdef"
+            and fmt_blk0._source_font_size == 21.5
         )
         check(
             "reload restores effects/transform/bubble data",
@@ -4025,6 +4318,153 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"status={fail_status!r} mask={controller.maskPixelValue(192, 72)} "
             f"hist={controller.historyCount}/{fail_history}",
         )
+        # 19h-2. Rectangle local repair keeps worker context out of the writeback
+        #       and undo regions; the selection is consumed once and stale page
+        #       results are discarded.
+        rect_bridge = _InpaintHoldBridge()
+        controller.setInpaintBridge(rect_bridge)
+        controller.setDrawingTool("rect")
+        controller.setRectAutoInpaint(True)
+        controller.setAutoInpaintEnabled(True)
+        rect_before_img = _QImageInpaint(str(Path(controller._pages[0].base_path)))
+        outside_before = rect_before_img.pixelColor(10, 10).getRgb()[:3]
+        context_outside_before = rect_before_img.pixelColor(15, 15).getRgb()[:3]
+        inside_before = rect_before_img.pixelColor(40, 35).getRgb()[:3]
+        rect_history_base = controller.historyCount
+        rect_painted = controller.paintMaskRect(20.0, 20.0, 80.0, 60.0, False)
+        rect_dispatched = controller.finishMaskPaint(False, True)
+        repeat_auto = controller.finishMaskPaint(False, True)
+        repeat_manual = controller.inpaintCurrentMask()
+        rect_job = rect_bridge.jobs[-1] if rect_bridge.jobs else {}
+        rect_sel = [int(v) for v in (rect_job.get("rect") or [])]
+        check(
+            "rect inpaint submits selection once and rejects repeat submission",
+            rect_painted
+            and rect_dispatched
+            and not repeat_auto
+            and not repeat_manual
+            and len(rect_bridge.jobs) == 1
+            and rect_job.get("mode") == "rect"
+            and rect_sel == [20, 20, 80, 60],
+            f"painted={rect_painted} dispatched={rect_dispatched} "
+            f"repeat_auto={repeat_auto} repeat_manual={repeat_manual} "
+            f"jobs={len(rect_bridge.jobs)} rect={rect_sel} mode={rect_job.get('mode')}",
+        )
+        ex_left, ex_top, ex_right, ex_bottom = (
+            rect_sel[0] - 10,
+            rect_sel[1] - 10,
+            rect_sel[2] + 10,
+            rect_sel[3] + 10,
+        )
+        expanded_buf = _io.BytesIO()
+        _PILImage.new(
+            "RGB",
+            (max(1, ex_right - ex_left), max(1, ex_bottom - ex_top)),
+            (30, 200, 60),
+        ).save(expanded_buf, format="PNG")
+        rect_bridge.finish(
+            True,
+            {
+                "rect": [ex_left, ex_top, ex_right, ex_bottom],
+                "crop_png_b64": _b64.b64encode(expanded_buf.getvalue()).decode("ascii"),
+            },
+        )
+        _wait(80)
+        rect_after_img = _QImageInpaint(str(Path(controller._pages[0].base_path)))
+        rect_after_inside = rect_after_img.pixelColor(40, 35).getRgb()[:3]
+        rect_after_outside = rect_after_img.pixelColor(10, 10).getRgb()[:3]
+        rect_after_context = rect_after_img.pixelColor(15, 15).getRgb()[:3]
+        rect_status_ok = controller.statusMessage == QCoreApplication.translate(
+            "DrawingPanel", "Inpainting finished"
+        )
+        check(
+            "rect inpaint crops expanded result to selection and commits one undo step",
+            not controller.inpaintBusy
+            and rect_status_ok
+            and controller._pages[0].base_path == str(ip_proj / "inpainted" / "page_001.png")
+            and rect_after_inside == (30, 200, 60)
+            and rect_after_outside == outside_before
+            and rect_after_context == context_outside_before
+            and controller.maskPixelValue(40, 35) == 255
+            and controller.maskPixelValue(15, 15) == 0
+            and controller.historyCount == rect_history_base + 1,
+            f"busy={controller.inpaintBusy} status={controller.statusMessage!r} "
+            f"inside={rect_after_inside} outside={rect_after_outside} "
+            f"context={rect_after_context} hist={controller.historyCount}/{rect_history_base + 1}",
+        )
+        controller.undo()
+        _wait(40)
+        rect_undo_img = _QImageInpaint(str(Path(controller._pages[0].base_path)))
+        rect_undo_inside = rect_undo_img.pixelColor(40, 35).getRgb()[:3]
+        rect_undo_outside = rect_undo_img.pixelColor(10, 10).getRgb()[:3]
+        rect_undo_mask = controller.maskPixelValue(40, 35)
+        controller.redo()
+        _wait(40)
+        rect_redo_img = _QImageInpaint(str(Path(controller._pages[0].base_path)))
+        rect_redo_inside = rect_redo_img.pixelColor(40, 35).getRgb()[:3]
+        rect_redo_mask = controller.maskPixelValue(40, 35)
+        check(
+            "rect inpaint undo/redo restores only the selection pixels and mask",
+            rect_undo_inside == inside_before
+            and rect_undo_outside == outside_before
+            and rect_undo_mask == 0
+            and rect_redo_inside == (30, 200, 60)
+            and rect_redo_mask == 255,
+            f"undo_inside={rect_undo_inside} undo_outside={rect_undo_outside} "
+            f"undo_mask={rect_undo_mask} redo_inside={rect_redo_inside} "
+            f"redo_mask={rect_redo_mask}",
+        )
+        controller.setRectAutoInpaint(False)
+        controller.paintMaskRect(500.0, 800.0, 560.0, 860.0, False)
+        stale_jobs_before = len(rect_bridge.jobs)
+        stale_auto = controller.finishMaskPaint(False, True)
+        stale_dispatched = controller.inpaintCurrentMask()
+        stale_repeat = controller.inpaintCurrentMask()
+        stale_job = rect_bridge.jobs[-1] if rect_bridge.jobs else {}
+        stale_sel = [int(v) for v in (stale_job.get("rect") or [])]
+        stale_history = controller.historyCount
+        stale_base_path = Path(controller._pages[0].base_path)
+        stale_before_bytes = stale_base_path.read_bytes()
+        controller.selectPage(1)
+        _wait(40)
+        stale_buf = _io.BytesIO()
+        _PILImage.new(
+            "RGB",
+            (
+                max(1, (stale_sel[2] - stale_sel[0]) if len(stale_sel) == 4 else 1),
+                max(1, (stale_sel[3] - stale_sel[1]) if len(stale_sel) == 4 else 1),
+            ),
+            (200, 30, 200),
+        ).save(stale_buf, format="PNG")
+        rect_bridge.finish(
+            True,
+            {
+                "rect": stale_sel,
+                "crop_png_b64": _b64.b64encode(stale_buf.getvalue()).decode("ascii"),
+            },
+        )
+        _wait(80)
+        stale_status = controller.statusMessage
+        controller.selectPage(0)
+        _wait(40)
+        check(
+            "manual rect selection consumes once and rejects stale page result",
+            not stale_auto
+            and stale_dispatched
+            and not stale_repeat
+            and len(rect_bridge.jobs) == stale_jobs_before + 1
+            and stale_sel == [500, 800, 560, 860]
+            and not controller.inpaintBusy
+            and stale_status.startswith(
+                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
+            )
+            and controller.historyCount == stale_history
+            and stale_base_path.read_bytes() == stale_before_bytes,
+            f"auto={stale_auto} dispatched={stale_dispatched} repeat={stale_repeat} "
+            f"jobs={len(rect_bridge.jobs)}/{stale_jobs_before + 1} rect={stale_sel} "
+            f"busy={controller.inpaintBusy} status={stale_status!r} "
+            f"hist={controller.historyCount}/{stale_history}",
+        )
         controller.setInpaintBridge(None)
         controller.setAutoInpaintEnabled(True)
         controller.setDrawingTool("hand")
@@ -4229,6 +4669,95 @@ def run_smoke(ctx: MainWindowContext) -> int:
             filter_loop_ok = filter_loop_ok and item_ok
             filter_detail.append(f"{filter_id.split(':')[-1]}={item_ok}")
 
+        # Ink Brush: active erosion, 0%/0% no-op, parameter persistence and
+        # project reload roundtrip (schema v2, all seven params editable).
+        adv_clear_effects()
+        ink_plain = adv_stats(0)
+        ink_expected = {
+            "start_density": 0.35,
+            "end_density": 0.45,
+            "angle": 90.0,
+            "size": 2.5,
+            "streak": 0.5,
+            "streak_angle": 20.0,
+            "seed": 7,
+        }
+        ink_definition_ok = any(
+            item.get("filterId") == "builtin:ink_brush"
+            and item.get("schemaVersion") == 2
+            and len(item.get("params", [])) == 7
+            for item in controller.filterDefinitions
+        )
+        ink_added = controller.addSelectedEffect("builtin:ink_brush")
+        for key, value in ink_expected.items():
+            controller.setSelectedEffectParam(0, key, value)
+        ink_card = controller.selectedEffects[0] if controller.selectedEffects else {}
+        ink_active = adv_stats(0)
+        controller.undo()
+        ink_undone = adv_stats(0)
+        controller.redo()
+        ink_redone_card = controller.selectedEffects[0] if controller.selectedEffects else {}
+        ink_redone = adv_stats(0)
+        controller.setSelectedEffectParam(0, "start_density", 0.0)
+        controller.setSelectedEffectParam(0, "end_density", 0.0)
+        ink_neutral = adv_stats(0)
+        controller.setSelectedEffectParam(0, "start_density", 0.35)
+        controller.setSelectedEffectParam(0, "end_density", 0.45)
+        ink_restored = adv_stats(0)
+        ink_saved = controller.save_project()
+        saved_ink_payload = json.loads(adv_json.read_text(encoding="utf-8"))
+        saved_ink_effects = saved_ink_payload["pages"]["page_001.png"][0]["fontformat"]["text_effects"]["effects"]
+        saved_ink = next(
+            (item for item in saved_ink_effects if item.get("filter_id") == "builtin:ink_brush"),
+            {},
+        )
+        saved_ink_params = saved_ink.get("params", {}) if isinstance(saved_ink, dict) else {}
+
+        def ink_params_ok(params) -> bool:
+            if not isinstance(params, dict):
+                return False
+            for key, expected in ink_expected.items():
+                try:
+                    if abs(float(params.get(key)) - float(expected)) > 1e-6:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            return True
+
+        ink_reloaded = controller.loadProject(str(adv_proj))
+        _wait(80)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        adv_b0 = controller._find_block(0)
+        adv_b1 = controller._find_block(1)
+        ink_reloaded_card = controller.selectedEffects[0] if controller.selectedEffects else {}
+        ink_reloaded_stats = adv_stats(0)
+        ink_ok = (
+            ink_definition_ok
+            and ink_added
+            and ink_card.get("filterId") == "builtin:ink_brush"
+            and ink_card.get("schemaVersion") == 2
+            and len(ink_card.get("paramSpecs", [])) == 7
+            and ink_params_ok(ink_card.get("params", {}))
+            and ink_active["alpha"] > 0
+            and ink_active["alpha"] < ink_plain["alpha"]
+            and ink_active["checksum"] != ink_plain["checksum"]
+            and ink_undone["checksum"] != ink_active["checksum"]
+            and ink_redone["checksum"] == ink_active["checksum"]
+            and ink_params_ok(ink_redone_card.get("params", {}))
+            and ink_neutral["checksum"] == ink_plain["checksum"]
+            and ink_restored["checksum"] == ink_active["checksum"]
+            and ink_saved
+            and saved_ink.get("schema_version") == 2
+            and ink_params_ok(saved_ink_params)
+            and ink_reloaded
+            and ink_reloaded_card.get("filterId") == "builtin:ink_brush"
+            and ink_params_ok(ink_reloaded_card.get("params", {}))
+            and ink_reloaded_stats["checksum"] == ink_active["checksum"]
+        )
+        filter_detail.append(f"ink={ink_ok}")
+
         adv_clear_effects()
         controller.addSelectedEffect("stroke")
         controller.setSelectedEffectParam(0, "width", 0.15)
@@ -4248,7 +4777,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         check(
             "text filter effects execute, toggle and honor stack order",
-            filter_toggle_ok and filter_loop_ok and filter_order_ok,
+            filter_toggle_ok and filter_loop_ok and filter_order_ok and ink_ok,
             f"toggle={filter_toggle_ok} loop={filter_detail} order={filter_order_ok}",
         )
 
@@ -4554,7 +5083,581 @@ def run_smoke(ctx: MainWindowContext) -> int:
             handles_present and drag_ok and panel_params_ok,
             f"handles={handles_present} drag={drag_ok} panel={panel_params_ok} {drag_detail}",
         )
+        mesh_lines = controller.selectedGridMeshLines
+        mesh_canvas = find_visual_item(window, "gridMeshCanvas")
+        mesh_ok = (
+            isinstance(mesh_lines, list)
+            and len(mesh_lines) == 4
+            and all(len(line) >= 2 for line in mesh_lines)
+            and mesh_canvas is not None
+        )
+        controller.addSelectedTransform("grid")
+        controller.selectTransform(1)
+        second_selected_ok = (
+            controller.selectedTransformIndex == 1
+            and controller.selectedGridTransformIndex == 1
+        )
+        controller.removeSelectedTransform(1)
+        controller.selectTransform(0)
+        first_selected_ok = (
+            controller.selectedTransformIndex == 0
+            and controller.selectedGridTransformIndex == 0
+        )
+        check(
+            "grid mesh lines and active transform selection",
+            mesh_ok and second_selected_ok and first_selected_ok,
+            f"lines={len(mesh_lines) if isinstance(mesh_lines, list) else -1} "
+            f"canvas={mesh_canvas is not None} second={second_selected_ok} first={first_selected_ok}",
+        )
         adv_clear_transforms()
+
+        # 20e'. Direct bubble anchor / tangent editing and rotation handle.
+        from ui_qml import bubble_edit_geometry as _bubble_geom
+
+        controller.selectBlockOnly(0)
+        adv_clear_effects()
+        adv_clear_transforms()
+        adv_set_translation(
+            "Bubble anchor direct edit flow layout wrapping preview words"
+        )
+        controller.setSelectedFontFamily("Microsoft YaHei UI")
+        controller.setSelectedFontSize(24)
+        controller.setSelectedAlignment(1)
+        controller.setSelectedVertical(False)
+        bubble_ellipse_nodes = [
+            [0.5, 0.0, 0.5 - 0.276, 0.0, 0.5 + 0.276, 0.0],
+            [1.0, 0.5, 1.0, 0.5 - 0.276, 1.0, 0.5 + 0.276],
+            [0.5, 1.0, 0.5 + 0.276, 1.0, 0.5 - 0.276, 1.0],
+            [0.0, 0.5, 0.0, 0.5 + 0.276, 0.0, 0.5 - 0.276],
+        ]
+        bubble_rect = adv_b0.rect()
+        adv_b0.bubble = {"fill": "#000000", "alpha": 0, "border": False}
+        adv_b0.bubble_shape = {
+            "frame": [
+                bubble_rect.x(), bubble_rect.y(),
+                bubble_rect.width(), bubble_rect.height(),
+            ],
+            "nodes": bubble_ellipse_nodes,
+        }
+        adv_b0.bubble_layout = True
+        adv_b0.angle = 0.0
+        controller._after_blocks_edited([adv_b0])
+        controller.setTextEditMode(True)
+        controller.selectBlockOnly(0)
+        controller.requestFitToWindow()
+        _wait(220)
+        force_frame(window)
+        _wait(140)
+        window.requestActivate()
+        _wait(60)
+
+        def adv_bubble_scene_point(page_x: float, page_y: float) -> QPointF:
+            canvas_view = canvas if canvas is not None else find_item(window, "canvasView")
+            zoom_now = float(canvas_view.property("zoom"))
+            pan_x_now = float(canvas_view.property("panX"))
+            pan_y_now = float(canvas_view.property("panY"))
+            return canvas_view.mapToScene(QPointF(
+                pan_x_now + page_x * zoom_now,
+                pan_y_now + page_y * zoom_now,
+            ))
+
+        def adv_bubble_curve_scene() -> QPointF:
+            rect_now = adv_b0.rect()
+            rect_tuple = (
+                rect_now.x(), rect_now.y(), rect_now.width(), rect_now.height()
+            )
+            local_nodes = _bubble_geom.expand_nodes(
+                adv_b0.bubble_shape.nodes, rect_tuple[2], rect_tuple[3]
+            )
+            mx, my = _bubble_geom.cubic_point(
+                local_nodes[0], local_nodes[1], 0.5
+            )
+            px, py = _bubble_geom.local_to_page(
+                rect_tuple, float(adv_b0.angle or 0.0), mx, my
+            )
+            return adv_bubble_scene_point(px, py)
+
+        def adv_bubble_center_scene() -> QPointF:
+            rect_now = adv_b0.rect()
+            return adv_bubble_scene_point(
+                rect_now.x() + rect_now.width() / 2.0,
+                rect_now.y() + rect_now.height() / 2.0,
+            )
+
+        def adv_bubble_click(item) -> None:
+            center = item_scene_center(item)
+            QTest.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(center.x()), round(center.y())),
+            )
+            _wait(110)
+            force_frame(window)
+            _wait(70)
+
+        anchor0 = find_visual_item(window, "bubbleAnchorHandle_0")
+        rotation_handle = find_visual_item(window, "bubbleRotationHandle")
+        bubble_handles_present = (
+            anchor0 is not None
+            and bool(anchor0.isVisible())
+            and rotation_handle is not None
+            and bool(rotation_handle.isVisible())
+        )
+        rotation_above = False
+        if bubble_handles_present:
+            anchor0_center = item_scene_center(anchor0)
+            rotation_center = item_scene_center(rotation_handle)
+            rotation_above = (
+                abs(rotation_center.x() - anchor0_center.x()) < 2.0
+                and rotation_center.y() < anchor0_center.y() - 10.0
+            )
+        tangent_handles_ok = False
+        if bubble_handles_present:
+            adv_bubble_click(anchor0)
+            in_handle = find_visual_item(window, "bubbleInHandle_0")
+            out_handle = find_visual_item(window, "bubbleOutHandle_0")
+            tangent_handles_ok = (
+                controller.selectedBubbleAnchors == [0]
+                and in_handle is not None
+                and bool(in_handle.isVisible())
+                and out_handle is not None
+                and bool(out_handle.isVisible())
+            )
+        check(
+            "bubble edit exposes anchor, tangent and rotation handles",
+            bubble_handles_present and rotation_above and tangent_handles_ok,
+            f"handles={bubble_handles_present} above={rotation_above} "
+            f"tangents={tangent_handles_ok}",
+        )
+
+        shape_before_drag = copy.deepcopy(controller.selectedBubbleShapeData)
+        xy_before_drag = list(adv_b0.xyxy)
+        outline_index = controller.blocks_model.index(adv_row(0), 0)
+        outline_before_drag = copy.deepcopy(
+            controller.blocks_model.data(outline_index, TextBlockModel.OutlineNodesRole)
+        )
+        undo_before_drag = len(controller._undo_stack)
+        bubble_drag_preview_ok = False
+        bubble_drag_commit_ok = False
+        bubble_drag_undo_ok = False
+        bubble_drag_redo_ok = False
+        if bubble_handles_present:
+            anchor0 = find_visual_item(window, "bubbleAnchorHandle_0")
+            start = item_scene_center(anchor0)
+            mid = QPointF(start.x() + 14.0, start.y() + 9.0)
+            end = QPointF(start.x() + 28.0, start.y() + 18.0)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(start.x()), round(start.y())),
+            )
+            _wait(60)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove, mid,
+                    Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(80)
+            shape_preview = controller.selectedBubbleShapeData
+            bubble_drag_preview_ok = (
+                shape_preview is not None
+                and shape_preview != shape_before_drag
+                and len(controller._undo_stack) == undo_before_drag
+            )
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove, end,
+                    Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(80)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(end.x()), round(end.y())),
+            )
+            _wait(170)
+            force_frame(window)
+            _wait(80)
+            shape_after_drag = copy.deepcopy(controller.selectedBubbleShapeData)
+            outline_after_drag = copy.deepcopy(
+                controller.blocks_model.data(outline_index, TextBlockModel.OutlineNodesRole)
+            )
+            bubble_drag_commit_ok = (
+                shape_after_drag != shape_before_drag
+                and len(controller._undo_stack) == undo_before_drag + 1
+                and outline_after_drag != outline_before_drag
+            )
+            controller.undo()
+            _wait(130)
+            contract_undo_shape = controller.selectedBubbleShapeData
+            contract_undo_xy = list(adv_b0.xyxy)
+            bubble_drag_undo_ok = (
+                contract_undo_shape == shape_before_drag
+                and contract_undo_xy == xy_before_drag
+            )
+            controller.redo()
+            _wait(130)
+            force_frame(window)
+            _wait(60)
+            bubble_drag_redo_ok = (
+                controller.selectedBubbleShapeData == shape_after_drag
+            )
+        check(
+            "bubble anchor drag previews, commits one undo and restores",
+            bubble_drag_preview_ok
+            and bubble_drag_commit_ok
+            and bubble_drag_undo_ok
+            and bubble_drag_redo_ok,
+            f"preview={bubble_drag_preview_ok} commit={bubble_drag_commit_ok} "
+            f"undo={bubble_drag_undo_ok} redo={bubble_drag_redo_ok}",
+        )
+
+        bubble_insert_ok = False
+        bubble_insert_undo_ok = False
+        bubble_refuse_delete_ok = False
+        bubble_delete_ok = False
+        if bubble_handles_present:
+            curve_scene = adv_bubble_curve_scene()
+            nodes_before_insert = len(adv_b0.bubble_shape.nodes)
+            undo_before_insert = len(controller._undo_stack)
+            QTest.mouseDClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(curve_scene.x()), round(curve_scene.y())),
+            )
+            _wait(190)
+            force_frame(window)
+            _wait(80)
+            bubble_insert_ok = (
+                len(adv_b0.bubble_shape.nodes) == nodes_before_insert + 1
+                and len(controller._undo_stack) == undo_before_insert + 1
+                and controller.selectedBubbleAnchors == [1]
+            )
+            controller.undo()
+            _wait(120)
+            bubble_insert_undo_ok = (
+                len(adv_b0.bubble_shape.nodes) == nodes_before_insert
+            )
+            controller.redo()
+            _wait(120)
+            force_frame(window)
+            _wait(70)
+            QTest.keyClick(
+                window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier
+            )
+            _wait(100)
+            all_selected = controller.selectedBubbleAnchors
+            nodes_before_refuse = len(adv_b0.bubble_shape.nodes)
+            undo_before_refuse = len(controller._undo_stack)
+            QTest.keyClick(
+                window, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier
+            )
+            _wait(130)
+            bubble_refuse_delete_ok = (
+                len(all_selected) == nodes_before_refuse
+                and len(adv_b0.bubble_shape.nodes) == nodes_before_refuse
+                and len(controller._undo_stack) == undo_before_refuse
+            )
+            QTest.keyClick(
+                window, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+            )
+            _wait(110)
+            force_frame(window)
+            _wait(60)
+            anchor0 = find_visual_item(window, "bubbleAnchorHandle_0")
+            cleared_selection = controller.selectedBubbleAnchors == []
+            if anchor0 is not None:
+                adv_bubble_click(anchor0)
+                nodes_before_delete = len(adv_b0.bubble_shape.nodes)
+                undo_before_delete = len(controller._undo_stack)
+                QTest.keyClick(
+                    window, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier
+                )
+                _wait(140)
+                bubble_delete_ok = (
+                    cleared_selection
+                    and controller.selectedBubbleAnchors == []
+                    and len(adv_b0.bubble_shape.nodes) == nodes_before_delete - 1
+                    and len(controller._undo_stack) == undo_before_delete + 1
+                )
+                controller.undo()
+                _wait(120)
+                force_frame(window)
+                _wait(60)
+        check(
+            "bubble curve double-click inserts anchor and delete keeps three",
+            bubble_insert_ok
+            and bubble_insert_undo_ok
+            and bubble_refuse_delete_ok
+            and bubble_delete_ok,
+            f"insert={bubble_insert_ok} undo={bubble_insert_undo_ok} "
+            f"refuse={bubble_refuse_delete_ok} delete={bubble_delete_ok}",
+        )
+
+        bubble_toggle_ok = False
+        bubble_toggle_undo_ok = False
+        bubble_nudge_ok = False
+        bubble_escape_ok = False
+        if bubble_handles_present:
+            anchor0 = find_visual_item(window, "bubbleAnchorHandle_0")
+            if anchor0 is not None:
+                anchor0_center = item_scene_center(anchor0)
+                was_smooth = _bubble_geom.is_smooth(adv_b0.bubble_shape.nodes[0])
+                undo_before_toggle = len(controller._undo_stack)
+                QTest.mouseDClick(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(round(anchor0_center.x()), round(anchor0_center.y())),
+                )
+                _wait(190)
+                force_frame(window)
+                _wait(80)
+                node0 = adv_b0.bubble_shape.nodes[0]
+                bubble_toggle_ok = (
+                    bool(was_smooth)
+                    and not _bubble_geom.is_smooth(node0)
+                    and list(node0[2:4]) == list(node0[:2])
+                    and len(controller._undo_stack) == undo_before_toggle + 1
+                )
+                controller.undo()
+                _wait(130)
+                force_frame(window)
+                _wait(60)
+                bubble_toggle_undo_ok = (
+                    controller.selectedBubbleShapeData is not None
+                    and _bubble_geom.is_smooth(adv_b0.bubble_shape.nodes[0])
+                )
+                anchor0 = find_visual_item(window, "bubbleAnchorHandle_0")
+                if anchor0 is not None:
+                    adv_bubble_click(anchor0)
+                    shape_before_nudge = copy.deepcopy(
+                        controller.selectedBubbleShapeData
+                    )
+                    undo_before_nudge = len(controller._undo_stack)
+                    QTest.keyClick(
+                        window, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier
+                    )
+                    _wait(150)
+                    bubble_nudge_ok = (
+                        controller.selectedBubbleShapeData != shape_before_nudge
+                        and len(controller._undo_stack) == undo_before_nudge + 1
+                    )
+                    controller.undo()
+                    _wait(130)
+                    force_frame(window)
+                    _wait(70)
+                anchor0 = find_visual_item(window, "bubbleAnchorHandle_0")
+                if anchor0 is not None:
+                    shape_before_esc = copy.deepcopy(
+                        controller.selectedBubbleShapeData
+                    )
+                    xy_before_esc = list(adv_b0.xyxy)
+                    undo_before_esc = len(controller._undo_stack)
+                    start = item_scene_center(anchor0)
+                    QTest.mousePress(
+                        window,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                        QPoint(round(start.x()), round(start.y())),
+                    )
+                    _wait(60)
+                    move = QPointF(start.x() + 22.0, start.y() + 12.0)
+                    QCoreApplication.sendEvent(
+                        window,
+                        _mouse_event(
+                            QEvent.Type.MouseMove, move,
+                            Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                        ),
+                    )
+                    _wait(90)
+                    preview_changed = (
+                        controller.selectedBubbleShapeData != shape_before_esc
+                    )
+                    QTest.keyClick(
+                        window, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+                    )
+                    _wait(90)
+                    QTest.mouseRelease(
+                        window,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                        QPoint(round(move.x()), round(move.y())),
+                    )
+                    _wait(140)
+                    bubble_escape_ok = (
+                        preview_changed
+                        and controller.selectedBubbleShapeData == shape_before_esc
+                        and list(adv_b0.xyxy) == xy_before_esc
+                        and len(controller._undo_stack) == undo_before_esc
+                    )
+        check(
+            "bubble anchor double-click toggles corner, arrows nudge and Esc cancels",
+            bubble_toggle_ok
+            and bubble_toggle_undo_ok
+            and bubble_nudge_ok
+            and bubble_escape_ok,
+            f"toggle={bubble_toggle_ok} undo={bubble_toggle_undo_ok} "
+            f"nudge={bubble_nudge_ok} esc={bubble_escape_ok}",
+        )
+
+        bubble_rotation_ok = False
+        bubble_rotation_undo_ok = False
+        bubble_rotation_redo_ok = False
+        bubble_ctrl_toggle_ok = False
+        bubble_persist_ok = False
+        if bubble_handles_present:
+            controller.selectBlockOnly(0)
+            _wait(90)
+            force_frame(window)
+            _wait(80)
+            rotation_handle = find_visual_item(window, "bubbleRotationHandle")
+            if rotation_handle is not None:
+                rotation_center = item_scene_center(rotation_handle)
+                block_center = adv_bubble_center_scene()
+                radial_x = rotation_center.x() - block_center.x()
+                radial_y = rotation_center.y() - block_center.y()
+                quarter = QPointF(
+                    block_center.x() - radial_y,
+                    block_center.y() + radial_x,
+                )
+                shape_before_rotation = copy.deepcopy(
+                    controller.selectedBubbleShapeData
+                )
+                angle_before_rotation = float(adv_b0.angle or 0.0)
+                undo_before_rotation = len(controller._undo_stack)
+                QTest.mousePress(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(round(rotation_center.x()), round(rotation_center.y())),
+                )
+                _wait(60)
+                QCoreApplication.sendEvent(
+                    window,
+                    _mouse_event(
+                        QEvent.Type.MouseMove, quarter,
+                        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                    ),
+                )
+                _wait(100)
+                rotation_data = controller.selectedBubbleEditData
+                label = find_visual_item(window, "bubbleAngleLabel")
+                rotation_mid_ok = (
+                    rotation_data is not None
+                    and bool(rotation_data.get("rotating"))
+                    and abs(float(adv_b0.angle or 0.0) - angle_before_rotation) > 10.0
+                    and label is not None
+                    and bool(label.isVisible())
+                )
+                QTest.mouseRelease(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(round(quarter.x()), round(quarter.y())),
+                )
+                _wait(170)
+                force_frame(window)
+                _wait(70)
+                angle_after_rotation = float(adv_b0.angle or 0.0)
+                bubble_rotation_ok = (
+                    rotation_mid_ok
+                    and abs(angle_after_rotation - 90.0) < 3.0
+                    and len(controller._undo_stack) == undo_before_rotation + 1
+                    and controller.selectedBubbleShapeData == shape_before_rotation
+                )
+                controller.undo()
+                _wait(130)
+                bubble_rotation_undo_ok = (
+                    abs(float(adv_b0.angle or 0.0) - angle_before_rotation) < 1e-6
+                    and controller.selectedBubbleShapeData == shape_before_rotation
+                )
+                controller.redo()
+                _wait(130)
+                bubble_rotation_redo_ok = (
+                    abs(float(adv_b0.angle or 0.0) - angle_after_rotation) < 1e-6
+                )
+                ctrl_handle = find_visual_item(window, "bubbleRotationHandle")
+                if ctrl_handle is not None:
+                    ctrl_center = item_scene_center(ctrl_handle)
+                    QTest.mousePress(
+                        window,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.ControlModifier,
+                        QPoint(round(ctrl_center.x()), round(ctrl_center.y())),
+                    )
+                    _wait(110)
+                    bubble_ctrl_toggle_ok = controller.selectedBlockCount == 0
+                    QTest.mouseRelease(
+                        window,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.ControlModifier,
+                        QPoint(round(ctrl_center.x()), round(ctrl_center.y())),
+                    )
+                    _wait(90)
+                    controller.selectBlockOnly(0)
+                    _wait(80)
+                    force_frame(window)
+                    _wait(60)
+            final_shape = copy.deepcopy(controller.selectedBubbleShapeData)
+            final_angle = float(adv_b0.angle or 0.0)
+            saved_project = controller.saveProject()
+            reload_controller = MainWindowController(ctx.theme)
+            reload_loaded = reload_controller.loadProject(str(adv_proj))
+            reload_block = reload_controller._find_block(0)
+            if (
+                reload_block is not None
+                and reload_block.bubble_shape is not None
+                and final_shape is not None
+            ):
+                reload_shape = reload_block.bubble_shape.to_serializable_dict()
+                frame_match = len(reload_shape["frame"]) == 4 and all(
+                    abs(float(a) - float(b)) < 1e-6
+                    for a, b in zip(reload_shape["frame"], final_shape["frame"])
+                )
+                nodes_match = len(reload_shape["nodes"]) == len(final_shape["nodes"])
+                if nodes_match:
+                    for reload_node, final_node in zip(
+                        reload_shape["nodes"], final_shape["nodes"]
+                    ):
+                        if len(reload_node) != 6 or any(
+                            abs(float(a) - float(b)) >= 1e-6
+                            for a, b in zip(reload_node, final_node)
+                        ):
+                            nodes_match = False
+                            break
+                bubble_persist_ok = (
+                    bool(saved_project)
+                    and bool(reload_loaded)
+                    and frame_match
+                    and nodes_match
+                    and abs(float(reload_block.angle or 0.0) - final_angle) < 1e-6
+                    and bool(reload_block.bubble_layout)
+                )
+            adv_b0.bubble = None
+            adv_b0.bubble_shape = None
+            adv_b0.bubble_layout = False
+            adv_b0.angle = 0.0
+            controller._after_blocks_edited([adv_b0])
+        check(
+            "bubble rotation handle rotates with undo and persists shape/angle",
+            bubble_rotation_ok
+            and bubble_rotation_undo_ok
+            and bubble_rotation_redo_ok
+            and bubble_ctrl_toggle_ok
+            and bubble_persist_ok,
+            f"rotate={bubble_rotation_ok} undo={bubble_rotation_undo_ok} "
+            f"redo={bubble_rotation_redo_ok} ctrl={bubble_ctrl_toggle_ok} "
+            f"persist={bubble_persist_ok}",
+        )
 
         # 20f. OpenType ligatures / oldstyle numerals and vertical typography.
         controller.selectBlockOnly(0)
@@ -4740,6 +5843,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             "compact_vertical_punctuation_spacing",
             "halfwidth_jp_corner_brackets",
             "halfwidth_jp_corner_brackets_horizontal",
+            "bubble_margin_ratio",
         )
     }
     try:
@@ -4854,7 +5958,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
         # 21b. Quick-menu runtime: ring/list popup, conflict, click, cancel.
         pie_ok = False
         pie_detail = "missing-controller"
+        overlay_anim_ok = False
+        overlay_anim_detail = "missing-overlay"
         if canvas is not None and quick_menus is not None:
+            overlay = find_item(window, "pieMenuOverlay")
             controller.cancelPieMenu()
             if canvas is not None:
                 canvas.forceActiveFocus()
@@ -4915,6 +6022,20 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _QTest2.keyRelease(window, Qt.Key.Key_T)
             _wait(80)
             ring_pin = controller.pieMenuState == "pin"
+            if overlay is not None and ring_pin:
+                open_progress = float(overlay.property("openProgress") or 0.0)
+                open_scale = float(overlay.property("openScale") or 0.0)
+                anim_enabled = overlay.property("animationsEnabled")
+                overlay_anim_ok = (
+                    bool(overlay.property("visible"))
+                    and abs(open_progress - 1.0) < 1e-6
+                    and abs(open_scale - 1.0) < 1e-6
+                    and anim_enabled is False
+                )
+                overlay_anim_detail = (
+                    f"progress={open_progress:.2f} scale={open_scale:.2f} "
+                    f"enabled={anim_enabled}"
+                )
             ring_data = dict(controller.property("pieMenuData") or {})
             ring_top_card = (
                 (ring_data.get("groups") or [[]])[0][0]
@@ -5009,7 +6130,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _wait(100)
             anchor_local = window.mapFromGlobal(QCursor.pos())
             disabled_menu = _menu_payload("F9", "list", "Disabled Test")
-            disabled_menu["panels"] = [[], [], ["copy"], [], []]
+            disabled_menu["panels"] = [[], [], ["behavior"], [], []]
             pcfg.pie_menus = [disabled_menu]
             controller.refreshPieMenus()
             _QTest2.keyPress(window, Qt.Key.Key_F9)
@@ -5079,6 +6200,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 f"text={text_input_ok}"
             )
         check("quick menu runtime opens, executes and cancels", pie_ok, pie_detail)
+        check("quick menu pop-in animation gated and settled", overlay_anim_ok, overlay_anim_detail)
 
         # 21c. Typesetting config signals invalidate block text textures.
         ts_ok = False
@@ -5097,8 +6219,12 @@ def run_smoke(ctx: MainWindowContext) -> int:
             typesetting.setHalfwidthHorizontal(
                 not bool(orig_typesetting["halfwidth_jp_corner_brackets_horizontal"])
             )
+            typesetting.setBubbleMargin(
+                0.25 if abs(float(orig_typesetting["bubble_margin_ratio"]) - 0.25) > 0.01
+                else 0.5
+            )
             rev_after = controller.textRevision
-            ts_ok = rev_after >= rev_before + 4 and len(blocks_events) >= 4
+            ts_ok = rev_after >= rev_before + 5 and len(blocks_events) >= 5
             ts_detail = f"rev={rev_before}->{rev_after} blocks={len(blocks_events)}"
         check("typesetting render settings invalidate text cache", ts_ok, ts_detail)
     finally:
@@ -5118,6 +6244,837 @@ def run_smoke(ctx: MainWindowContext) -> int:
             controller.selectPage(0)
         except Exception:
             pass
+
+    # 22. Block-level actions + remaining quick-menu commands.
+    from PySide6.QtGui import QGuiApplication as _QGuiApp2
+    from PySide6.QtGui import QImage as _QImagePie
+
+    block_root = Path(
+        tempfile.mkdtemp(
+            prefix="smoke_block_", dir=str(ROOT / "tmp" / "mainshell_agent")
+        )
+    )
+    orig_block_shortcuts = copy.deepcopy(getattr(pcfg, "shortcuts", {}))
+
+    def _reload_demo_project() -> None:
+        controller.loadProject(str(DEMO_DIR))
+        wait_for_image(ctx)
+        _wait(60)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        _wait(40)
+
+    try:
+        controller.cancelPieMenu()
+
+        # 22a. merge_blks / move_* shortcuts (real QML Shortcut bindings).
+        block_action_ok = True
+        block_action_detail: list[str] = []
+        if shortcuts is not None and canvas is not None:
+            shortcut_cases = [
+                (
+                    "merge_blks",
+                    "F7",
+                    (0, 1),
+                    lambda: len(controller.current_blocks()) == 2,
+                ),
+                (
+                    "move_up",
+                    "F8",
+                    (1,),
+                    lambda: [b.bid for b in controller.current_blocks()]
+                    == [1, 0, 2],
+                ),
+                (
+                    "move_down",
+                    "F9",
+                    (0,),
+                    lambda: [b.bid for b in controller.current_blocks()]
+                    == [1, 0, 2],
+                ),
+                (
+                    "move_top",
+                    "F11",
+                    (2,),
+                    lambda: [b.bid for b in controller.current_blocks()]
+                    == [2, 0, 1],
+                ),
+                (
+                    "move_bottom",
+                    "F12",
+                    (0,),
+                    lambda: [b.bid for b in controller.current_blocks()]
+                    == [1, 2, 0],
+                ),
+            ]
+            for action_id, key_name, select_ids, expected in shortcut_cases:
+                _reload_demo_project()
+                for index, bid in enumerate(select_ids):
+                    if index == 0:
+                        controller.selectBlockOnly(bid)
+                    else:
+                        controller.clickBlock(bid, True)
+                shortcuts.startRecording(action_id)
+                shortcuts.commitRecording(
+                    int(getattr(Qt.Key, f"Key_{key_name}").value), 0
+                )
+                _wait(60)
+                window.requestActivate()
+                _wait(60)
+                canvas.forceActiveFocus()
+                _wait(50)
+                selection_before = set(controller._selected)
+                QTest.keyClick(window, getattr(Qt.Key, f"Key_{key_name}"))
+                _wait(120)
+                acted = bool(expected())
+                if action_id != "merge_blks":
+                    acted = acted and set(controller._selected) == selection_before
+                controller.undo()
+                _wait(40)
+                undone = (
+                    len(controller.current_blocks()) == 3
+                    and [b.bid for b in controller.current_blocks()] == [0, 1, 2]
+                )
+                shortcuts.resetAction(action_id)
+                _wait(40)
+                block_action_ok = block_action_ok and acted and undone
+                block_action_detail.append(f"{action_id}={acted}/{undone}")
+        else:
+            block_action_ok = False
+            block_action_detail.append("missing-shortcuts")
+        check(
+            "merge/move shortcuts reorder blocks, keep selection and undo",
+            block_action_ok,
+            " ".join(block_action_detail),
+        )
+
+        # 22b. Pie commands: copy / paste / copy_src / paste_src / reset /
+        #      squeeze / align / merge plus the enabled matrix.
+        _reload_demo_project()
+        controller.clearBlockSelection()
+        enabled_matrix_ok = (
+            not controller._pie_command_enabled("copy")
+            and not controller._pie_command_enabled("delete_mask")
+            and not controller._pie_command_enabled("reset_angle")
+            and not controller._pie_command_enabled("squeeze")
+            and not controller._pie_command_enabled("auto_layout")
+            and not controller._pie_command_enabled("align_left")
+            and not controller._pie_command_enabled("merge")
+            and controller._pie_command_enabled("paste")
+            and controller._pie_command_enabled("copy_src")
+            and controller._pie_command_enabled("paste_src")
+            and not controller._pie_command_enabled("align")
+            and not controller._pie_command_enabled("behavior")
+            and all(
+                not controller._pie_command_enabled(cid)
+                for cid in (
+                    "translate",
+                    "ocr",
+                    "ocr_translate",
+                    "ocr_translate_inpaint",
+                    "inpaint",
+                    "act_ocr_fix",
+                    "act_retranslate",
+                )
+            )
+        )
+        controller.selectBlockOnly(0)
+        enabled_single_ok = (
+            controller._pie_command_enabled("copy")
+            and controller._pie_command_enabled("delete_mask")
+            and controller._pie_command_enabled("reset_angle")
+            and controller._pie_command_enabled("squeeze")
+            and controller._pie_command_enabled("auto_layout")
+            and not controller._pie_command_enabled("align_left")
+            and not controller._pie_command_enabled("merge")
+        )
+        controller.clickBlock(1, True)
+        enabled_multi_ok = (
+            controller._pie_command_enabled("align_left")
+            and controller._pie_command_enabled("merge")
+        )
+        controller.selectBlockOnly(0)
+        copy_ok = controller._execute_pie_command("copy")
+        copied_xy = (
+            list(controller._clipboard_blocks[0].xyxy)
+            if controller._clipboard_blocks
+            else []
+        )
+        controller.clearBlockSelection()
+        controller.setCanvasCursorPos(400, 500)
+        paste_blocks_ok = controller._execute_pie_command("paste")
+        pasted_block = controller.current_blocks()[-1] if controller.current_blocks() else None
+        paste_blocks_check = (
+            copy_ok
+            and paste_blocks_ok
+            and copied_xy == [-245.0, -100.0, 245.0, 100.0]
+            and len(controller.current_blocks()) == 4
+            and pasted_block is not None
+            and pasted_block.bid == 3
+            and all(
+                abs(pasted_block.xyxy[i] - [155.0, 400.0, 645.0, 600.0][i]) < 1e-6
+                for i in range(4)
+            )
+            and controller.selectedBlockCount == 1
+        )
+        controller.undo()
+        paste_blocks_undo_ok = len(controller.current_blocks()) == 3
+
+        _reload_demo_project()
+        controller.selectBlockOnly(0)
+        controller.clickBlock(1, True)
+        _QGuiApp2.clipboard().setText("P1\nP2")
+        paste_text_ok = bool(controller._execute_pie_command("paste"))
+        paste_text_values = [
+            blk.translation for blk in controller.current_blocks()[:2]
+        ]
+        controller.undo()
+        paste_text_undo_ok = [
+            blk.translation for blk in controller.current_blocks()[:2]
+        ] == ["你好，\n最近好吗？", "这是测试文本"]
+
+        controller.selectBlockOnly(0)
+        controller.clickBlock(1, True)
+        copy_src_ok = bool(controller._execute_pie_command("copy_src"))
+        copied_src = str(_QGuiApp2.clipboard().text())
+        _QGuiApp2.clipboard().setText("SRC A\nSRC B")
+        paste_src_ok = bool(controller._execute_pie_command("paste_src"))
+        pasted_src = [list(blk.source_lines) for blk in controller.current_blocks()[:2]]
+        controller.undo()
+        pasted_src_undo_ok = [
+            list(blk.source_lines) for blk in controller.current_blocks()[:2]
+        ] == [["こんにちは、", "元気ですか？"], ["これはテストです"]]
+
+        _reload_demo_project()
+        controller.selectBlockOnly(0)
+        controller.current_blocks()[0].angle = 12.5
+        reset_angle_ok = (
+            bool(controller._execute_pie_command("reset_angle"))
+            and controller.current_blocks()[0].angle == 0.0
+        )
+        controller.undo()
+        reset_angle_undo_ok = controller.current_blocks()[0].angle == 12.5
+
+        _reload_demo_project()
+        controller.selectBlockOnly(0)
+        controller.current_blocks()[0].xyxy = [0.0, 0.0, 900.0, 900.0]
+        squeeze_ok = bool(controller._execute_pie_command("squeeze"))
+        squeezed = list(controller.current_blocks()[0].xyxy)
+        controller.undo()
+        squeezed_undo_ok = list(controller.current_blocks()[0].xyxy) == [
+            0.0,
+            0.0,
+            900.0,
+            900.0,
+        ]
+
+        _reload_demo_project()
+        align_ok = True
+        align_detail: list[str] = []
+        align_checks = {
+            "align_left": lambda r: abs(r[0][0] - r[1][0]) < 0.01 and abs(r[1][0] - r[2][0]) < 0.01,
+            "align_right": lambda r: abs(r[0][2] - r[1][2]) < 0.01 and abs(r[1][2] - r[2][2]) < 0.01,
+            "align_top": lambda r: abs(r[0][1] - r[1][1]) < 0.01 and abs(r[1][1] - r[2][1]) < 0.01,
+            "align_bottom": lambda r: abs(r[0][3] - r[1][3]) < 0.01 and abs(r[1][3] - r[2][3]) < 0.01,
+            "align_hcenter": lambda r: abs((r[0][0] + r[0][2]) / 2 - (r[1][0] + r[1][2]) / 2) < 0.01
+            and abs((r[1][0] + r[1][2]) / 2 - (r[2][0] + r[2][2]) / 2) < 0.01,
+            "align_vcenter": lambda r: abs((r[0][1] + r[0][3]) / 2 - (r[1][1] + r[1][3]) / 2) < 0.01
+            and abs((r[1][1] + r[1][3]) / 2 - (r[2][1] + r[2][3]) / 2) < 0.01,
+        }
+        for cmd_id, validator in align_checks.items():
+            _reload_demo_project()
+            controller.selectAllBlocks()
+            before_rects = [list(blk.xyxy) for blk in controller.current_blocks()]
+            ran = bool(controller._execute_pie_command(cmd_id))
+            after_rects = [list(blk.xyxy) for blk in controller.current_blocks()]
+            controller.undo()
+            undone = [
+                list(blk.xyxy) for blk in controller.current_blocks()
+            ] == before_rects
+            ok = ran and validator(after_rects) and undone
+            align_ok = align_ok and ok
+            align_detail.append(f"{cmd_id}={ok}")
+
+        _reload_demo_project()
+        controller.selectBlockOnly(0)
+        controller.clickBlock(1, True)
+        merge_pie_ok = bool(controller._execute_pie_command("merge"))
+        merged_blocks = controller.current_blocks()
+        merged_pie_check = (
+            merge_pie_ok
+            and len(merged_blocks) == 2
+            and merged_blocks[0].source_lines
+            == ["こんにちは、元気ですか？", "これはテストです"]
+            and merged_blocks[0].translation == "你好，\n最近好吗？\n这是测试文本"
+            and merged_blocks[0].merged
+            and controller.selectedBlockCount == 1
+        )
+        controller.undo()
+        merge_pie_undo_ok = len(controller.current_blocks()) == 3
+
+        pie_block_ok = (
+            enabled_matrix_ok
+            and enabled_single_ok
+            and enabled_multi_ok
+            and paste_blocks_check
+            and paste_blocks_undo_ok
+            and paste_text_ok
+            and paste_text_values == ["P1", "P2"]
+            and paste_text_undo_ok
+            and copy_src_ok
+            and copied_src == "こんにちは、元気ですか？\nこれはテストです"
+            and paste_src_ok
+            and pasted_src == [["SRC A"], ["SRC B"]]
+            and pasted_src_undo_ok
+            and reset_angle_ok
+            and reset_angle_undo_ok
+            and squeeze_ok
+            and squeezed != [0.0, 0.0, 900.0, 900.0]
+            and squeezed_undo_ok
+            and align_ok
+            and merged_pie_check
+            and merge_pie_undo_ok
+        )
+        check(
+            "pie block commands copy/paste/src/squeeze/align/merge work and undo",
+            pie_block_ok,
+            f"enabled={enabled_matrix_ok}/{enabled_single_ok}/{enabled_multi_ok} "
+            f"paste={paste_blocks_check}/{paste_blocks_undo_ok} "
+            f"text={paste_text_ok}/{paste_text_values}/{paste_text_undo_ok} "
+            f"src={copy_src_ok}/{copied_src!r}/{paste_src_ok}/{pasted_src}/{pasted_src_undo_ok} "
+            f"angle={reset_angle_ok}/{reset_angle_undo_ok} squeeze={squeeze_ok}/{squeezed}/{squeezed_undo_ok} "
+            f"align={'yes' if align_ok else ','.join(align_detail)} "
+            f"merge={merged_pie_check}/{merge_pie_undo_ok}",
+        )
+
+        # 22b2. Canvas right-click context menu: pcfg order normalization,
+        #      behavior toggle and QML menu popup wiring.
+        _ctx_order_before = getattr(pcfg, "context_menu_order", None)
+        if isinstance(_ctx_order_before, list):
+            _ctx_order_before = list(_ctx_order_before)
+        _ctx_snap_before = bool(getattr(pcfg, "snap_alignment", True))
+        try:
+            pcfg.context_menu_order = [
+                "merge", "---", "---", "translate", "copy", "act_ocr_fix",
+            ]
+            order = controller.contextMenuOrder()
+            order_ok = (
+                bool(order)
+                and order[0] == "merge"
+                and "copy" in order
+                and "translate" in order
+                and "auto_layout" in order
+                and "act_ocr_fix" not in order
+                and order[-1] != "---"
+                and not any(
+                    order[index] == "---" and order[index - 1] == "---"
+                    for index in range(1, len(order))
+                )
+            )
+        finally:
+            pcfg.context_menu_order = _ctx_order_before
+        controller.selectBlockOnly(0)
+        behavior_ran = bool(controller.runContextMenuCommand("behavior"))
+        behavior_ok = (
+            behavior_ran
+            and bool(getattr(pcfg, "snap_alignment", True)) == (not _ctx_snap_before)
+        )
+        pcfg.snap_alignment = _ctx_snap_before
+        canvas_for_menu = find_visual_item(window, "canvasView")
+        ctx_menu = find_item(window, "canvasContextMenu")
+        menu_open_ok = False
+        if canvas_for_menu is not None and ctx_menu is not None:
+            menu_point = canvas_for_menu.mapToScene(
+                QPointF(canvas_for_menu.width() * 0.5, canvas_for_menu.height() * 0.5)
+            )
+            QTest.mouseClick(
+                window,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(menu_point.x()), round(menu_point.y())),
+            )
+            _wait(150)
+            menu_open_ok = bool(ctx_menu.property("opened")) or bool(
+                ctx_menu.property("visible")
+            )
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            _wait(80)
+        check(
+            "canvas context menu order, behavior toggle and popup",
+            order_ok and behavior_ok and menu_open_ok,
+            f"order={order_ok} behavior={behavior_ok} popup={menu_open_ok} "
+            f"menu={ctx_menu is not None}",
+        )
+
+        # 22c. delete_mask: restore original pixels only inside the selected
+        #      block's mask and clear that mask, undoable together.
+        import numpy as _dm_np
+        from PIL import Image as _DmImage
+
+        dm_proj = block_root / "delete_mask_proj"
+        (dm_proj / "inpainted").mkdir(parents=True)
+        (dm_proj / "mask").mkdir()
+        original_arr = _dm_np.full((60, 80, 3), 240, dtype=_dm_np.uint8)
+        _DmImage.fromarray(original_arr).save(dm_proj / "p1.png")
+        inpainted_arr = _dm_np.full((60, 80, 3), 200, dtype=_dm_np.uint8)
+        inpainted_arr[..., 1] = 10
+        inpainted_arr[..., 2] = 10
+        _DmImage.fromarray(inpainted_arr).save(dm_proj / "inpainted" / "p1.png")
+        mask_arr_dm = _dm_np.zeros((60, 80), dtype=_dm_np.uint8)
+        mask_arr_dm[15:25, 15:35] = 255
+        mask_arr_dm[45:55, 50:70] = 255
+        _DmImage.fromarray(mask_arr_dm, "L").save(dm_proj / "mask" / "p1.png")
+        dm_payload = {
+            "directory": str(dm_proj),
+            "current_img": "p1.png",
+            "pages": {
+                "p1.png": [
+                    {
+                        "xyxy": [10, 10, 40, 40],
+                        "text": ["x"],
+                        "translation": "y",
+                        "fontformat": {"vertical": False},
+                    }
+                ]
+            },
+        }
+        (dm_proj / "imgtrans_delete_mask_proj.json").write_text(
+            json.dumps(dm_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        controller.loadProject(str(dm_proj))
+        wait_for_image(ctx)
+        _wait(80)
+        controller.setTextEditMode(True)
+        controller.selectPage(0)
+        controller.selectBlockOnly(0)
+        dm_before_mask = (
+            controller.maskPixelValue(20, 20),
+            controller.maskPixelValue(60, 50),
+        )
+        dm_ran = bool(controller._execute_pie_command("delete_mask"))
+        dm_after_img = _QImagePie(controller._pages[0].base_path)
+        dm_inside_px = dm_after_img.pixelColor(20, 20).getRgb()[:3]
+        dm_outside_px = dm_after_img.pixelColor(60, 50).getRgb()[:3]
+        dm_after_mask = (
+            controller.maskPixelValue(20, 20),
+            controller.maskPixelValue(60, 50),
+        )
+        dm_label = (
+            controller.historyEntries[-1].get("label")
+            if controller.historyEntries
+            else ""
+        )
+        controller.undo()
+        dm_undo_img = _QImagePie(controller._pages[0].base_path)
+        dm_undo_ok = (
+            dm_undo_img.pixelColor(20, 20).getRgb()[:3] == (200, 10, 10)
+            and controller.maskPixelValue(20, 20) == 255
+            and controller.maskPixelValue(60, 50) == 255
+        )
+        controller.redo()
+        dm_redo_img = _QImagePie(controller._pages[0].base_path)
+        dm_redo_ok = (
+            dm_redo_img.pixelColor(20, 20).getRgb()[:3] == (240, 240, 240)
+            and controller.maskPixelValue(20, 20) == 0
+            and controller.maskPixelValue(60, 50) == 255
+        )
+        check(
+            "pie delete_mask restores original pixels and clears mask with undo",
+            dm_ran
+            and dm_before_mask == (255, 255)
+            and dm_inside_px == (240, 240, 240)
+            and dm_outside_px == (200, 10, 10)
+            and dm_after_mask == (0, 255)
+            and dm_label == QCoreApplication.translate("UndoCommand", "Delete mask")
+            and dm_undo_ok
+            and dm_redo_ok,
+            f"ran={dm_ran} before={dm_before_mask} px={dm_inside_px}/{dm_outside_px} "
+            f"mask={dm_after_mask} label={dm_label!r} undo={dm_undo_ok} redo={dm_redo_ok}",
+        )
+
+        # 22d. auto_layout: centers and fits a bubble block, undo restores.
+        _reload_demo_project()
+        controller.selectBlockOnly(0)
+        auto_blk = controller.current_blocks()[0]
+        auto_blk.bubble_shape = {
+            "frame": [120, 120, 200, 160],
+            "nodes": [
+                [0, 0, 0, 0, 0, 0],
+                [1, 0, 1, 0, 1, 0],
+                [1, 1, 1, 1, 1, 1],
+                [0, 1, 0, 1, 0, 1],
+            ],
+        }
+        auto_blk.bubble_layout = True
+        auto_blk.alignment = 0
+        auto_blk.font_size = 40.0
+        auto_blk.translation = (
+            "This is a much longer translation that definitely cannot fit "
+            "in the small bubble frame at forty pixels."
+        )
+        auto_ran = bool(controller._execute_pie_command("auto_layout"))
+        auto_after = (
+            int(auto_blk.alignment),
+            float(auto_blk.font_size),
+            list(auto_blk.xyxy),
+        )
+        controller.undo()
+        auto_undo = (
+            int(auto_blk.alignment),
+            float(auto_blk.font_size),
+            list(auto_blk.xyxy),
+        )
+        check(
+            "pie auto_layout centers and fits bubble block with undo",
+            auto_ran
+            and auto_after[0] == 1
+            and 9.0 <= auto_after[1] < 40.0
+            and all(abs(auto_after[2][i] - [120.0, 120.0, 320.0, 280.0][i]) < 1e-6 for i in range(4))
+            and auto_undo[0] == 0
+            and abs(auto_undo[1] - 40.0) < 1e-6
+            and auto_undo[2] == [120.0, 120.0, 610.0, 320.0],
+            f"ran={auto_ran} after={auto_after} undo={auto_undo}",
+        )
+        # 22e. measured QML auto layout: contour fit, dialogue balancing,
+        #      shared bubble groups, one undo command, and skipped blocks.
+        from PySide6.QtCore import QRectF as _AutoQRectF
+        from ui_qml.block_text_renderer import (
+            flow_profile_for_block,
+            measure_block_layout,
+        )
+
+        auto_proj = block_root / "auto_layout_proj"
+        auto_proj.mkdir(parents=True, exist_ok=True)
+        from PIL import Image as _AutoImage
+
+        _AutoImage.new("RGB", (900, 900), (250, 250, 250)).save(
+            auto_proj / "p1.png"
+        )
+        auto_nodes = [
+            [0, 0, 0, 0, 0, 0],
+            [1, 0, 1, 0, 1, 0],
+            [1, 1, 1, 1, 1, 1],
+            [0, 1, 0, 1, 0, 1],
+        ]
+
+        def _raw_auto_block(
+            frame,
+            text,
+            *,
+            font_size=18,
+            alignment=0,
+            det_model="koharu",
+            source=None,
+            group=None,
+            shape=True,
+        ):
+            x, y, w, h = [float(v) for v in frame]
+            raw = {
+                "xyxy": [x, y, x + w, y + h],
+                "text": ["src"],
+                "translation": text,
+                "fontformat": {
+                    "font_family": "Microsoft YaHei UI",
+                    "font_size": font_size,
+                    "alignment": alignment,
+                    "vertical": False,
+                    "line_spacing": 1.2,
+                    "letter_spacing": 1.15,
+                },
+                "det_model": det_model,
+                "_detected_font_size": source if source is not None else -1.0,
+                "lines": [],
+            }
+            if shape:
+                raw["bubble_shape"] = {
+                    "frame": [x, y, w, h],
+                    "nodes": auto_nodes,
+                }
+                raw["bubble_layout"] = True
+            if source is not None:
+                raw["_source_font_size"] = source
+            if group is not None:
+                raw["bubble_group"] = group
+            return raw
+
+        shared_group = "a" * 32
+        auto_blocks_payload = [
+            _raw_auto_block(
+                (20, 420, 140, 90),
+                "这是一段很长的译文，用来验证轮廓流式排版会自动缩小字号以适配气泡边界。",
+                font_size=28,
+                source=24,
+            ),
+            _raw_auto_block((20, 20, 120, 80), "AB", source=20),
+            _raw_auto_block((160, 20, 120, 80), "AB", source=20),
+            _raw_auto_block((300, 20, 120, 80), "AB", source=20),
+            _raw_auto_block((20, 120, 460, 280), "Hi", source=40),
+            _raw_auto_block((520, 140, 150, 100), "WWWWWW", source=40),
+            _raw_auto_block(
+                (520, 280, 200, 120), "Alpha", source=20, group=shared_group
+            ),
+            _raw_auto_block(
+                (520, 420, 320, 220), "Beta", source=17, group=shared_group
+            ),
+            _raw_auto_block(
+                (520, 660, 150, 120), "Gamma", source=10, group=shared_group
+            ),
+            _raw_auto_block((20, 540, 140, 90), "", font_size=22, source=20),
+            _raw_auto_block(
+                (20, 660, 140, 90),
+                "Plain text",
+                font_size=22,
+                det_model="yolo",
+                shape=False,
+            ),
+            _raw_auto_block(
+                (180, 540, 160, 100),
+                "Koharu rectangular block with plenty of words",
+                font_size=30,
+                source=26,
+                shape=False,
+            ),
+        ]
+        auto_payload = {
+            "directory": str(auto_proj),
+            "current_img": "p1.png",
+            "pages": {"p1.png": auto_blocks_payload},
+        }
+        (auto_proj / "imgtrans_auto_layout_proj.json").write_text(
+            json.dumps(auto_payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        def _reload_auto_project() -> None:
+            controller.loadProject(str(auto_proj))
+            wait_for_image(ctx)
+            _wait(60)
+            controller.setTextEditMode(True)
+            controller.selectPage(0)
+            _wait(30)
+
+        def _select_auto(ids) -> None:
+            controller.selectBlockOnly(int(ids[0]))
+            for bid in ids[1:]:
+                controller.clickBlock(int(bid), True)
+
+        def _auto_state(blks):
+            return [
+                (
+                    int(blk.alignment),
+                    round(float(blk.font_size), 3),
+                    [round(float(v), 3) for v in blk.xyxy[:4]],
+                )
+                for blk in blks
+            ]
+
+        def _state_close(first, second) -> bool:
+            return (
+                first[0] == second[0]
+                and abs(first[1] - second[1]) <= 0.05
+                and all(
+                    abs(a - b) <= 0.05 for a, b in zip(first[2], second[2])
+                )
+            )
+
+        orig_consistent = bool(getattr(pcfg, "consistent_dialogue_size", False))
+        orig_let_fntsize = int(getattr(pcfg, "let_fntsize_flag", 0) or 0)
+        try:
+            # 1) Contour fit stays inside bubble_shape and never exceeds the
+            #    fork's source-size prior.
+            _reload_auto_project()
+            pcfg.consistent_dialogue_size = False
+            pcfg.let_fntsize_flag = 0
+            controller.selectBlockOnly(0)
+            outline_blk = controller._find_block(0)
+            outline_before_undo = len(controller._undo_stack)
+            outline_ran = bool(controller._execute_pie_command("auto_layout"))
+            outline_frame = [20.0, 420.0, 160.0, 510.0]
+            outline_measure = measure_block_layout(
+                outline_blk,
+                _AutoQRectF(0.0, 0.0, 140.0, 90.0),
+                outline_blk.font_size,
+                flow_profile=flow_profile_for_block(outline_blk),
+            )
+            outline_ok = (
+                outline_ran
+                and int(outline_blk.alignment) == 1
+                and 9.0 <= float(outline_blk.font_size) <= 24.0 + 1e-6
+                and float(outline_blk.font_size) < 24.0
+                and all(
+                    abs(float(outline_blk.xyxy[i]) - outline_frame[i]) < 1e-6
+                    for i in range(4)
+                )
+                and outline_measure.fits
+                and not outline_measure.flow_overflow
+                and len(controller._undo_stack) == outline_before_undo + 1
+            )
+            check(
+                "auto_layout fits bubble_shape contour within source cap",
+                outline_ok,
+                f"ran={outline_ran} size={outline_blk.font_size} "
+                f"align={outline_blk.alignment} xyxy={outline_blk.xyxy} "
+                f"fits={outline_measure.fits}/{outline_measure.flow_overflow}",
+            )
+
+            # 2) Consistent dialogue sizes: roomy independent bubble may exceed
+            #    the median, tight bubble stays at the median, Koharu rectangle
+            #    still fits in its rect, skipped blocks stay untouched, and one
+            #    undo/redo command restores every selected block.
+            _reload_auto_project()
+            pcfg.consistent_dialogue_size = True
+            pcfg.let_fntsize_flag = 0
+            balance_ids = [1, 2, 3, 4, 5, 9, 10, 11]
+            _select_auto(balance_ids)
+            balance_blocks = [controller._find_block(bid) for bid in balance_ids]
+            balance_before = _auto_state(balance_blocks)
+            balance_undo_before = len(controller._undo_stack)
+            balance_ran = bool(controller._execute_pie_command("auto_layout"))
+            ordinary_sizes = [
+                float(controller._find_block(bid).font_size)
+                for bid in (1, 2, 3)
+            ]
+            roomy_blk = controller._find_block(4)
+            tight_blk = controller._find_block(5)
+            rect_blk = controller._find_block(11)
+            skipped_untouched = (
+                _auto_state([controller._find_block(9)])
+                == balance_before[5:6]
+                and _auto_state([controller._find_block(10)])
+                == balance_before[6:7]
+            )
+            rect_measure = measure_block_layout(
+                rect_blk,
+                _AutoQRectF(0.0, 0.0, 160.0, 100.0),
+                rect_blk.font_size,
+                flow_profile=None,
+            )
+            balance_after = _auto_state(balance_blocks)
+            balance_ok = (
+                balance_ran
+                and len(controller._undo_stack) == balance_undo_before + 1
+                and abs(ordinary_sizes[0] - 20.0) <= 0.2
+                and all(abs(size - ordinary_sizes[0]) <= 0.2 for size in ordinary_sizes)
+                and float(roomy_blk.font_size) > ordinary_sizes[0] + 1.0
+                and float(roomy_blk.font_size) <= 40.0 + 1e-6
+                and abs(float(tight_blk.font_size) - ordinary_sizes[0]) <= 0.6
+                and skipped_untouched
+                and int(rect_blk.alignment) == 1
+                and 9.0 <= float(rect_blk.font_size) <= 26.0 + 1e-6
+                and rect_measure.fits
+                and all(
+                    abs(float(rect_blk.xyxy[i]) - balance_before[7][2][i]) < 1e-6
+                    for i in range(4)
+                )
+            )
+            check(
+                "auto_layout balances independent dialogue sizes and keeps tight median",
+                balance_ok,
+                f"ordinary={ordinary_sizes} roomy={roomy_blk.font_size} "
+                f"tight={tight_blk.font_size} skipped={skipped_untouched} "
+                f"rect={rect_blk.font_size}/{rect_measure.fits}",
+            )
+            controller.undo()
+            undo_state = _auto_state(balance_blocks)
+            controller.redo()
+            redo_state = _auto_state(balance_blocks)
+            undo_ok = (
+                all(
+                    _state_close(row_a, row_b)
+                    for row_a, row_b in zip(undo_state, balance_before)
+                )
+                and all(
+                    _state_close(row_a, row_b)
+                    for row_a, row_b in zip(redo_state, balance_after)
+                )
+                and _auto_state([controller._find_block(bid) for bid in (9, 10)])
+                == balance_before[5:7]
+            )
+            check(
+                "auto_layout multi-block undo/redo restores sizes alignment and geometry",
+                undo_ok,
+                f"undo={undo_state[:5]} redo={redo_state[:5]}",
+            )
+
+            # 3) Shared bubble_group: alike members share one size; a much
+            #    smaller source member keeps its smaller relative size.
+            _reload_auto_project()
+            pcfg.consistent_dialogue_size = True
+            pcfg.let_fntsize_flag = 0
+            _select_auto([6, 7, 8])
+            shared_ran = bool(controller._execute_pie_command("auto_layout"))
+            shared_a = controller._find_block(6)
+            shared_b = controller._find_block(7)
+            shared_c = controller._find_block(8)
+            shared_ok = (
+                shared_ran
+                and abs(float(shared_a.font_size) - float(shared_b.font_size)) <= 0.2
+                and float(shared_a.font_size) <= 17.0 + 0.2
+                and float(shared_c.font_size) <= 10.0 + 0.2
+                and float(shared_c.font_size) < float(shared_a.font_size) - 0.5
+            )
+            check(
+                "auto_layout shared bubble_group keeps relative sizes",
+                shared_ok,
+                f"a={shared_a.font_size} b={shared_b.font_size} "
+                f"c={shared_c.font_size}",
+            )
+
+            # 4) With consistency off each block fits independently; with the
+            #    global-size flag on auto layout centers and frames without
+            #    rewriting the font size.
+            _reload_auto_project()
+            pcfg.consistent_dialogue_size = False
+            pcfg.let_fntsize_flag = 0
+            _select_auto([1, 2, 3, 4])
+            independent_ran = bool(controller._execute_pie_command("auto_layout"))
+            ind_roomy = float(controller._find_block(4).font_size)
+            ind_ordinary = float(controller._find_block(1).font_size)
+            independent_ok = (
+                independent_ran
+                and abs(ind_ordinary - 20.0) <= 0.2
+                and abs(ind_roomy - 40.0) <= 0.6
+            )
+            _reload_auto_project()
+            pcfg.let_fntsize_flag = 1
+            controller.selectBlockOnly(0)
+            global_blk = controller._find_block(0)
+            global_blk.font_size = 28.0
+            global_blk.alignment = 0
+            global_ran = bool(controller._execute_pie_command("auto_layout"))
+            global_ok = (
+                global_ran
+                and int(global_blk.alignment) == 1
+                and abs(float(global_blk.font_size) - 28.0) < 1e-6
+                and all(
+                    abs(float(global_blk.xyxy[i]) - [20.0, 420.0, 160.0, 510.0][i])
+                    < 1e-6
+                    for i in range(4)
+                )
+            )
+            check(
+                "auto_layout respects consistency off and global font size flag",
+                independent_ok and global_ok,
+                f"independent={ind_ordinary}/{ind_roomy} "
+                f"global={global_ran}/{global_blk.alignment}/{global_blk.font_size}",
+            )
+        finally:
+            pcfg.consistent_dialogue_size = orig_consistent
+            pcfg.let_fntsize_flag = orig_let_fntsize
+            _reload_auto_project()
+    finally:
+        try:
+            controller.cancelPieMenu()
+        except Exception:
+            pass
+        try:
+            pcfg.shortcuts = orig_block_shortcuts
+            controller.refreshShortcuts()
+            controller.setTextEditMode(True)
+            controller.selectPage(0)
+        except Exception:
+            pass
+        shutil.rmtree(block_root, ignore_errors=True)
 
     if ctx.warnings:
         check("no QML warnings", False, "; ".join(ctx.warnings))

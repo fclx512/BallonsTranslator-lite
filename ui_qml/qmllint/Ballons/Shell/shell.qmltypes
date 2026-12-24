@@ -64,6 +64,7 @@ Module {
         Property { name: "selectedRichText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedTcyEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedFontFamily"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "fontFamilyOptionsRevision"; type: "int"; isReadonly: true; notify: "fontFamilyOptionsChanged" }
         Property { name: "selectedFontSize"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBold"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedItalic"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
@@ -104,7 +105,9 @@ Module {
         Property { name: "selectedHollowEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedTransforms"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedGlyphSlant"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedTransformIndex"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedGridTransformIndex"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGridMeshLines"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedGridControlPoints"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBubbleEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBubblePayload"; type: "QVariant"; isReadonly: true; notify: "textPanelChanged" }
@@ -127,6 +130,8 @@ Module {
         Property { name: "selectedBubbleHasShape"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBubbleLayout"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBubbleShapeData"; type: "QVariant"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedBubbleAnchors"; type: "QVariantList"; isReadonly: true; notify: "bubbleEditChanged" }
+        Property { name: "selectedBubbleEditData"; type: "QVariant"; isReadonly: true; notify: "bubbleEditChanged" }
         Property { name: "drawingTool"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "maskOpacity"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "maskColor"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
@@ -152,6 +157,11 @@ Module {
         Property { name: "searchQuery"; type: "QString"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchRevision"; type: "int"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchResultCount"; type: "int"; isReadonly: true; notify: "searchChanged" }
+        Property { name: "searchResultFocusRevision"; type: "int"; isReadonly: true; notify: "searchResultFocusChanged" }
+        Property { name: "searchResultFocusBlockId"; type: "int"; isReadonly: true; notify: "searchResultFocusChanged" }
+        Property { name: "searchResultFocusField"; type: "QString"; isReadonly: true; notify: "searchResultFocusChanged" }
+        Property { name: "searchResultFocusStart"; type: "int"; isReadonly: true; notify: "searchResultFocusChanged" }
+        Property { name: "searchResultFocusEnd"; type: "int"; isReadonly: true; notify: "searchResultFocusChanged" }
         Property { name: "searchScope"; type: "QString"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchReplace"; type: "QString"; isReadonly: true; notify: "searchChanged" }
         Property { name: "searchCase"; type: "bool"; isReadonly: true; notify: "searchChanged" }
@@ -177,6 +187,10 @@ Module {
         Property { name: "appVersion"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
         Property { name: "appBranch"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
         Property { name: "appCommit"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
+        Property { name: "alignModeActive"; type: "bool"; isReadonly: true; notify: "alignModeChanged" }
+        Property { name: "alignAxis"; type: "QString"; isReadonly: true; notify: "alignGuideChanged" }
+        Property { name: "alignTarget"; type: "double"; isReadonly: true; notify: "alignGuideChanged" }
+        Property { name: "alignGhosts"; type: "QVariantList"; isReadonly: true; notify: "alignGhostsChanged" }
         Property { name: "noTextPairs"; type: "QVariantList"; isReadonly: true; notify: "noTextChanged" }
         Property { name: "noTextFolder"; type: "QString"; isReadonly: true; notify: "noTextChanged" }
         Property { name: "noTextMessage"; type: "QString"; isReadonly: true; notify: "noTextChanged" }
@@ -237,13 +251,21 @@ Module {
         Signal { name: "geometryCommitted" }
         Signal { name: "undoStateChanged" }
         Signal { name: "textPanelChanged" }
+        Signal { name: "fontFamilyOptionsChanged" }
         Signal { name: "drawingStateChanged" }
         Signal { name: "maskChanged" }
         Signal { name: "searchChanged" }
         Signal { name: "searchFocusChanged" }
+        Signal { name: "searchResultFocusChanged" }
         Signal { name: "searchRollbackChanged" }
         Signal { name: "paletteChanged" }
         Signal { name: "colorSampleChanged" }
+        Signal { name: "alignModeChanged" }
+        Signal { name: "alignGuideChanged" }
+        Signal { name: "alignGhostsChanged" }
+        Signal { name: "alignBlockPicked" }
+        Signal { name: "alignPageRefreshed" }
+        Signal { name: "alignCancelRequested" }
         Signal { name: "translationPrepChanged" }
         Signal { name: "globalStylesChanged" }
         Signal { name: "projectStylesChanged" }
@@ -258,6 +280,7 @@ Module {
         Signal { name: "shortcutsChanged" }
         Signal { name: "pieMenuChanged" }
         Signal { name: "pieMenusChanged" }
+        Signal { name: "bubbleEditChanged" }
         Method {
             name: "shortcutKeys"
             type: "QVariantList"
@@ -279,6 +302,37 @@ Module {
             name: "activatePieCommand"
             type: "bool"
             Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "contextMenuOrder"
+            type: "QVariantList"
+        }
+        Method {
+            name: "contextMenuChecked"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "runContextMenuCommand"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "_start_block_task"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "_on_block_task_log"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "_on_block_task_failed"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "_on_block_task_finished"
+            Parameter { name: "arg0"; type: "PyObject" }
         }
         Method {
             name: "loadProject"
@@ -469,6 +523,21 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
+            name: "moduleOptionTooltips"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "moduleOptionSeparatorIndexes"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "moduleOptionRows"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
             name: "setModuleChoice"
             Parameter { name: "arg0"; type: "QString" }
             Parameter { name: "arg1"; type: "QString" }
@@ -557,6 +626,7 @@ Module {
             name: "setSelectedRichText"
             Parameter { name: "arg0"; type: "QString" }
         }
+        Method { name: "refreshFontFamilyOptions" }
         Method {
             name: "fontFamilyOptions"
             type: "QVariantList"
@@ -785,6 +855,15 @@ Module {
             Parameter { name: "arg2"; type: "QVariant" }
         }
         Method {
+            name: "selectTransform"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "gridMeshLinesForPoints"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
             name: "setSelectedGridControlPoints"
             type: "bool"
             Parameter { name: "arg0"; type: "QVariantList" }
@@ -822,6 +901,88 @@ Module {
         }
         Method {
             name: "clearSelectedBubbleShape"
+            type: "bool"
+        }
+        Method {
+            name: "bubbleEditSelectAnchor"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "bool" }
+        }
+        Method { name: "bubbleEditClearSelection" }
+        Method {
+            name: "bubbleEditPress"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+            Parameter { name: "arg2"; type: "double" }
+            Parameter { name: "arg3"; type: "double" }
+            Parameter { name: "arg4"; type: "bool" }
+            Parameter { name: "arg5"; type: "bool" }
+        }
+        Method {
+            name: "bubbleEditMove"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "bool" }
+            Parameter { name: "arg3"; type: "bool" }
+        }
+        Method {
+            name: "bubbleEditRelease"
+            type: "bool"
+        }
+        Method {
+            name: "bubbleEditCancel"
+            type: "bool"
+        }
+        Method {
+            name: "bubbleEditDoubleClickAnchor"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "bubbleEditConvertSelected"
+            type: "bool"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "bubbleEditDeleteSelected"
+            type: "bool"
+        }
+        Method {
+            name: "bubbleEditInsertAt"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "bubbleEditCurveHit"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+        }
+        Method {
+            name: "bubbleEditDoubleClickCurve"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+        }
+        Method {
+            name: "bubbleEditRotationPress"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "bubbleEditRotationMove"
+            type: "bool"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "bubbleEditRotationRelease"
             type: "bool"
         }
         Method {
@@ -998,8 +1159,18 @@ Module {
         Method { name: "refreshSearch" }
         Method {
             name: "openSearchResult"
+            type: "bool"
             Parameter { name: "arg0"; type: "int" }
             Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "openSearchResultRange"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+            Parameter { name: "arg2"; type: "QString" }
+            Parameter { name: "arg3"; type: "int" }
+            Parameter { name: "arg4"; type: "int" }
         }
         Method {
             name: "activateSearchResult"
@@ -1024,6 +1195,11 @@ Module {
             type: "int"
             Parameter { name: "arg0"; type: "double" }
             Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "currentBlockRow"
+            type: "int"
+            Parameter { name: "arg0"; type: "int" }
         }
         Method {
             name: "clickBlock"
@@ -1070,6 +1246,16 @@ Module {
             Parameter { name: "arg4"; type: "double" }
         }
         Method {
+            name: "setCanvasCursorPos"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method { name: "mergeSelectedBlocks" }
+        Method {
+            name: "moveSelectedBlocks"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
             name: "jumpHistory"
             Parameter { name: "arg0"; type: "int" }
         }
@@ -1097,6 +1283,66 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
             Parameter { name: "arg1"; type: "QString" }
         }
+        Method {
+            name: "alignDialogSettings"
+            type: "QVariantMap"
+        }
+        Method {
+            name: "setAlignDialogAxis"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setAlignDialogEdge"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "setAlignDialogAllPages"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "enterAlignMode"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method { name: "leaveAlignMode" }
+        Method {
+            name: "setAlignGuide"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "updateAlignTarget"
+            Parameter { name: "arg0"; type: "double" }
+        }
+        Method {
+            name: "setAlignGhosts"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "pickAlignBlock"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "alignBlockExists"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "alignBlockEdge"
+            type: "double"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "alignGhostRects"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "QString" }
+            Parameter { name: "arg2"; type: "double" }
+        }
+        Method { name: "requestAlignCancel" }
         Method {
             name: "applyWholeBookAlign"
             type: "int"

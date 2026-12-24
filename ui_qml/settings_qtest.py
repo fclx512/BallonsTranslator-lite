@@ -447,7 +447,62 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        results.append("quick menus drag/drop: ring + list + toggle -> pcfg/preview OK")
+
+        # 6c. Preview cards: drag between ring slots, drag back to palette,
+        # and reorder inside a list panel.
+        ring_card = _find_item(window, "quickRingCard_4_0")
+        if ring_card is None:
+            print("quick ring preview card not found", file=sys.stderr)
+            return 1
+        _ensure_visible(window, ring_card)
+        ring_card = _find_item(window, "quickRingCard_4_0")
+        ring_target = _find_item(window, "quickRingSlot_6")
+        if ring_card is None or ring_target is None:
+            print("quick ring preview drag source/target not visible", file=sys.stderr)
+            return 1
+        _drag_item(window, ring_card, ring_target)
+        menu = pcfg.pie_menus[0]
+        if menu.get("slots", [[]])[4] != ["tag_badge"] or menu.get("slots", [[]])[6] != ["delete_mask"]:
+            print(f"quick ring card move failed: {menu.get('slots')}", file=sys.stderr)
+            return 1
+
+        ring_card = _find_item(window, "quickRingCard_6_0")
+        palette_flow = _find_item(window, "quickCommandPalette")
+        if ring_card is None or palette_flow is None:
+            print("quick ring drag-back source/palette not visible", file=sys.stderr)
+            return 1
+        _ensure_visible(window, ring_card)
+        ring_card = _find_item(window, "quickRingCard_6_0")
+        palette_flow = _find_item(window, "quickCommandPalette")
+        if ring_card is None or palette_flow is None:
+            print("quick ring drag-back source/palette not visible after scroll", file=sys.stderr)
+            return 1
+        _drag_item(window, ring_card, palette_flow)
+        menu = pcfg.pie_menus[0]
+        if menu.get("slots", [[]])[6] != []:
+            print(f"quick ring drag-back remove failed: {menu.get('slots')}", file=sys.stderr)
+            return 1
+
+        quick_menus.setStyleIndex(1)
+        quick_menus.setDirectionIndex(1)
+        _wait(120)
+        _settle_layout(window)
+        list_card = _find_item(window, "quickListCard_0_1")
+        if list_card is None:
+            print("quick list preview card not found", file=sys.stderr)
+            return 1
+        _ensure_visible(window, list_card)
+        list_card = _find_item(window, "quickListCard_0_1")
+        list_target = _find_item(window, "quickListCard_0_0")
+        if list_card is None or list_target is None:
+            print("quick list reorder source/target not visible", file=sys.stderr)
+            return 1
+        _drag_item(window, list_card, list_target)
+        panels = pcfg.pie_menus[0].get("panels", [[]])
+        if panels[0] != ["copy_src", "copy"]:
+            print(f"quick list card reorder failed: {panels}", file=sys.stderr)
+            return 1
+        results.append("quick menus drag/drop: ring + list + toggle + card move/reorder/remove OK")
     finally:
         pcfg.pie_menus = old_pie_menus
         quick_menus._menus = [sq._normalize_menu(m) for m in old_pie_menus]
@@ -552,6 +607,28 @@ def main() -> int:
         return 1
     ctx.pipeline.setParamText("textdetector", "confidence threshold", str(old_conf))
     _wait(120)
+    combo_item = _find_item(window, "textdetectorModuleCombo")
+    td_state = ctx.pipeline._stages["textdetector"]
+    if combo_item is None:
+        print("pipeline module combo not found", file=sys.stderr)
+        return 1
+    expected_tips = list(td_state.module_tooltips)
+    raw_tips = combo_item.property("itemTooltips")
+    raw_seps = combo_item.property("separatorIndexes")
+    combo_tips = list(raw_tips.toVariant() if hasattr(raw_tips, "toVariant") else (raw_tips or []))
+    combo_seps = list(raw_seps.toVariant() if hasattr(raw_seps, "toVariant") else (raw_seps or []))
+    if (
+        combo_tips != expected_tips
+        or (td_state.module_separator_index >= 0
+            and combo_seps != [td_state.module_separator_index])
+        or not any(combo_tips)
+    ):
+        print(
+            f"pipeline module combo metadata mismatch: tips={combo_tips} "
+            f"seps={combo_seps}",
+            file=sys.stderr,
+        )
+        return 1
     results.append("pipeline params: bool/line UI -> pcfg -> UI OK")
 
     # ── 8b. Pipeline flush: click -> rescan data/models -> UI dropdown ──

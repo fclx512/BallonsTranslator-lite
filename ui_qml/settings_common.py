@@ -222,3 +222,62 @@ def module_registry(stage: str):
     from utils.registries import MODULETYPE_TO_REGISTRIES
 
     return MODULETYPE_TO_REGISTRIES.get(stage)
+
+
+def module_dependency_notes(registry) -> dict[str, str | None]:
+    """Mirror legacy ui/module_manager.py::_build_dep_notes for combo grouping."""
+    notes: dict[str, str | None] = {}
+    if registry is None:
+        return notes
+    for name in registry.module_dict:
+        spec = registry.get(name)
+        parts: list[str] = []
+        for pkg in (
+            getattr(spec, "requires_packages", None)
+            or getattr(spec, "dependencies", None)
+            or []
+        ):
+            if "torch" in str(pkg).lower():
+                parts.append("PyTorch")
+            elif "paddle" in str(pkg).lower():
+                parts.append("PaddlePaddle")
+            else:
+                pkg_name = (
+                    str(pkg)
+                    .split(">")[0]
+                    .split("<")[0]
+                    .split("=")[0]
+                    .split("[")[0]
+                    .strip()
+                )
+                if pkg_name:
+                    parts.append(pkg_name)
+        n_models = 0
+        for entry in getattr(spec, "download_file_list", None) or []:
+            raw = entry.get("files") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            n_models += len(raw)
+        if n_models:
+            parts.append(f"{n_models} model file" + ("s" if n_models > 1 else ""))
+        notes[name] = ", ".join(parts) if parts else None
+    return notes
+
+
+def module_option_groups(keys, notes: dict[str, str | None]):
+    """Split keys into legacy skip / normal / needs-deps groups."""
+    keys = [str(key) for key in keys]
+    skip = [key for key in keys if key.lower().startswith("none")]
+    rest = [key for key in keys if key not in skip]
+    normal = [key for key in rest if not notes.get(key)]
+    dep = [key for key in rest if notes.get(key)]
+    return skip, normal, dep
+
+
+def module_separator_index(keys, notes: dict[str, str | None]) -> int:
+    """Index of the first post-separator item (-1 when there is no remainder)."""
+    keys = [str(key) for key in keys]
+    skip, normal, dep = module_option_groups(keys, notes)
+    if not (normal or dep):
+        return -1
+    return len(skip)

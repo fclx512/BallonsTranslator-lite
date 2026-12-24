@@ -757,6 +757,14 @@ Module {
         Property { name: "ocrHelpNote"; type: "QString"; isReadonly: true; notify: "ocrIntroChanged" }
         Property { name: "inpaintHelpNote"; type: "QString"; isReadonly: true; notify: "inpaintIntroChanged" }
         Property { name: "translatorHelpNote"; type: "QString"; isReadonly: true; notify: "translatorIntroChanged" }
+        Property { name: "detectModuleTooltips"; type: "QVariantList"; isReadonly: true; notify: "detectIntroChanged" }
+        Property { name: "ocrModuleTooltips"; type: "QVariantList"; isReadonly: true; notify: "ocrIntroChanged" }
+        Property { name: "inpaintModuleTooltips"; type: "QVariantList"; isReadonly: true; notify: "inpaintIntroChanged" }
+        Property { name: "translatorModuleTooltips"; type: "QVariantList"; isReadonly: true; notify: "translatorIntroChanged" }
+        Property { name: "detectModuleSeparatorIndex"; type: "int"; isReadonly: true; notify: "detectIntroChanged" }
+        Property { name: "ocrModuleSeparatorIndex"; type: "int"; isReadonly: true; notify: "ocrIntroChanged" }
+        Property { name: "inpaintModuleSeparatorIndex"; type: "int"; isReadonly: true; notify: "inpaintIntroChanged" }
+        Property { name: "translatorModuleSeparatorIndex"; type: "int"; isReadonly: true; notify: "translatorIntroChanged" }
         Property { name: "translatorProfileIndex"; type: "int"; isReadonly: true; notify: "translatorProfileChanged" }
         Property { name: "translatorHasProfile"; type: "bool"; isReadonly: true; notify: "translatorProfileChanged" }
         Property { name: "ocrManageProfiles"; type: "bool"; isReadonly: true; notify: "ocrManageProfilesChanged" }

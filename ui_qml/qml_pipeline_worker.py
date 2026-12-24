@@ -33,7 +33,7 @@ Pipeline semantics mirror the desktop path (``ui/pipeline_runner.py::
 PipelineRunner`` + ``ui/batch_ops.py::BatchWriteback`` + the same per-page
 post-processing/settlement used by ``ui/pipeline_tasks.py``), without
 importing QtWidgets into the QML process.  Result rendering reuses
-``ui/pipeline_tasks.py::render_page_image`` in this offscreen subprocess.
+``ui/pipeline_render.py::render_page_image`` in this offscreen subprocess.
 """
 
 from __future__ import annotations
@@ -268,15 +268,305 @@ def _postprocess_translations(blocks) -> None:
 
 def _save_result_image(project, page: str, image) -> str:
     """Save a rendered QImage to the project's result path."""
-    from ui.misc import pixmap2ndarray
     from utils.config import pcfg
     from utils.io_utils import imwrite
+    from utils.qt_image import pixmap2ndarray
 
     result_path = project.get_result_path(page)
     ext = os.path.splitext(result_path)[1]
     arr = pixmap2ndarray(image, keep_alpha=image.hasAlphaChannel())
     imwrite(result_path, arr, ext=ext, quality=int(pcfg.imgsave_quality))
     return result_path
+
+
+def _encode_png(array) -> str:
+    """Encode an RGB/RGBA/grayscale array as base64 PNG."""
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    arr = np.asarray(array)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        arr = np.ascontiguousarray(arr[..., :4])
+        image = Image.fromarray(arr, mode="RGBA")
+    elif arr.ndim == 3:
+        arr = np.ascontiguousarray(arr[..., :3])
+        image = Image.fromarray(arr, mode="RGB")
+    else:
+        if arr.dtype != np.uint8:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        arr = np.ascontiguousarray(arr)
+        image = Image.fromarray(arr, mode="L")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _run_block_task(job: dict, project) -> int:
+    """Run one selected-block task (translate / OCR / inpaint combinations)."""
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    mode = int(payload.get("mode", 0))
+    page_name = str(payload.get("page") or "")
+    request_id = payload.get("request_id")
+    if mode not in (-1, 0, 1, 2, 3):
+        raise WorkerError(f"Unsupported block task mode: {mode}")
+    if not page_name or page_name not in project.pages:
+        raise WorkerError(f"Page not found: {page_name}")
+    block_specs = payload.get("blocks")
+    if not isinstance(block_specs, list) or not block_specs:
+        raise WorkerError("No page blocks were sent.")
+    selected_ids = []
+    for value in payload.get("selected_ids") or []:
+        try:
+            selected_ids.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    if not selected_ids:
+        raise WorkerError("No text blocks selected.")
+
+    fake = payload.get("fake_block_task")
+    if isinstance(fake, dict):
+        summary = copy.deepcopy(fake)
+        summary.setdefault("page", page_name)
+        summary.setdefault("mode", mode)
+        summary.setdefault("request_id", request_id)
+        summary.setdefault("blocks", [])
+        summary.setdefault("inpaint_patches", [])
+        _done("succeeded", "Block task finished.", summary)
+        return 0
+
+    import numpy as np
+
+    from utils.config import pcfg
+    from utils.proj_imgtrans import _normalize_textblock_effect_payload
+    from utils.textblock import TextBlock
+
+    id_map: dict[int, object] = {}
+    ordered_blocks: list[object] = []
+    for index, item in enumerate(block_specs):
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("block")
+        if not isinstance(raw, dict):
+            continue
+        try:
+            block_id = int(item.get("id", raw.get("id", index)))
+        except (TypeError, ValueError):
+            block_id = index
+        data = _normalize_textblock_effect_payload(copy.deepcopy(raw))
+        if not data.get("lines"):
+            try:
+                x1, y1, x2, y2 = (float(v) for v in list(data.get("xyxy") or [0, 0, 0, 0])[:4])
+                if x2 > x1 and y2 > y1:
+                    data["lines"] = [[[x1, y1], [x2, y1], [x2, y2], [x1, y2]]]
+            except (TypeError, ValueError):
+                pass
+        if isinstance(data.get("text"), str):
+            data["text"] = [data["text"]]
+        try:
+            block = TextBlock(**data)
+        except Exception as exc:
+            raise WorkerError(f"Invalid block snapshot: {exc}") from exc
+        id_map[block_id] = block
+        ordered_blocks.append(block)
+    missing = [bid for bid in selected_ids if bid not in id_map]
+    if missing:
+        raise WorkerError(f"Selected block(s) missing: {missing[:5]}")
+    # Replace in-memory page blocks with current QML snapshots so translators
+    # see up-to-date surrounding context (project file on disk stays untouched).
+    project.pages[page_name] = ordered_blocks
+    try:
+        project.set_current_img(page_name)
+    except Exception as exc:
+        raise WorkerError(f"Failed to load page image: {exc}") from exc
+    selected = [id_map[bid] for bid in selected_ids]
+    tgt_img = project.img_array
+    if tgt_img is None:
+        raise WorkerError("Page image is not loaded")
+
+    cancel_flag = Path(job.get("cancel_flag") or "")
+
+    def _is_cancelled() -> bool:
+        try:
+            return bool(str(cancel_flag) and cancel_flag.exists())
+        except OSError:
+            return False
+
+    required: list[str] = []
+    if 0 <= mode < 3:
+        required.append("ocr")
+    if mode != 0 and mode < 3:
+        required.append("translator")
+    if mode > 1:
+        required.append("inpainter")
+    modules = _load_modules(required) if required else {}
+    if _is_cancelled():
+        _done("cancelled", "Block task cancelled.", {})
+        return 0
+
+    if 0 <= mode < 3:
+        ocr_module = modules.get("ocr")
+        if ocr_module is None:
+            raise WorkerError("OCR module is not available.")
+        ocr_module.run_ocr(tgt_img, selected, split_textblk=True)
+    if mode != 0 and mode < 3:
+        translator = modules.get("translator")
+        if translator is None:
+            raise WorkerError("Translator module is not available.")
+        translator.translate_textblk_lst(
+            selected, project=project, page_key=page_name
+        )
+    if _is_cancelled():
+        _done("cancelled", "Block task cancelled.", {})
+        return 0
+
+    patches: list[dict] = []
+    if mode > 1:
+        inpainter = modules.get("inpainter")
+        if inpainter is not None:
+            import cv2
+
+            from utils.imgproc_utils import QwenPadding, enlarge_window, inpaint_crop
+            from utils.textblock_mask import (
+                canny_flood,
+                connected_canny_flood,
+                existing_mask,
+            )
+
+            im_h, im_w = tgt_img.shape[:2]
+            tgt_mask = project.mask_array
+            if tgt_mask is None:
+                tgt_mask = np.zeros((im_h, im_w), dtype=np.uint8)
+            method_index = max(
+                0, min(2, int(getattr(pcfg.drawpanel, "rectool_method", 0) or 0))
+            )
+            maskseg_method = (canny_flood, connected_canny_flood, existing_mask)[
+                method_index
+            ]
+            dilate_ksize = max(
+                0, int(getattr(pcfg.drawpanel, "rectool_dilate_ksize", 0) or 0)
+            )
+            inpainter_name = (
+                getattr(inpainter, "name", "")
+                or str(getattr(pcfg.module, "inpainter", "") or "")
+            )
+            qwen = inpainter_name == "qwen-image-2-1-turbo"
+            for block_id, blk in zip(selected_ids, selected):
+                if _is_cancelled():
+                    _done("cancelled", "Block task cancelled.", {})
+                    return 0
+                xyxy_ori = np.array(blk.xyxy, dtype=np.int64)
+                xyxy_ori[::2] = np.clip(xyxy_ori[::2], 0, im_w)
+                xyxy_ori[1::2] = np.clip(xyxy_ori[1::2], 0, im_h)
+                edit_rect = xyxy_ori.tolist()
+                window = np.array(enlarge_window(edit_rect, im_w, im_h))
+                x1, y1, x2, y2 = window.astype(np.int64)
+                if y2 - y1 <= 2 or x2 - x1 <= 2:
+                    continue
+                crop = np.copy(tgt_img[y1:y2, x1:x2])
+                try:
+                    inpaint_mask_array, _ballon_mask, _bub_dict = maskseg_method(
+                        crop, mask=tgt_mask[y1:y2, x1:x2]
+                    )
+                except Exception as exc:
+                    log(f"Mask segmentation failed for block {block_id}: {exc}", "error")
+                    continue
+                mask = inpaint_mask_array
+                if mask is not None and dilate_ksize > 0:
+                    element = cv2.getStructuringElement(
+                        cv2.MORPH_ELLIPSE,
+                        (2 * dilate_ksize + 1, 2 * dilate_ksize + 1),
+                        (dilate_ksize, dilate_ksize),
+                    )
+                    mask = cv2.dilate(np.asarray(mask, dtype=np.uint8), element)
+                ox1, oy1, ox2, oy2 = (int(v) for v in edit_rect)
+                if qwen and mask is not None:
+                    mask = np.asarray(mask)
+                    mask = mask[
+                        max(0, oy1 - int(y1)) : max(0, oy2 - int(y1)),
+                        max(0, ox1 - int(x1)) : max(0, ox2 - int(x1)),
+                    ]
+                if mask is None or not bool(np.any(np.asarray(mask) > 0)):
+                    continue
+                try:
+                    if qwen:
+                        padding = getattr(
+                            pcfg.drawpanel, "qwen_padding", QwenPadding()
+                        )
+                        crop_img, crop_mask, bounds, alpha_region = inpaint_crop(
+                            tgt_img,
+                            mask,
+                            edit_rect,
+                            padding,
+                            alpha_bounds=(int(x1), int(y1), int(x2), int(y2)),
+                        )
+                        options = {"qwen_padding": padding}
+                        if alpha_region is not None:
+                            options["alpha_region"] = alpha_region
+                        inpainted = inpainter.inpaint(crop_img, crop_mask, **options)
+                        rx1, ry1 = (
+                            max(0, ox1 - bounds[0]),
+                            max(0, oy1 - bounds[1]),
+                        )
+                        rx2, ry2 = (
+                            min(bounds[2] - bounds[0], ox2 - bounds[0]),
+                            min(bounds[3] - bounds[1], oy2 - bounds[1]),
+                        )
+                        if ry2 <= ry1 or rx2 <= rx1:
+                            continue
+                        region = np.s_[ry1:ry2, rx1:rx2]
+                        patch_image = inpainted[region]
+                        patch_mask = np.asarray(crop_mask)[region]
+                        rect = [ox1, oy1, ox2, oy2]
+                    else:
+                        inpainted = inpainter.inpaint(crop, mask)
+                        patch_image = inpainted
+                        patch_mask = np.asarray(mask)
+                        rect = [int(x1), int(y1), int(x2), int(y2)]
+                except Exception as exc:
+                    log(f"Inpaint failed for block {block_id}: {exc}", "error")
+                    continue
+                patches.append(
+                    {
+                        "id": int(block_id),
+                        "rect": rect,
+                        "image_png_b64": _encode_png(patch_image),
+                        "mask_png_b64": _encode_png(patch_mask),
+                    }
+                )
+
+    result_blocks: list[dict] = []
+    if mode < 3:
+        for block_id in selected_ids:
+            blk = id_map[block_id]
+            text = getattr(blk, "text", None)
+            if isinstance(text, str):
+                source_lines = [text]
+            elif isinstance(text, (list, tuple)):
+                source_lines = [str(line) for line in text]
+            else:
+                source_lines = []
+            entry: dict = {"id": int(block_id), "clear_rich_text": True}
+            if mode >= 0:
+                entry["source_lines"] = source_lines
+            if mode != 0:
+                entry["translation"] = str(getattr(blk, "translation", "") or "")
+            result_blocks.append(entry)
+    summary = {
+        "page": page_name,
+        "mode": mode,
+        "request_id": request_id,
+        "blocks": result_blocks,
+        "inpaint_patches": patches,
+    }
+    _done(
+        "succeeded",
+        f"Block task finished ({len(selected)} blocks).",
+        summary,
+    )
+    return 0
 
 
 def _run_job(job_path: str) -> int:
@@ -313,7 +603,7 @@ def _run_job(job_path: str) -> int:
     _merge_module_params()
 
     task_mode = str(job.get("task_mode") or "recognize")
-    if task_mode not in {"recognize", "translate", "inpaint", "render"}:
+    if task_mode not in {"recognize", "translate", "inpaint", "render", "block"}:
         raise WorkerError(f"Unsupported task mode: {task_mode}")
     project_dir = str(job.get("project_dir") or "")
     if not project_dir or not os.path.isdir(project_dir):
@@ -326,6 +616,9 @@ def _run_job(job_path: str) -> int:
         project.load(project_dir, json_path=job.get("project_json") or None)
     except Exception as exc:
         raise WorkerError(f"Failed to open project {project_dir}: {exc}") from exc
+
+    if task_mode == "block":
+        return _run_block_task(job, project)
 
     all_pages = list(project.pages.keys())
     requested_pages = job.get("pages")
@@ -606,7 +899,7 @@ def _run_job(job_path: str) -> int:
                 project.save()
 
                 if render_after:
-                    from ui.pipeline_tasks import render_page_image
+                    from ui.pipeline_render import render_page_image
 
                     self._emit_phase("render", "running", page_name)
                     image = render_page_image(project, page_name)
@@ -734,7 +1027,7 @@ def _run_job(job_path: str) -> int:
             self._emit_phase("render", "running", page_name)
             self._emit_page(page_name, "running", "Rendering page")
             try:
-                from ui.pipeline_tasks import render_page_image
+                from ui.pipeline_render import render_page_image
 
                 image = render_page_image(project, page_name)
                 _save_result_image(project, page_name, image)

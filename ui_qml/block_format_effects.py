@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.util
+import logging
 import math
 import re
-from dataclasses import replace
+import sys
+import threading
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Iterable, Mapping
 
+from utils.ink_brush import (
+    apply as _ink_brush_erode,
+    tile_halo as _ink_brush_halo,
+)
 from utils.raster_assets import RasterAssetRef, coerce_raster_asset_ref
 from utils.text_effects import (
     TEXT_EFFECT_BLEND_MODES,
@@ -157,6 +167,54 @@ FILTER_DEFINITIONS: dict[str, dict] = {
             },
         ),
     },
+    "builtin:ink_brush": {
+        "filterId": "builtin:ink_brush",
+        "name": "Ink Brush",
+        "schemaVersion": 2,
+        "order": 70,
+        "expandsAlpha": False,
+        "params": (
+            {
+                "key": "start_density", "label": "Start Density", "kind": "float",
+                "default": 0.05, "minimum": 0.0, "maximum": 1.0,
+                "step": 1.0, "displayFactor": 100.0, "decimals": 1,
+                "suffix": "%",
+            },
+            {
+                "key": "end_density", "label": "End Density", "kind": "float",
+                "default": 0.25, "minimum": 0.0, "maximum": 1.0,
+                "step": 1.0, "displayFactor": 100.0, "decimals": 1,
+                "suffix": "%",
+            },
+            {
+                "key": "angle", "label": "Gradient Direction", "kind": "float",
+                "default": 90.0, "minimum": 0.0, "maximum": 360.0,
+                "step": 1.0, "decimals": 0, "suffix": "\u00b0",
+            },
+            {
+                "key": "size", "label": "Grain Size", "kind": "float",
+                "default": 2.0, "minimum": 0.5, "maximum": 12.0,
+                "step": 0.1, "decimals": 1,
+            },
+            {
+                "key": "streak", "label": "Streak", "kind": "float",
+                "default": 0.6, "minimum": 0.0, "maximum": 1.0,
+                "step": 1.0, "displayFactor": 100.0, "decimals": 1,
+                "suffix": "%",
+            },
+            {
+                "key": "streak_angle", "label": "Streak Direction",
+                "kind": "float",
+                "default": 0.0, "minimum": 0.0, "maximum": 360.0,
+                "step": 1.0, "decimals": 0, "suffix": "\u00b0",
+            },
+            {
+                "key": "seed", "label": "Seed", "kind": "int",
+                "default": 0, "minimum": 0, "maximum": 2147483647,
+                "step": 1,
+            },
+        ),
+    },
 }
 
 _FILTER_ALIASES = {
@@ -167,7 +225,669 @@ _FILTER_ALIASES = {
     "blur": "builtin:gaussian_blur",
     "bloom": "builtin:bloom",
     "glitch": "builtin:glitch",
+    "ink_brush": "builtin:ink_brush",
+    "inkbrush": "builtin:ink_brush",
+    "ink-brush": "builtin:ink_brush",
 }
+
+
+def _migrate_ink_brush_params(from_version: int, params: Mapping) -> dict:
+    migrated = {
+        key: value for key, value in params.items()
+        if key not in ("density", "variation")
+    }
+    if from_version < 2:
+        try:
+            density = min(max(float(params.get("density", 0.5)), 0.0), 1.0)
+            variation = min(max(float(params.get("variation", 0.7)), 0.0), 1.0)
+        except (TypeError, ValueError):
+            density, variation = 0.5, 0.7
+        migrated["start_density"] = 0.6 * density * (1.0 - variation)
+        migrated["end_density"] = 0.6 * density
+    return migrated
+
+
+_FILTER_MIGRATIONS = {
+    "builtin:ink_brush": _migrate_ink_brush_params,
+}
+
+# ── Custom filter discovery (mirrors legacy FilterRegistry) ────────────────
+
+LOGGER = logging.getLogger(__name__)
+CUSTOM_FILTER_DIR = Path(__file__).resolve().parent.parent / "custom_modules"
+_TEXT_TRANSFORM_PRECISION = 6
+_PARAM_KINDS = frozenset(("float", "int", "bool", "choice"))
+_FILTER_HALO_MAX_PIXELS = 512
+_PARAM_WARNING_LIMIT = 64
+
+
+class FilterMetadataError(ValueError):
+    """Raised when a filter's static FILTER_META contract is invalid."""
+
+
+class FilterUnavailableError(RuntimeError):
+    """Raised when an active custom filter cannot safely be loaded."""
+
+
+@dataclass(frozen=True)
+class _CustomFilterSpec:
+    filter_id: str
+    definition: dict
+    source_path: Path
+    resolved_source_path: Path
+    source_signature: tuple[int, int, int, int]
+
+
+_CUSTOM_LOCK = threading.RLock()
+_CUSTOM_SPECS: tuple[_CustomFilterSpec, ...] | None = None
+_CUSTOM_SNAPSHOT_ROOT: Path | None = None
+_CUSTOM_BY_ID: dict[str, _CustomFilterSpec] = {}
+_CUSTOM_MODULES: dict[str, object] = {}
+_CUSTOM_FAILURES: dict[str, Exception] = {}
+_CUSTOM_PARAM_WARNINGS: set[tuple[str, int, str]] = set()
+
+
+def reload_custom_filters(custom_dir=None) -> None:
+    """Reset the restart-scoped custom filter snapshot and load caches."""
+    global CUSTOM_FILTER_DIR, _CUSTOM_SPECS, _CUSTOM_SNAPSHOT_ROOT
+    global _CUSTOM_BY_ID
+    with _CUSTOM_LOCK:
+        if custom_dir is not None:
+            CUSTOM_FILTER_DIR = Path(custom_dir)
+        _CUSTOM_SPECS = None
+        _CUSTOM_SNAPSHOT_ROOT = None
+        _CUSTOM_BY_ID = {}
+        _CUSTOM_MODULES.clear()
+        _CUSTOM_FAILURES.clear()
+        _CUSTOM_PARAM_WARNINGS.clear()
+
+
+def _source_signature(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _literal_filter_meta(path: Path) -> Mapping:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, UnicodeError) as error:
+        raise FilterMetadataError(f"cannot parse {path.name}: {error}") from error
+    values = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(target, ast.Name) and target.id == "FILTER_META"
+                for target in node.targets
+            ):
+                values.append(node.value)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "FILTER_META"
+        ):
+            values.append(node.value)
+    if len(values) != 1:
+        raise FilterMetadataError(
+            f"{path.name} must define one literal FILTER_META"
+        )
+    try:
+        meta = ast.literal_eval(values[0])
+    except (TypeError, ValueError) as error:
+        raise FilterMetadataError(
+            f"{path.name} FILTER_META must be a literal mapping"
+        ) from error
+    if not isinstance(meta, Mapping):
+        raise FilterMetadataError(f"{path.name} FILTER_META must be a mapping")
+    return meta
+
+
+def _meta_scalar(value: object, label: str):
+    if not isinstance(value, (bool, int, float, str, type(None))):
+        raise FilterMetadataError(f"{label} must be a JSON scalar")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise FilterMetadataError(f"{label} must be finite")
+    return value
+
+
+def _meta_finite_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FilterMetadataError(f"{label} must be numeric")
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise FilterMetadataError(
+            f"{label} is outside the numeric range"
+        ) from error
+    if not math.isfinite(number):
+        raise FilterMetadataError(f"{label} must be finite")
+    return number
+
+
+def _validate_param_default(spec: Mapping, value: object):
+    kind = spec["kind"]
+    label = spec["label"]
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"{label} must be true or false")
+        return value
+    if kind == "choice":
+        if not any(value == candidate for _name, candidate in spec["choices"]):
+            raise ValueError(f"{label} has an unsupported choice")
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be numeric")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be finite")
+    minimum = spec.get("minimum")
+    maximum = spec.get("maximum")
+    if minimum is not None and number < minimum:
+        raise ValueError(f"{label} is below its minimum")
+    if maximum is not None and number > maximum:
+        raise ValueError(f"{label} exceeds its maximum")
+    if kind == "int":
+        if number != int(number):
+            raise ValueError(f"{label} must be an integer")
+        return int(number)
+    return number
+
+
+def _custom_param_spec(raw: object) -> dict:
+    if not isinstance(raw, Mapping):
+        raise FilterMetadataError("filter params must be literal mappings")
+    key = raw.get("key")
+    label = raw.get("label")
+    kind = raw.get("kind")
+    if not isinstance(key, str) or not key:
+        raise FilterMetadataError("filter param key must be a non-empty string")
+    if not isinstance(label, str) or not label:
+        raise FilterMetadataError(f"filter param {key} needs a label")
+    if kind not in _PARAM_KINDS:
+        raise FilterMetadataError(f"filter param {key} has invalid kind")
+    default = _meta_scalar(raw.get("default"), f"filter param {key} default")
+    choices: tuple = ()
+    if kind == "choice":
+        raw_choices = raw.get("choices")
+        if not isinstance(raw_choices, (list, tuple)) or not raw_choices:
+            raise FilterMetadataError(f"filter param {key} needs choices")
+        parsed = []
+        for choice in raw_choices:
+            if not isinstance(choice, (list, tuple)) or len(choice) != 2:
+                raise FilterMetadataError(f"filter param {key} has invalid choice")
+            choice_label, choice_value = choice
+            if not isinstance(choice_label, str) or not choice_label:
+                raise FilterMetadataError(
+                    f"filter param {key} has invalid choice label"
+                )
+            parsed.append(
+                (
+                    choice_label,
+                    _meta_scalar(choice_value, f"filter param {key} choice"),
+                )
+            )
+        choices = tuple(parsed)
+    decimals = raw.get("decimals", 0)
+    if (
+        isinstance(decimals, bool)
+        or not isinstance(decimals, int)
+        or not 0 <= decimals <= _TEXT_TRANSFORM_PRECISION
+    ):
+        raise FilterMetadataError(
+            f"filter param {key} decimals must be an integer from 0 to "
+            f"{_TEXT_TRANSFORM_PRECISION}"
+        )
+    suffix = raw.get("suffix", "")
+    if not isinstance(suffix, str):
+        raise FilterMetadataError(f"filter param {key} suffix must be a string")
+    spec: dict = {"key": key, "label": label, "kind": kind, "default": default}
+    if kind in ("float", "int"):
+        if raw.get("minimum") is None or raw.get("maximum") is None:
+            raise FilterMetadataError(
+                f"filter param {key} requires minimum and maximum"
+            )
+        minimum = _meta_finite_number(
+            raw["minimum"], f"filter param {key} minimum"
+        )
+        maximum = _meta_finite_number(
+            raw["maximum"], f"filter param {key} maximum"
+        )
+        if minimum > maximum:
+            raise FilterMetadataError(
+                f"filter param {key} minimum exceeds maximum"
+            )
+        step = _meta_finite_number(
+            raw.get("step", 1.0), f"filter param {key} step"
+        )
+        display_factor = _meta_finite_number(
+            raw.get("display_factor", 1.0),
+            f"filter param {key} display factor",
+        )
+        if step <= 0.0 or display_factor <= 0.0:
+            raise FilterMetadataError(
+                f"filter param {key} display values must be positive"
+            )
+        spec.update(
+            {
+                "minimum": minimum,
+                "maximum": maximum,
+                "step": step,
+                "displayFactor": display_factor,
+                "decimals": decimals,
+                "suffix": suffix,
+            }
+        )
+    else:
+        spec.update({"decimals": decimals, "suffix": suffix})
+    spec["choices"] = choices
+    try:
+        _validate_param_default(spec, default)
+    except (KeyError, OverflowError, TypeError, ValueError) as error:
+        raise FilterMetadataError(f"invalid filter param {key}: {error}") from error
+    return spec
+
+
+def _custom_filter_spec(path: Path) -> _CustomFilterSpec:
+    meta = _literal_filter_meta(path)
+    meta = dict(meta)
+    filter_id = meta.get("filter_id")
+    name = meta.get("name")
+    version = meta.get("schema_version")
+    suffix = path.stem.removeprefix("filter_")
+    if (
+        not isinstance(filter_id, str)
+        or ":" not in filter_id
+        or filter_id.rsplit(":", 1)[-1] != suffix
+    ):
+        raise FilterMetadataError(
+            f"{path.name} declares a filter_id that does not match its path"
+        )
+    if not isinstance(name, str) or not name:
+        raise FilterMetadataError(f"{path.name} needs a non-empty name")
+    if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
+        raise FilterMetadataError(f"{path.name} needs a positive schema_version")
+    raw_params = meta.get("params", ())
+    if not isinstance(raw_params, (list, tuple)):
+        raise FilterMetadataError(f"{path.name} params must be a sequence")
+    params = tuple(_custom_param_spec(raw) for raw in raw_params)
+    if len({parameter["key"] for parameter in params}) != len(params):
+        raise FilterMetadataError(f"{path.name} has duplicate param keys")
+    order = meta.get("order", 100)
+    if isinstance(order, bool) or not isinstance(order, int):
+        raise FilterMetadataError(f"{path.name} order must be an integer")
+    expands_alpha = meta.get("expands_alpha", False)
+    if not isinstance(expands_alpha, bool):
+        raise FilterMetadataError(
+            f"{path.name} expands_alpha must be true or false"
+        )
+    definition = {
+        "filterId": filter_id,
+        "name": name,
+        "schemaVersion": version,
+        "order": order,
+        "expandsAlpha": expands_alpha,
+        "params": params,
+    }
+    return _CustomFilterSpec(
+        filter_id=filter_id,
+        definition=definition,
+        source_path=path,
+        resolved_source_path=path.resolve(),
+        source_signature=_source_signature(path),
+    )
+
+
+def _scan_custom_filter_dir(root: Path) -> list[_CustomFilterSpec]:
+    if not root.is_dir():
+        return []
+    resolved_root = root.resolve()
+    specs: list[_CustomFilterSpec] = []
+    for path in sorted(root.glob("filter_*.py")):
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise FilterMetadataError(f"rejecting unsafe path {path}")
+            if path.resolve().parent != resolved_root:
+                raise FilterMetadataError(
+                    f"rejecting path outside {root}"
+                )
+            specs.append(_custom_filter_spec(path))
+        except (FilterMetadataError, OSError) as error:
+            LOGGER.warning(
+                "Ignoring custom text filter %s (%s).", path, error
+            )
+    return specs
+
+
+def _ensure_custom_specs() -> tuple[_CustomFilterSpec, ...]:
+    global _CUSTOM_SPECS, _CUSTOM_BY_ID, _CUSTOM_SNAPSHOT_ROOT
+    with _CUSTOM_LOCK:
+        root = Path(CUSTOM_FILTER_DIR).resolve()
+        if _CUSTOM_SPECS is not None and _CUSTOM_SNAPSHOT_ROOT == root:
+            return _CUSTOM_SPECS
+        if _CUSTOM_SPECS is not None:
+            _CUSTOM_BY_ID = {}
+            _CUSTOM_MODULES.clear()
+            _CUSTOM_FAILURES.clear()
+            _CUSTOM_PARAM_WARNINGS.clear()
+        by_id: dict[str, _CustomFilterSpec] = {}
+        scanned = _scan_custom_filter_dir(Path(CUSTOM_FILTER_DIR))
+        for spec in scanned:
+            if (
+                spec.filter_id in FILTER_DEFINITIONS
+                or spec.filter_id in by_id
+            ):
+                LOGGER.warning(
+                    "Ignoring duplicate custom text filter id %s.",
+                    spec.filter_id,
+                )
+                continue
+            by_id[spec.filter_id] = spec
+        _CUSTOM_BY_ID = by_id
+        _CUSTOM_SPECS = tuple(
+            sorted(
+                by_id.values(),
+                key=lambda item: (
+                    item.definition["order"],
+                    item.definition["filterId"],
+                ),
+            )
+        )
+        _CUSTOM_SNAPSHOT_ROOT = root
+        return _CUSTOM_SPECS
+
+
+def _custom_spec(filter_id: object) -> _CustomFilterSpec | None:
+    resolved = resolve_filter_id(filter_id)
+    _ensure_custom_specs()
+    with _CUSTOM_LOCK:
+        return _CUSTOM_BY_ID.get(resolved)
+
+
+def _load_custom_module(spec: _CustomFilterSpec):
+    with _CUSTOM_LOCK:
+        cached = _CUSTOM_MODULES.get(spec.filter_id)
+        if cached is not None:
+            return cached
+        failure = _CUSTOM_FAILURES.get(spec.filter_id)
+        if failure is not None:
+            raise failure
+        module_name = None
+        try:
+            root = Path(CUSTOM_FILTER_DIR).resolve()
+            resolved = spec.source_path.resolve()
+            if (
+                spec.source_path.is_symlink()
+                or not spec.source_path.is_file()
+                or resolved != spec.resolved_source_path
+                or resolved.parent != root
+            ):
+                raise FilterUnavailableError(
+                    f"{spec.definition['name']} source path changed; restart is required"
+                )
+            if _source_signature(spec.source_path) != spec.source_signature:
+                raise FilterUnavailableError(
+                    f"{spec.definition['name']} changed on disk; restart is required"
+                )
+            module_name = (
+                "_ballontranslator_custom_text_filter_"
+                + spec.source_path.stem
+            )
+            module_spec = importlib.util.spec_from_file_location(
+                module_name, spec.source_path
+            )
+            if module_spec is None or module_spec.loader is None:
+                raise FilterUnavailableError(
+                    f"cannot import {spec.definition['name']}"
+                )
+            module = importlib.util.module_from_spec(module_spec)
+            sys.modules[module_name] = module
+            try:
+                module_spec.loader.exec_module(module)
+            except Exception:
+                sys.modules.pop(module_name, None)
+                raise
+            runtime_meta = getattr(module, "FILTER_META", None)
+            if not isinstance(runtime_meta, Mapping):
+                raise FilterUnavailableError(
+                    f"{spec.definition['name']} has no runtime metadata"
+                )
+            if (
+                runtime_meta.get("filter_id") != spec.filter_id
+                or runtime_meta.get("schema_version")
+                != spec.definition["schemaVersion"]
+            ):
+                raise FilterUnavailableError(
+                    f"{spec.definition['name']} runtime metadata does not match discovery"
+                )
+            if not callable(getattr(module, "apply", None)):
+                raise FilterUnavailableError(
+                    f"{spec.definition['name']} has no apply function"
+                )
+            if not callable(getattr(module, "tile_halo", None)):
+                raise FilterUnavailableError(
+                    f"{spec.definition['name']} has no tile_halo function"
+                )
+            _CUSTOM_MODULES[spec.filter_id] = module
+            return module
+        except FilterUnavailableError as error:
+            if module_name is not None:
+                sys.modules.pop(module_name, None)
+            _CUSTOM_FAILURES[spec.filter_id] = error
+            raise
+        except Exception as error:
+            if module_name is not None:
+                sys.modules.pop(module_name, None)
+            unavailable = FilterUnavailableError(
+                f"cannot load {spec.definition['name']}: {error}"
+            )
+            _CUSTOM_FAILURES[spec.filter_id] = unavailable
+            raise unavailable from error
+
+
+def _normalize_against_definition(
+    definition: Mapping, raw: Mapping
+) -> dict:
+    normalized: dict = {}
+    for spec in definition["params"]:
+        value = raw.get(spec["key"], spec["default"])
+        normalized[spec["key"]] = _normalize_filter_param(spec, value)
+    return normalized
+
+
+def _migrate_custom_params(
+    spec: _CustomFilterSpec, from_version: int, params: Mapping
+) -> dict | None:
+    try:
+        module = _load_custom_module(spec)
+    except Exception:
+        return None
+    migrate = getattr(module, "migrate_params", None)
+    if not callable(migrate):
+        return None
+    try:
+        migrated = migrate(from_version, dict(params))
+    except Exception:
+        return None
+    if not isinstance(migrated, Mapping):
+        return None
+    return dict(migrated)
+
+
+def _resolve_custom_runtime(
+    spec: _CustomFilterSpec,
+    schema_version: object,
+    params: object,
+):
+    definition = spec.definition
+    version = None
+    if schema_version is not None:
+        try:
+            version = int(schema_version)
+        except (TypeError, ValueError, OverflowError):
+            version = None
+        if version is not None and version > definition["schemaVersion"]:
+            return None
+    try:
+        module = _load_custom_module(spec)
+    except Exception:
+        return None
+    raw = dict(params) if isinstance(params, Mapping) else {}
+    if version is not None and version < definition["schemaVersion"]:
+        migrated = _migrate_custom_params(spec, version, raw)
+        if migrated is None:
+            return None
+        raw = migrated
+    else:
+        for parameter in definition["params"]:
+            if parameter["key"] not in raw:
+                continue
+            try:
+                _validate_param_default(parameter, raw[parameter["key"]])
+            except (TypeError, ValueError):
+                warning_key = (
+                    spec.filter_id,
+                    definition["schemaVersion"] if version is None else version,
+                    parameter["key"],
+                )
+                with _CUSTOM_LOCK:
+                    if (
+                        warning_key in _CUSTOM_PARAM_WARNINGS
+                        or len(_CUSTOM_PARAM_WARNINGS) >= _PARAM_WARNING_LIMIT
+                    ):
+                        warning_key = None
+                    else:
+                        _CUSTOM_PARAM_WARNINGS.add(warning_key)
+                if warning_key is not None:
+                    LOGGER.warning(
+                        "Ignoring invalid %s parameter %s; using default.",
+                        spec.filter_id,
+                        parameter["key"],
+                    )
+    return module, _normalize_against_definition(definition, raw)
+
+
+def _custom_tile_halo(module, active: Mapping, render_scale: float) -> int | None:
+    try:
+        raw_halo = module.tile_halo(active, float(render_scale))
+        if (
+            isinstance(raw_halo, bool)
+            or not isinstance(raw_halo, (int, float))
+            or not math.isfinite(float(raw_halo))
+            or raw_halo < 0
+        ):
+            raise ValueError("tile_halo must return a nonnegative number")
+        halo = int(math.ceil(float(raw_halo)))
+        if halo > _FILTER_HALO_MAX_PIXELS:
+            raise ValueError(
+                f"tile halo exceeds {_FILTER_HALO_MAX_PIXELS} pixels"
+            )
+        return halo
+    except Exception:
+        return None
+
+
+def _custom_result_supported(
+    result,
+    source,
+    spec: _CustomFilterSpec,
+    module,
+    active: Mapping,
+    context: FilterContext,
+) -> bool:
+    import numpy as np
+
+    if (
+        not isinstance(result, np.ndarray)
+        or result.shape != source.shape
+        or result.dtype != np.uint8
+        or not result.flags.c_contiguous
+    ):
+        return False
+    alpha_before = source[:, :, 3]
+    expanded = result[:, :, 3] > alpha_before
+    if not bool(expanded.any()):
+        return True
+    if not spec.definition["expandsAlpha"]:
+        return False
+    halo = _custom_tile_halo(module, active, context.render_scale)
+    if halo is None:
+        return False
+    source_support = (alpha_before > 0).astype(np.uint8)
+    if halo > 0:
+        try:
+            import cv2
+
+            allowed = cv2.dilate(
+                source_support,
+                np.ones((halo * 2 + 1, halo * 2 + 1), dtype=np.uint8),
+                borderType=cv2.BORDER_CONSTANT,
+            )
+        except Exception:
+            return True
+    else:
+        allowed = source_support
+    return not bool(np.any(expanded & (allowed == 0)))
+
+
+def _filter_ui_text(text: str) -> str:
+    """Translate built-in filter metadata in the legacy TextEffectPanel context."""
+    try:
+        from PySide6.QtCore import QCoreApplication
+    except Exception:
+        return text
+    translations = {
+        "Noise": lambda: QCoreApplication.translate("TextEffectPanel", "Noise"),
+        "Grain": lambda: QCoreApplication.translate("TextEffectPanel", "Grain"),
+        "Gaussian Blur": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Gaussian Blur"
+        ),
+        "Bloom": lambda: QCoreApplication.translate("TextEffectPanel", "Bloom"),
+        "Glitch": lambda: QCoreApplication.translate("TextEffectPanel", "Glitch"),
+        "Ink Brush": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Ink Brush"
+        ),
+        "Amount": lambda: QCoreApplication.translate("TextEffectPanel", "Amount"),
+        "Color": lambda: QCoreApplication.translate("TextEffectPanel", "Color"),
+        "Monochrome": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Monochrome"
+        ),
+        "Seed": lambda: QCoreApplication.translate("TextEffectPanel", "Seed"),
+        "Size": lambda: QCoreApplication.translate("TextEffectPanel", "Size"),
+        "Radius": lambda: QCoreApplication.translate("TextEffectPanel", "Radius"),
+        "Threshold": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Threshold"
+        ),
+        "Intensity": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Intensity"
+        ),
+        "Shift": lambda: QCoreApplication.translate("TextEffectPanel", "Shift"),
+        "Block Size": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Block Size"
+        ),
+        "Activity": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Activity"
+        ),
+        "RGB Split": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "RGB Split"
+        ),
+        "Start Density": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Start Density"
+        ),
+        "End Density": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "End Density"
+        ),
+        "Gradient Direction": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Gradient Direction"
+        ),
+        "Streak Direction": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Streak Direction"
+        ),
+        "Grain Size": lambda: QCoreApplication.translate(
+            "TextEffectPanel", "Grain Size"
+        ),
+        "Streak": lambda: QCoreApplication.translate("TextEffectPanel", "Streak"),
+    }
+    translator = translations.get(text)
+    return text if translator is None else translator()
 
 
 def resolve_filter_id(value: object) -> str:
@@ -185,30 +905,45 @@ def resolve_filter_id(value: object) -> str:
 
 
 def filter_definition(filter_id: object) -> dict | None:
-    return FILTER_DEFINITIONS.get(resolve_filter_id(filter_id))
+    resolved = resolve_filter_id(filter_id)
+    definition = FILTER_DEFINITIONS.get(resolved)
+    if definition is not None:
+        return definition
+    spec = _custom_spec(resolved)
+    return None if spec is None else spec.definition
+
+
+def _filter_param_payload(spec: Mapping) -> dict:
+    entry = {
+        key: value
+        for key, value in spec.items()
+        if key not in ("choices",)
+    }
+    if "label" in entry:
+        entry["label"] = _filter_ui_text(str(entry["label"]))
+    entry["choices"] = [
+        [_filter_ui_text(str(label)), value]
+        for label, value in spec.get("choices", ())
+    ]
+    return entry
 
 
 def filter_definitions() -> list[dict]:
     """Return serializable metadata for QML filter selectors/editors."""
+    definitions = list(FILTER_DEFINITIONS.values())
+    definitions.extend(spec.definition for spec in _ensure_custom_specs())
     result: list[dict] = []
     for definition in sorted(
-        FILTER_DEFINITIONS.values(), key=lambda item: item["order"]
+        definitions,
+        key=lambda item: (item["order"], item["filterId"]),
     ):
-        params = []
-        for spec in definition["params"]:
-            entry = {
-                key: value
-                for key, value in spec.items()
-                if key not in ("choices",)
-            }
-            entry["choices"] = [
-                [label, value] for label, value in spec.get("choices", ())
-            ]
-            params.append(entry)
+        params = [
+            _filter_param_payload(spec) for spec in definition["params"]
+        ]
         result.append(
             {
                 "filterId": definition["filterId"],
-                "name": definition["name"],
+                "name": _filter_ui_text(definition["name"]),
                 "schemaVersion": definition["schemaVersion"],
                 "order": definition["order"],
                 "expandsAlpha": definition["expandsAlpha"],
@@ -254,37 +989,97 @@ def _normalize_filter_param(spec: Mapping, value):
     return number
 
 
-def normalize_filter_params(filter_id: object, params: object = None) -> dict:
-    definition = filter_definition(filter_id)
-    raw = dict(params) if isinstance(params, Mapping) else {}
-    if definition is None:
-        return raw
-    normalized: dict = {}
-    for spec in definition["params"]:
-        value = raw.get(spec["key"], spec["default"])
-        normalized[spec["key"]] = _normalize_filter_param(spec, value)
-    return normalized
-
-
-def filter_tile_halo(filter_id: object, params: Mapping | None, render_scale: float = 1.0) -> int:
+def migrate_filter_params(
+    filter_id: object, schema_version: object, params: object = None
+) -> dict:
     resolved = resolve_filter_id(filter_id)
-    active = normalize_filter_params(resolved, params or {})
+    raw = dict(params) if isinstance(params, Mapping) else {}
+    definition = FILTER_DEFINITIONS.get(resolved)
+    spec = None
+    if definition is None:
+        spec = _custom_spec(resolved)
+        if spec is None:
+            return raw
+        definition = spec.definition
+    try:
+        version = int(schema_version)
+    except (TypeError, ValueError, OverflowError):
+        return raw
+    if version >= definition["schemaVersion"]:
+        return raw
+    if spec is not None:
+        migrated = _migrate_custom_params(spec, version, raw)
+        return raw if migrated is None else migrated
+    migrator = _FILTER_MIGRATIONS.get(resolved)
+    if migrator is None:
+        return raw
+    try:
+        return dict(migrator(version, raw))
+    except Exception:
+        return raw
+
+
+def normalize_filter_params(
+    filter_id: object, params: object = None, schema_version: object = None
+) -> dict:
+    resolved = resolve_filter_id(filter_id)
+    definition = FILTER_DEFINITIONS.get(resolved)
+    if definition is None:
+        spec = _custom_spec(resolved)
+        if spec is None:
+            return dict(params) if isinstance(params, Mapping) else {}
+        definition = spec.definition
+    raw = dict(params) if isinstance(params, Mapping) else {}
+    if schema_version is not None:
+        raw = migrate_filter_params(resolved, schema_version, raw)
+    return _normalize_against_definition(definition, raw)
+
+
+def filter_tile_halo(
+    filter_id: object,
+    params: Mapping | None,
+    render_scale: float = 1.0,
+    *,
+    schema_version: object = None,
+) -> int:
+    resolved = resolve_filter_id(filter_id)
     scale = max(0.0, _as_float(render_scale, 1.0))
-    if resolved == "builtin:gaussian_blur":
-        return int(math.ceil(float(active.get("radius", 0.0)) * scale))
-    if resolved == "builtin:bloom":
-        if float(active.get("intensity", 0.0)) <= 0.0:
-            return 0
-        return int(math.ceil(float(active.get("radius", 0.0)) * scale))
-    if resolved == "builtin:glitch":
-        if float(active.get("activity", 0.0)) <= 0.0:
-            return 0
-        return int(math.ceil(float(active.get("shift", 0.0)) * scale)) + int(
-            math.ceil(float(active.get("rgb_split", 0.0)) * scale)
+    definition = FILTER_DEFINITIONS.get(resolved)
+    if definition is not None:
+        active = normalize_filter_params(
+            resolved, params or {}, schema_version
         )
-    if resolved == "builtin:grain":
-        return int(math.ceil(float(active.get("size", 0.0)) * scale * 2.0))
-    return 0
+        if resolved == "builtin:gaussian_blur":
+            return int(math.ceil(float(active.get("radius", 0.0)) * scale))
+        if resolved == "builtin:bloom":
+            if float(active.get("intensity", 0.0)) <= 0.0:
+                return 0
+            return int(math.ceil(float(active.get("radius", 0.0)) * scale))
+        if resolved == "builtin:glitch":
+            if float(active.get("activity", 0.0)) <= 0.0:
+                return 0
+            return int(math.ceil(float(active.get("shift", 0.0)) * scale)) + int(
+                math.ceil(float(active.get("rgb_split", 0.0)) * scale)
+            )
+        if resolved == "builtin:grain":
+            return int(math.ceil(float(active.get("size", 0.0)) * scale * 2.0))
+        if resolved == "builtin:ink_brush":
+            if (
+                float(active.get("start_density", 0.0)) <= 0.0
+                and float(active.get("end_density", 0.0)) <= 0.0
+            ):
+                return 0
+            return _ink_brush_halo(active, scale)
+        return 0
+    spec = _custom_spec(resolved)
+    if spec is None:
+        return 0
+    runtime = _resolve_custom_runtime(spec, schema_version, params or {})
+    if runtime is None:
+        return 0
+    module, active = runtime
+    halo = _custom_tile_halo(module, active, scale)
+    return 0 if halo is None else halo
 
 
 def filter_expands_alpha(filter_id: object) -> bool:
@@ -442,11 +1237,15 @@ class FilterContext:
         origin_x: int = 0,
         origin_y: int = 0,
         strict_export: bool = False,
+        logical_width: float = 0.0,
+        logical_height: float = 0.0,
     ) -> None:
         self.render_scale = float(render_scale)
         self.origin_x = int(origin_x)
         self.origin_y = int(origin_y)
         self.strict_export = bool(strict_export)
+        self.logical_width = float(logical_width)
+        self.logical_height = float(logical_height)
 
 
 def _glitch_row_shifts(height: int, params: Mapping, context: FilterContext):
@@ -636,22 +1435,66 @@ def _apply_glitch(rgba, params: Mapping, context: FilterContext):
     return output
 
 
+def _apply_ink_brush(rgba, params: Mapping, context: FilterContext):
+    return _ink_brush_erode(
+        rgba,
+        params,
+        context.render_scale,
+        context.origin_x,
+        context.origin_y,
+        context.logical_width,
+        context.logical_height,
+    )
+
+
 def apply_filter_rgba(
     rgba,
     filter_id: object,
     params: Mapping | None = None,
     context: FilterContext | None = None,
+    schema_version: object = None,
 ):
-    """Apply one built-in deterministic filter to a straight-RGBA8 array.
+    """Apply one deterministic filter to a straight-RGBA8 array.
 
-    Unknown filter ids and unsupported schema parameters degrade to a no-op
-    so passive project data never breaks rendering.
+    Unknown filter ids, unavailable custom modules and unsupported schema
+    parameters degrade to a no-op so passive project data never breaks
+    rendering.
     """
     resolved = resolve_filter_id(filter_id)
     context = context or FilterContext()
-    if resolved not in FILTER_DEFINITIONS:
-        return rgba
-    active = normalize_filter_params(resolved, params or {})
+    definition = FILTER_DEFINITIONS.get(resolved)
+    if definition is None:
+        spec = _custom_spec(resolved)
+        if spec is None:
+            return rgba
+        runtime = _resolve_custom_runtime(spec, schema_version, params or {})
+        if runtime is None:
+            return rgba
+        module, active = runtime
+        work = rgba.copy()
+        try:
+            result = module.apply(work, active, context)
+        except Exception as error:
+            LOGGER.warning(
+                "Text filter %s failed during apply: %s",
+                resolved,
+                error,
+            )
+            return rgba
+        if not _custom_result_supported(
+            result, rgba, spec, module, active, context
+        ):
+            return rgba
+        return result
+    if schema_version is not None:
+        try:
+            if int(schema_version) > definition["schemaVersion"]:
+                return rgba
+        except (TypeError, ValueError, OverflowError):
+            pass
+    active = normalize_filter_params(
+        resolved, params or {}, schema_version
+    )
     work = rgba.copy()
     if resolved == "builtin:noise":
         return _apply_noise(work, active, context)
@@ -663,6 +1506,8 @@ def apply_filter_rgba(
         return _apply_bloom(work, active, context)
     if resolved == "builtin:glitch":
         return _apply_glitch(work, active, context)
+    if resolved == "builtin:ink_brush":
+        return _apply_ink_brush(work, active, context)
     return work
 
 
@@ -1030,10 +1875,23 @@ def new_effect(effect_type: str, *, color=(255, 255, 255)) -> TextEffect | None:
     if kind in ("image", "image_effect"):
         return ImageEffect()
     if kind in ("filter", "filter_effect"):
-        return FilterEffect("builtin:noise")
+        return FilterEffect(
+            "builtin:noise",
+            1,
+            True,
+            normalize_filter_params("builtin:noise", None, 1),
+        )
     filter_id = resolve_filter_id(kind)
-    if filter_id in FILTER_DEFINITIONS:
-        return FilterEffect(filter_id)
+    definition = filter_definition(filter_id)
+    if definition is not None:
+        return FilterEffect(
+            filter_id,
+            definition["schemaVersion"],
+            True,
+            normalize_filter_params(
+                filter_id, None, definition["schemaVersion"]
+            ),
+        )
     return None
 
 
@@ -1093,25 +1951,31 @@ def effect_to_dict(effect: TextEffect, index: int) -> dict:
         definition = filter_definition(effect.filter_id)
         param_specs = []
         if definition is not None:
-            for spec in definition["params"]:
-                entry = {
-                    key: value
-                    for key, value in spec.items()
-                    if key != "choices"
-                }
-                entry["choices"] = [
-                    [label, value] for label, value in spec.get("choices", ())
-                ]
-                param_specs.append(entry)
+            param_specs = [
+                _filter_param_payload(spec)
+                for spec in definition["params"]
+            ]
+        display_params = effect.params_dict()
+        if (
+            definition is not None
+            and effect.schema_version <= definition["schemaVersion"]
+        ):
+            display_params = normalize_filter_params(
+                effect.filter_id,
+                display_params,
+                effect.schema_version,
+            )
         result.update(
             {
                 "filterId": effect.filter_id,
                 "filter_id": effect.filter_id,
                 "filterName": (
-                    definition["name"] if definition is not None else effect.filter_id
+                    _filter_ui_text(definition["name"])
+                    if definition is not None
+                    else effect.filter_id
                 ),
                 "schemaVersion": effect.schema_version,
-                "params": effect.params_dict(),
+                "params": display_params,
                 "paramSpecs": param_specs,
                 "expandsAlpha": bool(
                     definition and definition.get("expandsAlpha")
@@ -1272,12 +2136,25 @@ def with_effect_param(effect: TextEffect, name: str, value) -> TextEffect:
                     return effect
                 if filter_id == effect.filter_id:
                     return effect
+                target = filter_definition(filter_id)
+                schema_version = (
+                    target["schemaVersion"]
+                    if target is not None
+                    else effect.schema_version
+                )
+                params = (
+                    normalize_filter_params(
+                        filter_id, None, schema_version
+                    )
+                    if target is not None
+                    else ()
+                )
                 try:
                     return FilterEffect(
                         filter_id,
-                        effect.schema_version,
+                        schema_version,
                         effect.enabled,
-                        (),
+                        params,
                     )
                 except Exception:
                     return effect
@@ -1292,30 +2169,47 @@ def with_effect_param(effect: TextEffect, name: str, value) -> TextEffect:
                 except Exception:
                     return effect
             return effect
+        definition = filter_definition(effect.filter_id)
         if param == "params" and isinstance(value, Mapping):
             try:
-                normalized = normalize_filter_params(effect.filter_id, value)
+                schema_version = effect.schema_version
+                if (
+                    definition is not None
+                    and schema_version < definition["schemaVersion"]
+                ):
+                    schema_version = definition["schemaVersion"]
+                normalized = normalize_filter_params(
+                    effect.filter_id,
+                    value,
+                    effect.schema_version,
+                )
                 return FilterEffect(
                     effect.filter_id,
-                    effect.schema_version,
+                    schema_version,
                     effect.enabled,
                     normalized,
                 )
             except Exception:
                 return effect
-        definition = filter_definition(effect.filter_id)
         if definition is not None:
             spec = next(
                 (item for item in definition["params"] if item["key"] == param),
                 None,
             )
             if spec is not None:
-                params = dict(effect.params_dict())
+                schema_version = effect.schema_version
+                base = dict(effect.params_dict())
+                if schema_version < definition["schemaVersion"]:
+                    base = normalize_filter_params(
+                        effect.filter_id, base, schema_version
+                    )
+                    schema_version = definition["schemaVersion"]
+                params = dict(base)
                 params[param] = _normalize_filter_param(spec, value)
                 try:
                     updated = FilterEffect(
                         effect.filter_id,
-                        effect.schema_version,
+                        schema_version,
                         effect.enabled,
                         params,
                     )

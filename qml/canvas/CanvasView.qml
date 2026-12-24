@@ -1,9 +1,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
 import Ballons.Theme 1.0
 import Ballons.Backend 1.0
+import Ballons.Pipeline 1.0
 import Ballons.Shell 1.0
+import "../shell/components"
 
 // Canvas POC: large image via QQuickImageProvider (loaded on a worker thread,
 // cached in Python), native Image texture scaling for zoom/pan, and a
@@ -45,6 +49,35 @@ Rectangle {
         && MainWindow.selectedBlockCount === 1
         && MainWindow.selectedGridTransformIndex >= 0
         && MainWindow.selectedGridControlPoints.length > 0
+    readonly property bool alignModeActive: MainWindow.alignModeActive
+    readonly property bool bubbleEditActive: MainWindow.textEditMode && !root.paintMode
+        && !root.redetectMode && !root.alignModeActive && !root.gridEditActive
+        && !MainWindow.colorSampleMode && root.inlineEditBlockId < 0
+        && MainWindow.selectedBlockCount === 1
+        && MainWindow.selectedBubbleLayout
+        && MainWindow.selectedBubbleShapeData !== null
+        && !MainWindow.inpaintBusy && !Pipeline.isRunning
+        && root.pageWidth > 0
+    readonly property var bubbleEditData: root.bubbleEditActive
+        ? MainWindow.selectedBubbleEditData : null
+    readonly property int bubbleBlockId: root.bubbleEditData
+        ? Number(root.bubbleEditData.blockId) : -1
+    readonly property real bubbleAnchorSize: Theme.space2
+    readonly property real bubbleTangentSize: Theme.space2 - Theme.spaceHalf
+    readonly property real bubbleHandleBorder: Theme.spaceHalf * 0.5
+    readonly property real bubbleRotationSize: Theme.space5
+    readonly property real bubbleRotationBorder: Theme.spaceHalf * 0.75
+    readonly property real bubbleStemLength: Theme.space6
+    readonly property real bubbleLinkWidth: Theme.spaceHalf * 0.5
+    readonly property real bubbleCurveHitTolerance: Theme.space2
+    property real bubbleMenuPageX: 0.0
+    property real bubbleMenuPageY: 0.0
+    property bool contextMenuPressHandled: false
+    readonly property string alignAxis: MainWindow.alignAxis
+    readonly property real alignTarget: MainWindow.alignTarget
+    readonly property var alignGhosts: MainWindow.alignGhosts
+    readonly property real alignGrabPx: 10.0
+    property bool alignDragging: false
 
     property bool redetectDragActive: false
     property real redetectStartX: 0.0
@@ -110,6 +143,14 @@ Rectangle {
     property real inlineEditBlockH: 0.0
     readonly property var gridDisplayPoints: root.gridDragIndex >= 0
         ? root.gridPreviewPoints : MainWindow.selectedGridControlPoints
+    readonly property var gridMeshLines: {
+        root.gridRefreshToken
+        root.gridDragIndex
+        root.gridPreviewPoints
+        if (root.gridDragIndex >= 0 && root.gridPreviewPoints.length > 0)
+            return MainWindow.gridMeshLinesForPoints(root.gridPreviewPoints)
+        return MainWindow.selectedGridMeshLines
+    }
 
     Behavior on color {
         enabled: Theme.animationEnabled
@@ -213,6 +254,7 @@ Rectangle {
         previewW: root.previewW
         previewH: root.previewH
         editingBlockId: root.inlineEditBlockId
+        bubbleEditBlockId: root.bubbleEditActive ? MainWindow.singleSelectedBlockId : -1
     }
 
     // Live paint preview (stroke / rectangle / brush cursor outline).
@@ -316,6 +358,60 @@ Rectangle {
         border.color: Theme.accent
         visible: root.redetectDragActive
         z: 3
+    }
+
+    // Whole-book align overlay: ghost previews below the draggable guide line.
+    Item {
+        id: alignOverlay
+        objectName: "alignOverlay"
+        anchors.fill: parent
+        visible: root.alignModeActive
+        z: 6
+
+        Repeater {
+            model: root.alignModeActive ? root.alignGhosts : []
+
+            delegate: Rectangle {
+                required property var modelData
+                x: root.panX + Number(modelData[0]) * root.zoom
+                y: root.panY + Number(modelData[1]) * root.zoom
+                width: Number(modelData[2]) * root.zoom
+                height: Number(modelData[3]) * root.zoom
+                color: Theme.withAlpha(Theme.accent, 0.18)
+                border.width: Theme.spaceHalf * 0.5
+                border.color: Theme.withAlpha(Theme.accent, 0.55)
+            }
+        }
+
+        Shape {
+            id: alignGuide
+            objectName: "alignGuide"
+            anchors.fill: parent
+            visible: root.alignModeActive && root.pageWidth > 0 && root.pageHeight > 0
+            z: 1
+
+            ShapePath {
+                strokeColor: Theme.accent
+                strokeWidth: Theme.spaceHalf * 0.5
+                strokeStyle: ShapePath.DashLine
+                dashPattern: [4.0, 2.0]
+                fillColor: "transparent"
+                startX: root.alignAxis === "y"
+                        ? 0
+                        : root.panX + root.alignTarget * root.zoom
+                startY: root.alignAxis === "y"
+                        ? root.panY + root.alignTarget * root.zoom
+                        : 0
+                PathLine {
+                    x: root.alignAxis === "y"
+                       ? root.width
+                       : root.panX + root.alignTarget * root.zoom
+                    y: root.alignAxis === "y"
+                       ? root.panY + root.alignTarget * root.zoom
+                       : root.height
+                }
+            }
+        }
     }
 
     readonly property bool rubberMoved: {
@@ -451,13 +547,44 @@ Rectangle {
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         cursorShape: root.panning ? Qt.ClosedHandCursor
-                   : (root.drawingActive || root.redetectMode) ? Qt.CrossCursor
+                   : (root.alignModeActive || root.drawingActive || root.redetectMode)
+                     ? Qt.CrossCursor
                    : Qt.ArrowCursor
 
         onPressed: function(mouse) {
             root.cancelPendingFit()
+            if (mouse.button === Qt.RightButton)
+                root.contextMenuPressHandled = false
+            if (root.pageWidth > 0 && MainWindow.textEditMode && !root.paintMode) {
+                MainWindow.setCanvasCursorPos(
+                    (mouse.x - root.panX) / root.zoom,
+                    (mouse.y - root.panY) / root.zoom)
+            }
             if (root.inlineEditBlockId >= 0)
                 root.endInlineEdit()
+            if (root.alignModeActive) {
+                if (mouse.button === Qt.LeftButton && root.pageWidth > 0) {
+                    const alignX = (mouse.x - root.panX) / root.zoom
+                    const alignY = (mouse.y - root.panY) / root.zoom
+                    if (root.alignHitGuide(alignX, alignY)) {
+                        root.alignDragging = true
+                        mouse.accepted = true
+                        return
+                    }
+                    const picked = MainWindow.hitTestBlock(alignX, alignY)
+                    if (picked >= 0) {
+                        MainWindow.pickAlignBlock(picked)
+                        mouse.accepted = true
+                        return
+                    }
+                    const value = Math.round(
+                        root.alignAxis === "y" ? alignY : alignX)
+                    MainWindow.updateAlignTarget(value)
+                    root.alignDragging = true
+                }
+                mouse.accepted = true
+                return
+            }
             if (mouse.button === Qt.MiddleButton) {
                 root.panning = true
                 root.pressX = mouse.x
@@ -475,6 +602,21 @@ Rectangle {
                 MainWindow.samplePaletteAt(sampleX, sampleY)
                 mouse.accepted = true
                 return
+            }
+            if (root.bubbleEditActive && mouse.button === Qt.RightButton) {
+                const menuX = (mouse.x - root.panX) / root.zoom
+                const menuY = (mouse.y - root.panY) / root.zoom
+                const tolerance = root.bubbleCurveHitTolerance
+                    / Math.max(0.0001, root.zoom)
+                if (!root.bubbleHitHandle(mouse.x, mouse.y)
+                        && MainWindow.bubbleEditCurveHit(menuX, menuY, tolerance)) {
+                    root.bubbleMenuPageX = menuX
+                    root.bubbleMenuPageY = menuY
+                    root.contextMenuPressHandled = true
+                    bubbleContextMenu.popup(root, mouse.x, mouse.y)
+                    mouse.accepted = true
+                    return
+                }
             }
             if (root.paintMode) {
                 if (root.drawingTool === "hand") {
@@ -521,6 +663,15 @@ Rectangle {
 
             const px = (mouse.x - root.panX) / root.zoom
             const py = (mouse.y - root.panY) / root.zoom
+            if (root.bubbleEditActive && !root.bubbleHitHandle(mouse.x, mouse.y)) {
+                const tolerance = root.bubbleCurveHitTolerance
+                    / Math.max(0.0001, root.zoom)
+                if (MainWindow.bubbleEditCurveHit(px, py, tolerance)) {
+                    MainWindow.bubbleEditClearSelection()
+                    mouse.accepted = true
+                    return
+                }
+            }
             const additive = (mouse.modifiers & Qt.ControlModifier) !== 0
 
             root.pressX = mouse.x
@@ -540,6 +691,11 @@ Rectangle {
                 const id = MainWindow.singleSelectedBlockId
                 const rect = MainWindow.blockRect(id)
                 if (rect && rect.length >= 4) {
+                    if ((mouse.modifiers & Qt.ControlModifier) !== 0) {
+                        MainWindow.clickBlock(id, true)
+                        mouse.accepted = true
+                        return
+                    }
                     root.resizingBlock = true
                     root.resizeBlockId = id
                     root.resizeHandle = handle
@@ -576,6 +732,20 @@ Rectangle {
         }
 
         onPositionChanged: function(mouse) {
+            if (root.alignModeActive) {
+                if (root.alignDragging && (mouse.buttons & Qt.LeftButton)) {
+                    const alignX = (mouse.x - root.panX) / root.zoom
+                    const alignY = (mouse.y - root.panY) / root.zoom
+                    MainWindow.updateAlignTarget(Math.round(
+                        root.alignAxis === "y" ? alignY : alignX))
+                }
+                return
+            }
+            if (root.pageWidth > 0 && MainWindow.textEditMode && !root.paintMode) {
+                MainWindow.setCanvasCursorPos(
+                    (mouse.x - root.panX) / root.zoom,
+                    (mouse.y - root.panY) / root.zoom)
+            }
             if (root.panning) {
                 root.panX = root.startPanX + (mouse.x - root.pressX)
                 root.panY = root.startPanY + (mouse.y - root.pressY)
@@ -668,6 +838,11 @@ Rectangle {
         }
 
         onReleased: function(mouse) {
+            if (root.alignModeActive) {
+                if (mouse.button === Qt.LeftButton)
+                    root.alignDragging = false
+                return
+            }
             if (mouse.button === Qt.MiddleButton) {
                 root.panning = false
                 return
@@ -693,6 +868,16 @@ Rectangle {
                         root.redetectEndY
                     )
                 }
+                return
+            }
+            if (mouse.button === Qt.RightButton) {
+                if (!root.contextMenuPressHandled && !root.paintMode
+                        && !root.redetectMode && !root.alignModeActive
+                        && !Pipeline.isRunning
+                        && MainWindow.textEditMode && root.pageWidth > 0) {
+                    root.openCanvasContextMenu(mouse.x, mouse.y)
+                }
+                root.contextMenuPressHandled = false
                 return
             }
             if (mouse.button !== Qt.LeftButton)
@@ -730,10 +915,19 @@ Rectangle {
         onDoubleClicked: function(mouse) {
             if (mouse.button !== Qt.LeftButton)
                 return
-            if (root.paintMode || root.redetectMode || !MainWindow.textEditMode)
+            if (root.alignModeActive || root.paintMode || root.redetectMode
+                    || !MainWindow.textEditMode)
                 return
             const px = (mouse.x - root.panX) / root.zoom
             const py = (mouse.y - root.panY) / root.zoom
+            if (root.bubbleEditActive && !root.bubbleHitHandle(mouse.x, mouse.y)) {
+                const tolerance = root.bubbleCurveHitTolerance
+                    / Math.max(0.0001, root.zoom)
+                if (MainWindow.bubbleEditDoubleClickCurve(px, py, tolerance)) {
+                    mouse.accepted = true
+                    return
+                }
+            }
             const hit = MainWindow.hitTestBlock(px, py)
             if (hit >= 0) {
                 root.beginInlineEdit(hit)
@@ -763,7 +957,17 @@ Rectangle {
             root.resizeHandle = -1
             root.pressBlockId = -1
             root.clearMaskPreview()
+            root.alignDragging = false
         }
+    }
+
+    function alignHitGuide(pageX, pageY) {
+        if (!root.alignModeActive || root.pageWidth <= 0)
+            return false
+        const tolerance = root.alignGrabPx / Math.max(0.0001, root.zoom)
+        if (root.alignAxis === "y")
+            return Math.abs(pageY - root.alignTarget) <= tolerance
+        return Math.abs(pageX - root.alignTarget) <= tolerance
     }
 
     // Inline text editing overlay (legacy TextBlkItem double-click editing).
@@ -828,6 +1032,52 @@ Rectangle {
         anchors.fill: parent
         z: 5
         visible: root.gridEditActive
+        onVisibleChanged: {
+            if (visible)
+                gridMeshCanvas.requestPaint()
+        }
+
+        Canvas {
+            id: gridMeshCanvas
+            objectName: "gridMeshCanvas"
+            anchors.fill: parent
+            onMeshLinesChanged: requestPaint()
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            property var meshLines: root.gridMeshLines
+
+            Connections {
+                target: root
+                function onZoomChanged() { gridMeshCanvas.requestPaint() }
+                function onPanXChanged() { gridMeshCanvas.requestPaint() }
+                function onPanYChanged() { gridMeshCanvas.requestPaint() }
+                function onGridRefreshTokenChanged() { gridMeshCanvas.requestPaint() }
+            }
+
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                if (!root.gridEditActive || !root.gridMeshLines)
+                    return
+                const lines = root.gridMeshLines
+                ctx.lineWidth = 1.25
+                ctx.strokeStyle = "rgba(30,147,229,0.75)"
+                for (let l = 0; l < lines.length; ++l) {
+                    const line = lines[l]
+                    if (!line || line.length < 2)
+                        continue
+                    ctx.beginPath()
+                    for (let i = 0; i < line.length; ++i) {
+                        const s = root.gridScreenPosition(line[i])
+                        if (i === 0)
+                            ctx.moveTo(s[0], s[1])
+                        else
+                            ctx.lineTo(s[0], s[1])
+                    }
+                    ctx.stroke()
+                }
+            }
+        }
 
         Repeater {
             model: MainWindow.selectedGridControlPoints
@@ -892,6 +1142,717 @@ Rectangle {
         }
     }
 
+    // Bubble anchor / tangent handles and rotation grip for a constrained
+    // block (legacy ui/text_engine/bubble_control.py + shape_control.py).
+    Item {
+        id: bubbleEditOverlay
+        objectName: "bubbleEditOverlay"
+        anchors.fill: parent
+        z: 7
+        visible: root.bubbleEditActive && bubbleEditOverlay.edit !== null
+
+        readonly property var edit: root.bubbleEditData
+
+        Repeater {
+            model: bubbleEditOverlay.edit ? bubbleEditOverlay.edit.nodeCount : 0
+
+            delegate: Item {
+                id: linkDelegate
+                required property int index
+                readonly property var edit: bubbleEditOverlay.edit
+                readonly property var anchorPage: edit && edit.anchors ? edit.anchors[index] : null
+                readonly property var inPage: edit && edit.inHandles ? edit.inHandles[index] : null
+                readonly property var outPage: edit && edit.outHandles ? edit.outHandles[index] : null
+                readonly property bool inVisible: edit && edit.inVisible ? edit.inVisible[index] : false
+                readonly property bool outVisible: edit && edit.outVisible ? edit.outVisible[index] : false
+                readonly property var anchorScreen: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    root.draggingBlock
+                    root.dragMoved
+                    root.dragDx
+                    root.dragDy
+                    linkDelegate.edit
+                    return root.bubbleScreenPoint(linkDelegate.anchorPage)
+                }
+                readonly property var inScreen: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    root.draggingBlock
+                    root.dragMoved
+                    root.dragDx
+                    root.dragDy
+                    linkDelegate.edit
+                    return root.bubbleScreenPoint(linkDelegate.inPage)
+                }
+                readonly property var outScreen: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    root.draggingBlock
+                    root.dragMoved
+                    root.dragDx
+                    root.dragDy
+                    linkDelegate.edit
+                    return root.bubbleScreenPoint(linkDelegate.outPage)
+                }
+
+                Rectangle {
+                    objectName: "bubbleInLink_" + linkDelegate.index
+                    visible: linkDelegate.inVisible
+                    x: linkDelegate.anchorScreen[0]
+                    y: linkDelegate.anchorScreen[1] - height / 2
+                    width: Math.hypot(
+                        linkDelegate.inScreen[0] - linkDelegate.anchorScreen[0],
+                        linkDelegate.inScreen[1] - linkDelegate.anchorScreen[1])
+                    height: root.bubbleLinkWidth
+                    transformOrigin: Item.Left
+                    rotation: Math.atan2(
+                        linkDelegate.inScreen[1] - linkDelegate.anchorScreen[1],
+                        linkDelegate.inScreen[0] - linkDelegate.anchorScreen[0])
+                        * 180.0 / Math.PI
+                    color: Theme.withAlpha(Theme.accentDetect, 0.63)
+                    antialiasing: true
+                    z: 1
+                }
+
+                Rectangle {
+                    objectName: "bubbleOutLink_" + linkDelegate.index
+                    visible: linkDelegate.outVisible
+                    x: linkDelegate.anchorScreen[0]
+                    y: linkDelegate.anchorScreen[1] - height / 2
+                    width: Math.hypot(
+                        linkDelegate.outScreen[0] - linkDelegate.anchorScreen[0],
+                        linkDelegate.outScreen[1] - linkDelegate.anchorScreen[1])
+                    height: root.bubbleLinkWidth
+                    transformOrigin: Item.Left
+                    rotation: Math.atan2(
+                        linkDelegate.outScreen[1] - linkDelegate.anchorScreen[1],
+                        linkDelegate.outScreen[0] - linkDelegate.anchorScreen[0])
+                        * 180.0 / Math.PI
+                    color: Theme.withAlpha(Theme.accentDetect, 0.63)
+                    antialiasing: true
+                    z: 1
+                }
+            }
+        }
+
+        Repeater {
+            model: bubbleEditOverlay.edit ? bubbleEditOverlay.edit.nodeCount : 0
+
+            delegate: Item {
+                id: nodeDelegate
+                required property int index
+                readonly property var edit: bubbleEditOverlay.edit
+                readonly property var anchorPage: edit && edit.anchors ? edit.anchors[index] : null
+                readonly property var inPage: edit && edit.inHandles ? edit.inHandles[index] : null
+                readonly property var outPage: edit && edit.outHandles ? edit.outHandles[index] : null
+                readonly property bool nodeSelected: edit && edit.selectedFlags
+                    ? Boolean(edit.selectedFlags[index]) : false
+                readonly property bool inVisible: edit && edit.inVisible
+                    ? Boolean(edit.inVisible[index]) : false
+                readonly property bool outVisible: edit && edit.outVisible
+                    ? Boolean(edit.outVisible[index]) : false
+                readonly property var anchorScreen: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    root.draggingBlock
+                    root.dragMoved
+                    root.dragDx
+                    root.dragDy
+                    nodeDelegate.edit
+                    return root.bubbleScreenPoint(nodeDelegate.anchorPage)
+                }
+                readonly property var inScreen: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    root.draggingBlock
+                    root.dragMoved
+                    root.dragDx
+                    root.dragDy
+                    nodeDelegate.edit
+                    return root.bubbleScreenPoint(nodeDelegate.inPage)
+                }
+                readonly property var outScreen: {
+                    root.gridRefreshToken
+                    root.zoom
+                    root.panX
+                    root.panY
+                    root.draggingBlock
+                    root.dragMoved
+                    root.dragDx
+                    root.dragDy
+                    nodeDelegate.edit
+                    return root.bubbleScreenPoint(nodeDelegate.outPage)
+                }
+
+                Rectangle {
+                    id: inHandle
+                    objectName: "bubbleInHandle_" + nodeDelegate.index
+                    visible: nodeDelegate.inVisible
+                    x: nodeDelegate.inScreen[0] - width / 2
+                    y: nodeDelegate.inScreen[1] - height / 2
+                    width: root.bubbleTangentSize
+                    height: width
+                    radius: width / 2
+                    color: Theme.bgCard
+                    border.width: root.bubbleHandleBorder
+                    border.color: Theme.accentDetect
+                    z: 2
+
+                    MouseArea {
+                        id: inHandleArea
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.CrossCursor
+                        preventStealing: true
+                        onPressed: function(mouse) {
+                            mouse.accepted = true
+                            if (mouse.button === Qt.RightButton) {
+                                MainWindow.bubbleEditSelectAnchor(nodeDelegate.index, false)
+                                const p = inHandleArea.mapToItem(root, mouse.x, mouse.y)
+                                const page = root.bubblePagePoint(p.x, p.y)
+                                root.bubbleMenuPageX = page[0]
+                                root.bubbleMenuPageY = page[1]
+                                root.openBubbleContextMenu(p.x, p.y)
+                                return
+                            }
+                            const p = inHandleArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                            const page = root.bubblePagePoint(p.x, p.y)
+                            MainWindow.bubbleEditPress(
+                                nodeDelegate.index,
+                                1,
+                                page[0],
+                                page[1],
+                                (mouse.modifiers & Qt.ShiftModifier) !== 0,
+                                (mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                        onPositionChanged: function(mouse) {
+                            if (!(mouse.buttons & Qt.LeftButton))
+                                return
+                            const p = inHandleArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                            const page = root.bubblePagePoint(p.x, p.y)
+                            MainWindow.bubbleEditMove(
+                                page[0],
+                                page[1],
+                                (mouse.modifiers & Qt.ShiftModifier) !== 0,
+                                (mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                        onReleased: function(mouse) {
+                            mouse.accepted = true
+                            if (mouse.button === Qt.LeftButton)
+                                MainWindow.bubbleEditRelease()
+                        }
+                        onDoubleClicked: function(mouse) {
+                            mouse.accepted = true
+                        }
+                        onCanceled: MainWindow.bubbleEditCancel()
+                    }
+                }
+
+                Rectangle {
+                    id: outHandle
+                    objectName: "bubbleOutHandle_" + nodeDelegate.index
+                    visible: nodeDelegate.outVisible
+                    x: nodeDelegate.outScreen[0] - width / 2
+                    y: nodeDelegate.outScreen[1] - height / 2
+                    width: root.bubbleTangentSize
+                    height: width
+                    radius: width / 2
+                    color: Theme.bgCard
+                    border.width: root.bubbleHandleBorder
+                    border.color: Theme.accentDetect
+                    z: 2
+
+                    MouseArea {
+                        id: outHandleArea
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.CrossCursor
+                        preventStealing: true
+                        onPressed: function(mouse) {
+                            mouse.accepted = true
+                            if (mouse.button === Qt.RightButton) {
+                                MainWindow.bubbleEditSelectAnchor(nodeDelegate.index, false)
+                                const p = outHandleArea.mapToItem(root, mouse.x, mouse.y)
+                                const page = root.bubblePagePoint(p.x, p.y)
+                                root.bubbleMenuPageX = page[0]
+                                root.bubbleMenuPageY = page[1]
+                                root.openBubbleContextMenu(p.x, p.y)
+                                return
+                            }
+                            const p = outHandleArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                            const page = root.bubblePagePoint(p.x, p.y)
+                            MainWindow.bubbleEditPress(
+                                nodeDelegate.index,
+                                2,
+                                page[0],
+                                page[1],
+                                (mouse.modifiers & Qt.ShiftModifier) !== 0,
+                                (mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                        onPositionChanged: function(mouse) {
+                            if (!(mouse.buttons & Qt.LeftButton))
+                                return
+                            const p = outHandleArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                            const page = root.bubblePagePoint(p.x, p.y)
+                            MainWindow.bubbleEditMove(
+                                page[0],
+                                page[1],
+                                (mouse.modifiers & Qt.ShiftModifier) !== 0,
+                                (mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                        onReleased: function(mouse) {
+                            mouse.accepted = true
+                            if (mouse.button === Qt.LeftButton)
+                                MainWindow.bubbleEditRelease()
+                        }
+                        onDoubleClicked: function(mouse) {
+                            mouse.accepted = true
+                        }
+                        onCanceled: MainWindow.bubbleEditCancel()
+                    }
+                }
+
+                Rectangle {
+                    id: anchorHandle
+                    objectName: "bubbleAnchorHandle_" + nodeDelegate.index
+                    x: nodeDelegate.anchorScreen[0] - width / 2
+                    y: nodeDelegate.anchorScreen[1] - height / 2
+                    width: root.bubbleAnchorSize
+                    height: width
+                    color: nodeDelegate.nodeSelected ? Theme.accentDetect : Theme.bgCard
+                    border.width: root.bubbleHandleBorder
+                    border.color: Theme.accentDetect
+                    z: 3
+
+                    MouseArea {
+                        id: anchorArea
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.CrossCursor
+                        preventStealing: true
+                        onPressed: function(mouse) {
+                            mouse.accepted = true
+                            if (mouse.button === Qt.RightButton) {
+                                MainWindow.bubbleEditSelectAnchor(nodeDelegate.index, false)
+                                const p = anchorArea.mapToItem(root, mouse.x, mouse.y)
+                                const page = root.bubblePagePoint(p.x, p.y)
+                                root.bubbleMenuPageX = page[0]
+                                root.bubbleMenuPageY = page[1]
+                                root.openBubbleContextMenu(p.x, p.y)
+                                return
+                            }
+                            const p = anchorArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                            const page = root.bubblePagePoint(p.x, p.y)
+                            MainWindow.bubbleEditPress(
+                                nodeDelegate.index,
+                                0,
+                                page[0],
+                                page[1],
+                                (mouse.modifiers & Qt.ShiftModifier) !== 0,
+                                (mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                        onPositionChanged: function(mouse) {
+                            if (!(mouse.buttons & Qt.LeftButton))
+                                return
+                            const p = anchorArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                            const page = root.bubblePagePoint(p.x, p.y)
+                            MainWindow.bubbleEditMove(
+                                page[0],
+                                page[1],
+                                (mouse.modifiers & Qt.ShiftModifier) !== 0,
+                                (mouse.modifiers & Qt.AltModifier) !== 0)
+                        }
+                        onReleased: function(mouse) {
+                            mouse.accepted = true
+                            if (mouse.button === Qt.LeftButton)
+                                MainWindow.bubbleEditRelease()
+                        }
+                        onDoubleClicked: function(mouse) {
+                            mouse.accepted = true
+                            MainWindow.bubbleEditCancel()
+                            MainWindow.bubbleEditDoubleClickAnchor(nodeDelegate.index)
+                        }
+                        onCanceled: MainWindow.bubbleEditCancel()
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: bubbleRotationGroup
+            objectName: "bubbleRotationGroup"
+            visible: bubbleEditOverlay.edit !== null
+                     && bubbleEditOverlay.edit.rotationBase !== undefined
+            readonly property var edit: bubbleEditOverlay.edit
+            readonly property var basePage: edit && edit.rotationBase
+                ? edit.rotationBase : null
+            readonly property var baseScreen: {
+                root.gridRefreshToken
+                root.zoom
+                root.panX
+                root.panY
+                root.draggingBlock
+                root.dragMoved
+                root.dragDx
+                root.dragDy
+                bubbleRotationGroup.edit
+                return root.bubbleScreenPoint(bubbleRotationGroup.basePage)
+            }
+            readonly property real angleDeg: edit ? Number(edit.angle) : 0.0
+            readonly property real radians: angleDeg * Math.PI / 180.0
+            readonly property real tipX: baseScreen[0] + Math.sin(radians) * root.bubbleStemLength
+            readonly property real tipY: baseScreen[1] - Math.cos(radians) * root.bubbleStemLength
+
+            Rectangle {
+                id: bubbleRotationStem
+                objectName: "bubbleRotationStem"
+                x: bubbleRotationGroup.baseScreen[0]
+                y: bubbleRotationGroup.baseScreen[1] - height / 2
+                width: root.bubbleStemLength
+                height: root.bubbleLinkWidth
+                transformOrigin: Item.Left
+                rotation: Math.atan2(
+                    bubbleRotationGroup.tipY - bubbleRotationGroup.baseScreen[1],
+                    bubbleRotationGroup.tipX - bubbleRotationGroup.baseScreen[0])
+                    * 180.0 / Math.PI
+                color: Theme.withAlpha(Theme.accentDetect, 0.63)
+                antialiasing: true
+                z: 1
+            }
+
+            Rectangle {
+                id: bubbleRotationHandle
+                objectName: "bubbleRotationHandle"
+                x: bubbleRotationGroup.tipX - width / 2
+                y: bubbleRotationGroup.tipY - height / 2
+                width: root.bubbleRotationSize
+                height: width
+                radius: width / 2
+                color: Theme.bgCard
+                border.width: root.bubbleRotationBorder
+                border.color: Theme.accentDetect
+                z: 2
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: Theme.spaceHalf
+                    height: width
+                    radius: width / 2
+                    color: Theme.accentDetect
+                }
+
+                MouseArea {
+                    id: rotationArea
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    cursorShape: Qt.OpenHandCursor
+                    preventStealing: true
+                    onPressed: function(mouse) {
+                        mouse.accepted = true
+                        if ((mouse.modifiers & Qt.ControlModifier) !== 0) {
+                            if (bubbleEditOverlay.edit)
+                                MainWindow.clickBlock(bubbleEditOverlay.edit.blockId, true)
+                            return
+                        }
+                        const p = rotationArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                        const page = root.bubblePagePoint(p.x, p.y)
+                        MainWindow.bubbleEditRotationPress(page[0], page[1])
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!(mouse.buttons & Qt.LeftButton))
+                            return
+                        const p = rotationArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
+                        const page = root.bubblePagePoint(p.x, p.y)
+                        MainWindow.bubbleEditRotationMove(page[0], page[1])
+                    }
+                    onReleased: function(mouse) {
+                        mouse.accepted = true
+                        if (mouse.button === Qt.LeftButton)
+                            MainWindow.bubbleEditRotationRelease()
+                    }
+                    onCanceled: MainWindow.bubbleEditCancel()
+                }
+            }
+        }
+
+        Rectangle {
+            id: bubbleAngleLabel
+            objectName: "bubbleAngleLabel"
+            visible: bubbleEditOverlay.edit !== null && bubbleEditOverlay.edit.rotating
+            readonly property real tipX: bubbleRotationGroup.tipX
+            readonly property real tipY: bubbleRotationGroup.tipY
+            x: Math.max(0, Math.min(root.width - width,
+                tipX + Theme.space2))
+            y: Math.max(0, Math.min(root.height - height,
+                tipY - height - Theme.space2))
+            width: bubbleAngleText.implicitWidth + Theme.space2
+            height: bubbleAngleText.implicitHeight + Theme.spaceHalf
+            radius: Theme.radiusSm
+            color: Theme.bgCard
+            border.width: 1
+            border.color: Theme.border
+            z: 4
+
+            Text {
+                id: bubbleAngleText
+                anchors.centerIn: parent
+                text: (bubbleEditOverlay.edit
+                       ? Number(bubbleEditOverlay.edit.angle).toFixed(1) : "0.0") + "°"
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textPrimary
+            }
+        }
+    }
+
+    // Right-click canvas menu (legacy ui/context_menu_config.py).  Items are
+    // declared once and re-ordered from pcfg.context_menu_order on each open;
+    // separators are reused in order.
+    ShellMenu {
+        id: canvasContextMenu
+        objectName: "canvasContextMenu"
+
+        ShellMenuItem {
+            id: ctxCopy
+            objectName: "canvasCtx_copy"
+            text: qsTranslate("Canvas", "Copy")
+            shortcut: "Ctrl+C"
+            enabled: MainWindow.selectedBlockCount > 0
+            onTriggered: MainWindow.runContextMenuCommand("copy")
+        }
+        ShellMenuItem {
+            id: ctxPaste
+            objectName: "canvasCtx_paste"
+            text: qsTranslate("Canvas", "Paste")
+            shortcut: "Ctrl+V"
+            onTriggered: MainWindow.runContextMenuCommand("paste")
+        }
+        ShellMenuItem {
+            id: ctxDelete
+            objectName: "canvasCtx_delete"
+            text: qsTranslate("Canvas", "Delete")
+            shortcut: "Ctrl+D"
+            enabled: MainWindow.selectedBlockCount > 0
+            onTriggered: MainWindow.runContextMenuCommand("delete")
+        }
+        ShellMenuItem {
+            id: ctxDeleteMask
+            objectName: "canvasCtx_delete_mask"
+            text: qsTranslate("Canvas", "Delete mask")
+            enabled: MainWindow.selectedBlockCount > 0
+            onTriggered: MainWindow.runContextMenuCommand("delete_mask")
+        }
+        ShellMenuItem {
+            id: ctxCopySrc
+            objectName: "canvasCtx_copy_src"
+            text: qsTranslate("Canvas", "Copy source text")
+            shortcut: "Ctrl+Shift+C"
+            onTriggered: MainWindow.runContextMenuCommand("copy_src")
+        }
+        ShellMenuItem {
+            id: ctxPasteSrc
+            objectName: "canvasCtx_paste_src"
+            text: qsTranslate("Canvas", "Paste source text")
+            shortcut: "Ctrl+Shift+V"
+            onTriggered: MainWindow.runContextMenuCommand("paste_src")
+        }
+        ShellMenuItem {
+            id: ctxResetAngle
+            objectName: "canvasCtx_reset_angle"
+            text: qsTranslate("Canvas", "Reset Angle")
+            enabled: MainWindow.selectedBlockCount > 0
+            onTriggered: MainWindow.runContextMenuCommand("reset_angle")
+        }
+        ShellMenuItem {
+            id: ctxSqueeze
+            objectName: "canvasCtx_squeeze"
+            text: qsTranslate("Canvas", "Squeeze")
+            enabled: MainWindow.selectedBlockCount > 0
+            onTriggered: MainWindow.runContextMenuCommand("squeeze")
+        }
+        ShellMenuItem {
+            id: ctxAutoLayout
+            objectName: "canvasCtx_auto_layout"
+            text: qsTranslate("Canvas", "Auto layout")
+            enabled: MainWindow.selectedBlockCount > 0
+            onTriggered: MainWindow.runContextMenuCommand("auto_layout")
+        }
+        ShellMenuItem {
+            id: ctxNormalizeBreaks
+            objectName: "canvasCtx_normalize_breaks"
+            text: qsTranslate("TitleBar", "Normalize Breaks…")
+            onTriggered: MainWindow.runContextMenuCommand("normalize_breaks")
+        }
+        ShellMenuItem {
+            id: ctxReorder
+            objectName: "canvasCtx_reorder"
+            text: qsTranslate("TitleBar", "Path Reorder…")
+            onTriggered: MainWindow.runContextMenuCommand("reorder")
+        }
+        ShellMenu {
+            id: ctxAlign
+            objectName: "canvasCtx_align"
+            title: qsTranslate("Canvas", "Align")
+            enabled: MainWindow.selectedBlockCount >= 2
+            ShellMenuItem {
+                objectName: "canvasCtx_align_left"
+                text: qsTranslate("Canvas", "Align Left Edges")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("align_left")
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_align_right"
+                text: qsTranslate("Canvas", "Align Right Edges")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("align_right")
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_align_top"
+                text: qsTranslate("Canvas", "Align Top Edges")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("align_top")
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_align_bottom"
+                text: qsTranslate("Canvas", "Align Bottom Edges")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("align_bottom")
+            }
+            MenuSeparator {
+                contentItem: Rectangle { implicitHeight: 1; color: Theme.border }
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_align_hcenter"
+                text: qsTranslate("Canvas", "Align Horizontal Centers")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("align_hcenter")
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_align_vcenter"
+                text: qsTranslate("Canvas", "Align Vertical Centers")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("align_vcenter")
+            }
+            MenuSeparator {
+                contentItem: Rectangle { implicitHeight: 1; color: Theme.border }
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_dist_h"
+                text: qsTranslate("Canvas", "Distribute Horizontally")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("dist_h")
+            }
+            ShellMenuItem {
+                objectName: "canvasCtx_dist_v"
+                text: qsTranslate("Canvas", "Distribute Vertically")
+                enabled: MainWindow.selectedBlockCount >= 2
+                onTriggered: MainWindow.runContextMenuCommand("dist_v")
+            }
+        }
+        ShellMenuItem {
+            id: ctxMerge
+            objectName: "canvasCtx_merge"
+            text: qsTranslate("Canvas", "Merge")
+            enabled: MainWindow.selectedBlockCount >= 2
+            onTriggered: MainWindow.runContextMenuCommand("merge")
+        }
+        ShellMenuItem {
+            id: ctxBehavior
+            objectName: "canvasCtx_behavior"
+            text: qsTranslate("Canvas", "Snap Alignment")
+            checkable: true
+            onTriggered: MainWindow.runContextMenuCommand("behavior")
+        }
+        ShellMenuItem {
+            id: ctxTranslate
+            objectName: "canvasCtx_translate"
+            text: qsTranslate("Canvas", "translate")
+            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
+            onTriggered: MainWindow.runContextMenuCommand("translate")
+        }
+        ShellMenuItem {
+            id: ctxOcr
+            objectName: "canvasCtx_ocr"
+            text: qsTranslate("Canvas", "OCR")
+            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
+            onTriggered: MainWindow.runContextMenuCommand("ocr")
+        }
+        ShellMenuItem {
+            id: ctxOcrTranslate
+            objectName: "canvasCtx_ocr_translate"
+            text: qsTranslate("Canvas", "OCR and translate")
+            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
+            onTriggered: MainWindow.runContextMenuCommand("ocr_translate")
+        }
+        ShellMenuItem {
+            id: ctxOcrTranslateInpaint
+            objectName: "canvasCtx_ocr_translate_inpaint"
+            text: qsTranslate("Canvas", "OCR, translate and inpaint")
+            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
+            onTriggered: MainWindow.runContextMenuCommand("ocr_translate_inpaint")
+        }
+        ShellMenuItem {
+            id: ctxInpaint
+            objectName: "canvasCtx_inpaint"
+            text: qsTranslate("Canvas", "Inpaint only")
+            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
+            onTriggered: MainWindow.runContextMenuCommand("inpaint")
+        }
+        MenuSeparator { id: ctxSep0; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep1; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep2; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep3; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep4; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep5; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep6; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+        MenuSeparator { id: ctxSep7; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+    }
+
+    Menu {
+        id: bubbleContextMenu
+        objectName: "bubbleContextMenu"
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        MenuItem {
+            objectName: "bubbleMenuAdd"
+            text: qsTranslate("BubbleShapeControl", "Add anchor")
+            enabled: root.bubbleEditData !== null && root.bubbleEditData.canAddAnchor
+            onTriggered: MainWindow.bubbleEditInsertAt(
+                root.bubbleMenuPageX, root.bubbleMenuPageY)
+        }
+        MenuItem {
+            objectName: "bubbleMenuDelete"
+            text: qsTranslate("BubbleShapeControl", "Delete selected anchors")
+            enabled: root.bubbleEditData !== null
+                     && root.bubbleEditData.canDeleteSelected
+            onTriggered: MainWindow.bubbleEditDeleteSelected()
+        }
+        MenuItem {
+            objectName: "bubbleMenuSmooth"
+            text: qsTranslate("BubbleShapeControl", "Make smooth")
+            enabled: root.bubbleEditData !== null
+                     && root.bubbleEditData.selected.length > 0
+            onTriggered: MainWindow.bubbleEditConvertSelected(true)
+        }
+        MenuItem {
+            objectName: "bubbleMenuCorner"
+            text: qsTranslate("BubbleShapeControl", "Make corner")
+            enabled: root.bubbleEditData !== null
+                     && root.bubbleEditData.selected.length > 0
+            onTriggered: MainWindow.bubbleEditConvertSelected(false)
+        }
+    }
+
     // ── inline text editing ───────────────────────────────────
     function beginInlineEdit(blockId) {
         if (blockId < 0)
@@ -949,6 +1910,152 @@ Rectangle {
             x: rect[0], y: rect[1], w: rect[2], h: rect[3],
             angle: MainWindow.blockAngle(id) || 0
         }
+    }
+
+    function bubblePagePoint(screenX, screenY) {
+        return [(screenX - root.panX) / Math.max(0.0001, root.zoom),
+                (screenY - root.panY) / Math.max(0.0001, root.zoom)]
+    }
+
+    function bubbleScreenPoint(pagePoint) {
+        if (!pagePoint || pagePoint.length < 2)
+            return [0, 0]
+        const dragX = (root.draggingBlock && root.dragMoved
+                       && MainWindow.singleSelectedBlockId === root.bubbleBlockId)
+            ? root.dragDx : 0.0
+        const dragY = (root.draggingBlock && root.dragMoved
+                       && MainWindow.singleSelectedBlockId === root.bubbleBlockId)
+            ? root.dragDy : 0.0
+        return [root.panX + (Number(pagePoint[0]) + dragX) * root.zoom,
+                root.panY + (Number(pagePoint[1]) + dragY) * root.zoom]
+    }
+
+    function bubbleEditScreenPoint(pagePoint) {
+        root.gridRefreshToken
+        root.zoom
+        root.panX
+        root.panY
+        root.draggingBlock
+        root.dragMoved
+        root.dragDx
+        root.dragDy
+        return root.bubbleScreenPoint(pagePoint)
+    }
+
+    function bubbleHitHandle(screenX, screenY) {
+        if (!root.bubbleEditData)
+            return false
+        const edit = root.bubbleEditData
+        const pad = Math.max(root.bubbleAnchorSize, root.bubbleTangentSize) + Theme.space1
+        function near(point) {
+            if (!point || point.length < 2)
+                return false
+            const s = root.bubbleEditScreenPoint(point)
+            const dx = screenX - s[0]
+            const dy = screenY - s[1]
+            return dx * dx + dy * dy <= pad * pad
+        }
+        for (let i = 0; i < edit.nodeCount; ++i) {
+            if (near(edit.anchors[i]))
+                return true
+            if (edit.inVisible && edit.inVisible[i] && near(edit.inHandles[i]))
+                return true
+            if (edit.outVisible && edit.outVisible[i] && near(edit.outHandles[i]))
+                return true
+        }
+        const base = edit.rotationBase
+        if (base && base.length >= 2) {
+            const s = root.bubbleEditScreenPoint(base)
+            const rad = Number(edit.angle) * Math.PI / 180.0
+            const tipX = s[0] + Math.sin(rad) * root.bubbleStemLength
+            const tipY = s[1] - Math.cos(rad) * root.bubbleStemLength
+            const dx = screenX - tipX
+            const dy = screenY - tipY
+            const radius = root.bubbleRotationSize / 2 + Theme.space1
+            if (dx * dx + dy * dy <= radius * radius)
+                return true
+        }
+        return false
+    }
+
+    function openBubbleContextMenu(screenX, screenY) {
+        bubbleContextMenu.popup(root, screenX, screenY)
+    }
+
+    readonly property var ctxSeparators: [
+        ctxSep0, ctxSep1, ctxSep2, ctxSep3, ctxSep4, ctxSep5, ctxSep6, ctxSep7
+    ]
+
+    function contextMenuNode(cmdId) {
+        switch (cmdId) {
+        case "copy": return ctxCopy
+        case "paste": return ctxPaste
+        case "delete": return ctxDelete
+        case "delete_mask": return ctxDeleteMask
+        case "copy_src": return ctxCopySrc
+        case "paste_src": return ctxPasteSrc
+        case "reset_angle": return ctxResetAngle
+        case "squeeze": return ctxSqueeze
+        case "auto_layout": return ctxAutoLayout
+        case "normalize_breaks": return ctxNormalizeBreaks
+        case "reorder": return ctxReorder
+        case "align": return ctxAlign
+        case "merge": return ctxMerge
+        case "behavior": return ctxBehavior
+        case "translate": return ctxTranslate
+        case "ocr": return ctxOcr
+        case "ocr_translate": return ctxOcrTranslate
+        case "ocr_translate_inpaint": return ctxOcrTranslateInpaint
+        case "inpaint": return ctxInpaint
+        }
+        return null
+    }
+
+    function openCanvasContextMenu(screenX, screenY) {
+        const order = MainWindow.contextMenuOrder()
+        const nodes = [
+            ["copy", ctxCopy], ["paste", ctxPaste], ["delete", ctxDelete],
+            ["delete_mask", ctxDeleteMask], ["copy_src", ctxCopySrc],
+            ["paste_src", ctxPasteSrc], ["reset_angle", ctxResetAngle],
+            ["squeeze", ctxSqueeze], ["auto_layout", ctxAutoLayout],
+            ["normalize_breaks", ctxNormalizeBreaks], ["reorder", ctxReorder],
+            ["align", ctxAlign], ["merge", ctxMerge], ["behavior", ctxBehavior],
+            ["translate", ctxTranslate], ["ocr", ctxOcr],
+            ["ocr_translate", ctxOcrTranslate],
+            ["ocr_translate_inpaint", ctxOcrTranslateInpaint],
+            ["inpaint", ctxInpaint]
+        ]
+        for (var n = 0; n < nodes.length; ++n) {
+            if (nodes[n][0] === "align")
+                canvasContextMenu.removeMenu(nodes[n][1])
+            else
+                canvasContextMenu.removeItem(nodes[n][1])
+        }
+        for (var s = 0; s < root.ctxSeparators.length; ++s)
+            canvasContextMenu.removeItem(root.ctxSeparators[s])
+
+        var separatorIndex = 0
+        for (var i = 0; i < order.length; ++i) {
+            const id = String(order[i])
+            if (id === "---") {
+                if (separatorIndex < root.ctxSeparators.length) {
+                    canvasContextMenu.insertItem(
+                        canvasContextMenu.count,
+                        root.ctxSeparators[separatorIndex])
+                    separatorIndex += 1
+                }
+                continue
+            }
+            const node = root.contextMenuNode(id)
+            if (!node)
+                continue
+            if (id === "align")
+                canvasContextMenu.insertMenu(canvasContextMenu.count, node)
+            else
+                canvasContextMenu.insertItem(canvasContextMenu.count, node)
+        }
+        ctxBehavior.checked = MainWindow.contextMenuChecked("behavior")
+        canvasContextMenu.popup(root, screenX, screenY)
     }
 
     function gridScreenPosition(normPoint) {
@@ -1084,6 +2191,8 @@ Rectangle {
     // 0 TL, 1 T, 2 TR, 3 R, 4 BR, 5 B, 6 BL, 7 L (matches BlockOverlay handles).
     function handleAt(mouseX, mouseY) {
         if (!MainWindow.textEditMode || root.pageWidth <= 0)
+            return -1
+        if (root.bubbleEditActive)
             return -1
         if (MainWindow.selectedBlockCount !== 1)
             return -1
@@ -1325,6 +2434,23 @@ Rectangle {
         function onPaintModeChanged() {
             if (MainWindow.paintMode)
                 root.endInlineEdit()
+        }
+        function onAlignModeChanged() {
+            if (MainWindow.alignModeActive) {
+                root.alignDragging = false
+                root.panning = false
+                root.draggingBlock = false
+                root.rubberBandActive = false
+                root.redetectDragActive = false
+                root.resizingBlock = false
+                root.resizePreviewActive = false
+                root.pressBlockId = -1
+                root.clearMaskPreview()
+                if (root.inlineEditBlockId >= 0)
+                    root.endInlineEdit()
+            } else {
+                root.alignDragging = false
+            }
         }
     }
 }

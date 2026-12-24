@@ -13,6 +13,10 @@ ComboBox {
     font.pixelSize: Theme.fontSizeBody
     hoverEnabled: true
     property string tip: ""
+    // Optional per-item metadata (same index space as model; flat models keep
+    // working unchanged): tooltip text and separator line boundaries.
+    property var itemTooltips: []
+    property var separatorIndexes: []
     property int textLeftPadding: Theme.space3
     property int textRightPadding: Theme.space3
     property int indicatorSize: Theme.iconSize
@@ -78,13 +82,22 @@ ComboBox {
         required property int index
         required property var modelData
 
+        readonly property bool showSeparator: control.separatorIndexes.indexOf(index) >= 0
+        readonly property string itemTip: {
+            var tips = control.itemTooltips || []
+            return delegateItem.index < tips.length
+                    ? String(tips[delegateItem.index] || "") : ""
+        }
+
         width: control.popup.availableWidth
-        height: Theme.controlHeight
+        height: Theme.controlHeight + (showSeparator ? Theme.space2 : 0)
         highlighted: control.highlightedIndex === index
+        hoverEnabled: true
 
         contentItem: Text {
             leftPadding: Theme.space3
             rightPadding: Theme.space3
+            topPadding: delegateItem.showSeparator ? Theme.space2 : 0
             text: delegateItem.modelData
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeBody
@@ -95,6 +108,40 @@ ComboBox {
         background: Rectangle {
             radius: Theme.radiusSm
             color: delegateItem.highlighted ? Theme.bgHover : "transparent"
+            Rectangle {
+                visible: delegateItem.showSeparator
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: Theme.space2
+                anchors.rightMargin: Theme.space2
+                height: 1
+                color: Theme.border
+            }
+        }
+        HoverHandler {
+            id: itemHover
+        }
+        ToolTip {
+            visible: itemHover.hovered && delegateItem.itemTip.length > 0
+            delay: 300
+            padding: Theme.space3
+            text: delegateItem.itemTip
+
+            contentItem: Text {
+                width: Math.min(implicitWidth, Theme.comboWidthMedium)
+                text: delegateItem.itemTip
+                wrapMode: Text.Wrap
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textPrimary
+            }
+            background: Rectangle {
+                color: Theme.bgCard
+                border.width: 1
+                border.color: Theme.border
+                radius: Theme.radiusMd
+            }
         }
         onClicked: {
             control.popup.close()
@@ -106,6 +153,8 @@ ComboBox {
         y: control.height + Theme.space1
         width: control.width
         implicitHeight: Math.min(Math.max(control.count, 1), 10) * Theme.controlHeight
+                        + (control.separatorIndexes ? control.separatorIndexes.length : 0)
+                          * Theme.space2
                         + topPadding + bottomPadding
         padding: Theme.space1
 

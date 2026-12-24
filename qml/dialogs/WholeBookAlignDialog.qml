@@ -26,6 +26,13 @@ ApplicationWindow {
     property int startPage: 1
     property int endPage: Math.max(1, MainWindow.pageCount)
     property bool allPages: true
+    property int pickedBlockId: -1
+    property bool userSetTarget: false
+
+    Shortcut {
+        sequence: "Escape"
+        onActivated: window.close()
+    }
 
     function edgeLabel(index) {
         if (window.axis === "x") {
@@ -52,6 +59,56 @@ ApplicationWindow {
         window.targetValue = MainWindow.alignDefaultTarget(window.axis, window.edgeMode)
     }
 
+    function computeTarget() {
+        if (window.pickedBlockId >= 0
+                && MainWindow.alignBlockExists(window.pickedBlockId))
+            return Math.round(MainWindow.alignBlockEdge(
+                window.pickedBlockId, window.axis, window.edgeMode))
+        if (!window.userSetTarget)
+            return MainWindow.alignDefaultTarget(window.axis, window.edgeMode)
+        return null
+    }
+
+    function refreshTarget() {
+        var val = window.computeTarget()
+        if (val !== null && val !== undefined)
+            window.targetValue = val
+        MainWindow.setAlignGuide(window.axis, window.targetValue)
+        window.updateGhosts()
+    }
+
+    function currentPageInRange() {
+        if (window.allPages)
+            return true
+        var count = Math.max(1, MainWindow.pageCount)
+        var lo = Math.max(1, Math.min(count, Math.round(window.startPage)))
+        var hi = Math.max(1, Math.min(count, Math.round(window.endPage)))
+        if (lo > hi) {
+            var tmp = lo
+            lo = hi
+            hi = tmp
+        }
+        var idx = MainWindow.currentPageIndex + 1
+        return idx >= lo && idx <= hi
+    }
+
+    function updateGhosts() {
+        if (!MainWindow.alignModeActive)
+            return
+        var rects = []
+        if (window.currentPageInRange())
+            rects = MainWindow.alignGhostRects(window.axis, window.edgeMode,
+                                               window.targetValue)
+        MainWindow.setAlignGhosts(rects)
+    }
+
+    function setTargetFromUser(value) {
+        window.targetValue = Math.round(value)
+        window.userSetTarget = true
+        MainWindow.setAlignGuide(window.axis, window.targetValue)
+        window.updateGhosts()
+    }
+
     function rangeLabel() {
         var count = Math.max(1, MainWindow.pageCount)
         var lo = Math.max(1, Math.min(count, Math.round(window.startPage)))
@@ -68,14 +125,48 @@ ApplicationWindow {
     }
 
     function selectAxis(nextAxis) {
+        if (window.axis === nextAxis)
+            return
         window.axis = nextAxis
-        window.edgeMode = nextAxis === "x" ? "left" : "top"
-        window.refreshDefault()
+        MainWindow.setAlignDialogAxis(nextAxis)
+        var settings = MainWindow.alignDialogSettings()
+        window.edgeMode = String(settings.edge || (nextAxis === "x" ? "left" : "top"))
+        window.refreshTarget()
     }
 
     function selectEdgeMode(nextMode) {
+        if (window.edgeMode === nextMode)
+            return
         window.edgeMode = nextMode
-        window.refreshDefault()
+        MainWindow.setAlignDialogEdge(window.axis, nextMode)
+        window.refreshTarget()
+    }
+
+    function onPageRefreshed() {
+        window.pickedBlockId = -1
+        window.userSetTarget = false
+        window.refreshTarget()
+    }
+
+    function onCanvasBlockPicked(blockId) {
+        window.pickedBlockId = blockId
+        window.userSetTarget = true
+        var val = window.computeTarget()
+        if (val !== null && val !== undefined)
+            window.targetValue = val
+        MainWindow.setAlignGuide(window.axis, window.targetValue)
+        window.updateGhosts()
+    }
+
+    function onCanvasGuideChanged() {
+        if (!window.visible)
+            return
+        var value = Math.round(MainWindow.alignTarget)
+        if (value !== Math.round(window.targetValue)) {
+            window.targetValue = value
+            window.userSetTarget = true
+        }
+        window.updateGhosts()
     }
 
     Component.onCompleted: {
@@ -85,7 +176,39 @@ ApplicationWindow {
     onVisibleChanged: {
         if (visible) {
             window.endPage = Math.max(1, MainWindow.pageCount)
+            window.pickedBlockId = -1
+            window.userSetTarget = false
+            var settings = MainWindow.alignDialogSettings()
+            window.axis = String(settings.axis || "y")
+            window.edgeMode = String(settings.edge || "top")
+            window.allPages = !!settings.allPages
+            allPagesCheck.checked = window.allPages
             window.refreshDefault()
+            MainWindow.enterAlignMode(window.axis, window.targetValue)
+            window.updateGhosts()
+        } else {
+            MainWindow.leaveAlignMode()
+        }
+    }
+    onClosing: {
+        MainWindow.leaveAlignMode()
+    }
+
+    Connections {
+        target: MainWindow
+        function onAlignGuideChanged() {
+            window.onCanvasGuideChanged()
+        }
+        function onAlignBlockPicked(blockId) {
+            window.onCanvasBlockPicked(blockId)
+        }
+        function onAlignPageRefreshed() {
+            if (window.visible)
+                window.onPageRefreshed()
+        }
+        function onAlignCancelRequested() {
+            if (window.visible)
+                window.close()
         }
     }
 
@@ -170,7 +293,7 @@ ApplicationWindow {
                 decimals: 0
                 fieldValue: window.targetValue
                 onValueEdited: function(newValue) {
-                    window.targetValue = Math.round(newValue)
+                    window.setTargetFromUser(newValue)
                 }
             }
         }
@@ -206,6 +329,7 @@ ApplicationWindow {
                 fieldValue: window.startPage
                 onValueEdited: function(newValue) {
                     window.startPage = Math.round(newValue)
+                    window.updateGhosts()
                 }
             }
             Text {
@@ -223,6 +347,7 @@ ApplicationWindow {
                 fieldValue: window.endPage
                 onValueEdited: function(newValue) {
                     window.endPage = Math.round(newValue)
+                    window.updateGhosts()
                 }
             }
             Text {
@@ -240,7 +365,11 @@ ApplicationWindow {
             objectName: "alignAllPages"
             checked: true
             text: qsTranslate("PointAlignDialog", "All Pages")
-            onToggled: window.allPages = checked
+            onToggled: {
+                window.allPages = checked
+                MainWindow.setAlignDialogAllPages(checked)
+                window.updateGhosts()
+            }
         }
 
         Item { Layout.fillHeight: true }

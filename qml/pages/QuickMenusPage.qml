@@ -16,6 +16,12 @@ ColumnLayout {
     property bool dragActive: false
     property real dragSceneX: 0
     property real dragSceneY: 0
+    property int dragSourceSlot: -1
+    property int dragSourceIndex: -1
+    property string dragCmdId: ""
+    property bool dragOverPalette: false
+    readonly property int cardHeight: Theme.space6
+    readonly property int cardSpacing: Theme.spaceHalf
 
     function addPaletteCommand(cmdId) {
         var target = page.selectedSlot
@@ -37,6 +43,81 @@ ColumnLayout {
         page.dragHoverSlot = -1
         SettingsQuickMenus.addCommand(target, 99, text, -1, -1)
         return true
+    }
+
+    function beginCardDrag(slotIndex, cmdIndex, cmdId, sceneX, sceneY) {
+        page.dragSourceSlot = Number(slotIndex)
+        page.dragSourceIndex = Number(cmdIndex)
+        page.dragCmdId = String(cmdId || "")
+        page.dragActive = true
+        page.updateDragHover(sceneX, sceneY)
+    }
+
+    function finishCardDrag() {
+        var srcSlot = page.dragSourceSlot
+        var srcIndex = page.dragSourceIndex
+        var cmdId = page.dragCmdId
+        var overPalette = page.dragOverPalette
+        var target = page.dragHoverSlot
+        var sceneX = page.dragSceneX
+        var sceneY = page.dragSceneY
+        page.dragHoverSlot = -1
+        page.dragActive = false
+        page.dragOverPalette = false
+        page.dragSourceSlot = -1
+        page.dragSourceIndex = -1
+        page.dragCmdId = ""
+        if (srcSlot < 0 || !cmdId)
+            return
+        if (overPalette) {
+            SettingsQuickMenus.removeCommand(srcSlot, srcIndex)
+            return
+        }
+        var item = page.slotAtScene(sceneX, sceneY)
+        if (target < 0)
+            target = item ? page.slotIndexFromName(item.objectName) : -1
+        if (target < 0)
+            return
+        var insertIndex = item
+                ? page.insertIndexForSlot(item, sceneX, sceneY)
+                : 999
+        if (target === srcSlot && srcIndex < insertIndex)
+            insertIndex -= 1
+        page.selectedSlot = target
+        SettingsQuickMenus.addCommand(target, insertIndex, cmdId, srcSlot, srcIndex)
+    }
+
+    function insertIndexForSlot(slotItem, sceneX, sceneY) {
+        var commands = slotItem.commands || []
+        var count = commands.length
+        if (count <= 0)
+            return 0
+        var local = slotItem.mapFromItem(null, sceneX, sceneY)
+        if (SettingsQuickMenus.currentIsList) {
+            var rowHeight = page.cardHeight
+            var row = Math.floor(local.y / rowHeight)
+            if (local.y - row * rowHeight > rowHeight / 2)
+                row += 1
+            return Math.max(0, Math.min(row, count))
+        }
+        var step = page.cardHeight + page.cardSpacing
+        var rel = local.y - slotItem.height / 2
+        var idx = Math.round(rel / step + (count - 1) / 2)
+        return Math.max(0, Math.min(idx, count))
+    }
+
+    function paletteContainsScene(sceneX, sceneY) {
+        var areas = [commandPaletteFlow, togglePaletteFlow]
+        for (var i = 0; i < areas.length; i++) {
+            var area = areas[i]
+            if (!area || area.width <= 0 || area.height <= 0)
+                continue
+            var local = area.mapFromItem(null, sceneX, sceneY)
+            if (local.x >= 0 && local.x <= area.width
+                    && local.y >= 0 && local.y <= area.height)
+                return true
+        }
+        return false
     }
 
     function slotIndexFromName(name) {
@@ -74,7 +155,10 @@ ColumnLayout {
     function updateDragHover(sceneX, sceneY) {
         page.dragSceneX = sceneX
         page.dragSceneY = sceneY
-        var target = page.slotAtScene(sceneX, sceneY)
+        page.dragOverPalette = page.paletteContainsScene(sceneX, sceneY)
+        var target = page.dragOverPalette
+                ? null
+                : page.slotAtScene(sceneX, sceneY)
         page.dragHoverSlot = target ? page.slotIndexFromName(target.objectName) : -1
     }
 
@@ -87,6 +171,7 @@ ColumnLayout {
         if (target >= 0)
             page.dropCommand(target, cmdId)
         page.dragHoverSlot = -1
+        page.dragOverPalette = false
         page.dragActive = false
     }
 
@@ -460,22 +545,30 @@ ColumnLayout {
                         Column {
                             id: ringSlotCards
                             anchors.centerIn: parent
-                            spacing: 2
+                            spacing: page.cardSpacing
 
                             Repeater {
                                 model: ringSlot.commands
 
                                 delegate: Rectangle {
                                     id: ringChip
+                                    objectName: "quickRingCard_" + ringSlot.slotIndex + "_" + index
                                     required property var modelData
                                     required property int index
 
                                     width: ringChipRow.implicitWidth + 16
-                                    height: 24
+                                    height: page.cardHeight
                                     radius: Theme.radiusMd
                                     color: Theme.bgCard
                                     border.width: 1
-                                    border.color: Theme.border
+                                    border.color: page.dragActive
+                                                  && page.dragSourceSlot === ringSlot.slotIndex
+                                                  && page.dragSourceIndex === index
+                                                  ? Theme.accent : Theme.border
+                                    opacity: page.dragActive
+                                             && page.dragSourceSlot === ringSlot.slotIndex
+                                             && page.dragSourceIndex === index
+                                             ? 0.45 : 1.0
 
                                     MouseArea {
                                         anchors.fill: parent
@@ -486,6 +579,30 @@ ColumnLayout {
                                             } else {
                                                 page.selectedSlot = ringSlot.slotIndex
                                             }
+                                        }
+                                    }
+
+                                    DragHandler {
+                                        id: ringChipDrag
+                                        target: null
+                                        acceptedButtons: Qt.LeftButton
+                                        onActiveChanged: {
+                                            if (active) {
+                                                page.beginCardDrag(
+                                                    ringSlot.slotIndex,
+                                                    ringChip.index,
+                                                    ringChip.modelData.cmdId,
+                                                    centroid.scenePosition.x,
+                                                    centroid.scenePosition.y)
+                                            } else {
+                                                page.finishCardDrag()
+                                            }
+                                        }
+                                        onCentroidChanged: {
+                                            if (active)
+                                                page.updateDragHover(
+                                                    centroid.scenePosition.x,
+                                                    centroid.scenePosition.y)
                                         }
                                     }
 
@@ -583,13 +700,18 @@ ColumnLayout {
 
                                 delegate: Rectangle {
                                     id: listChip
+                                    objectName: "quickListCard_" + listPanel.slotIndex + "_" + index
                                     required property var modelData
                                     required property int index
 
                                     width: listPanelRows.width
-                                    height: 24
+                                    height: page.cardHeight
                                     radius: Theme.radiusSm
                                     color: "transparent"
+                                    opacity: page.dragActive
+                                             && page.dragSourceSlot === listPanel.slotIndex
+                                             && page.dragSourceIndex === index
+                                             ? 0.45 : 1.0
 
                                     MouseArea {
                                         anchors.fill: parent
@@ -600,6 +722,30 @@ ColumnLayout {
                                             } else {
                                                 page.selectedSlot = listPanel.slotIndex
                                             }
+                                        }
+                                    }
+
+                                    DragHandler {
+                                        id: listChipDrag
+                                        target: null
+                                        acceptedButtons: Qt.LeftButton
+                                        onActiveChanged: {
+                                            if (active) {
+                                                page.beginCardDrag(
+                                                    listPanel.slotIndex,
+                                                    listChip.index,
+                                                    listChip.modelData.cmdId,
+                                                    centroid.scenePosition.x,
+                                                    centroid.scenePosition.y)
+                                            } else {
+                                                page.finishCardDrag()
+                                            }
+                                        }
+                                        onCentroidChanged: {
+                                            if (active)
+                                                page.updateDragHover(
+                                                    centroid.scenePosition.x,
+                                                    centroid.scenePosition.y)
                                         }
                                     }
 
@@ -648,6 +794,8 @@ ColumnLayout {
     }
 
     Flow {
+        id: commandPaletteFlow
+        objectName: "quickCommandPalette"
         Layout.fillWidth: true
         spacing: Theme.space2
 
@@ -738,6 +886,8 @@ ColumnLayout {
     }
 
     Flow {
+        id: togglePaletteFlow
+        objectName: "quickTogglePalette"
         Layout.fillWidth: true
         spacing: Theme.space2
 

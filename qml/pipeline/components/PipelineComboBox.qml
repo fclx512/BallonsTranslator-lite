@@ -64,14 +64,16 @@ ComboBox {
         required property string name
         required property bool missing
         required property string tooltip
+        required property bool separatorBefore
 
         width: control.popup.availableWidth
-        height: Theme.controlHeightSm
+        height: Theme.controlHeightSm + (separatorBefore ? Theme.space2 : 0)
         highlighted: control.highlightedIndex === delegateItem.index
 
         contentItem: Text {
             leftPadding: Theme.space3
             rightPadding: Theme.space3
+            topPadding: delegateItem.separatorBefore ? Theme.space2 : 0
             text: delegateItem.name
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
@@ -83,6 +85,16 @@ ComboBox {
         background: Rectangle {
             radius: Theme.radiusSm
             color: delegateItem.highlighted ? Theme.bgHover : "transparent"
+            Rectangle {
+                visible: delegateItem.separatorBefore
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: Theme.space2
+                anchors.rightMargin: Theme.space2
+                height: 1
+                color: Theme.border
+            }
         }
 
         HoverHandler {

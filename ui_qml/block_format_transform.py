@@ -534,4 +534,40 @@ def compile_block_transform(blk, rect: QRectF) -> BlockTransformMapper | None:
     return BlockTransformMapper(tuple(stages))
 
 
-__all__ = ["BlockTransformMapper", "compile_block_transform"]
+def grid_mesh_polylines(
+    transform, samples_per_cell: int = 8
+) -> list[list[list[float]]]:
+    """Return warped grid mesh polylines in normalized logical coordinates."""
+    try:
+        normalized = transform.normalized()
+        grid = _GridStage(
+            QRectF(0.0, 0.0, 1.0, 1.0),
+            QRectF(0.0, 0.0, 1.0, 1.0),
+            normalized,
+        )
+    except Exception:
+        return []
+    horizontal = max(1, int(normalized.horizontal_divisions))
+    vertical = max(1, int(normalized.vertical_divisions))
+    samples = max(2, int(samples_per_cell))
+    lines: list[list[list[float]]] = []
+    xs = np.linspace(0.0, 1.0, horizontal * samples + 1)
+    for row in range(vertical + 1):
+        ys = np.full_like(xs, row / vertical)
+        try:
+            out, _, _ = grid._evaluate(xs, ys)
+        except Exception:
+            return []
+        lines.append([[float(point[0]), float(point[1])] for point in out])
+    ys = np.linspace(0.0, 1.0, vertical * samples + 1)
+    for column in range(horizontal + 1):
+        xs_line = np.full_like(ys, column / horizontal)
+        try:
+            out, _, _ = grid._evaluate(xs_line, ys)
+        except Exception:
+            return []
+        lines.append([[float(point[0]), float(point[1])] for point in out])
+    return lines
+
+
+__all__ = ["BlockTransformMapper", "compile_block_transform", "grid_mesh_polylines"]

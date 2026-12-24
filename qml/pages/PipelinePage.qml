@@ -83,6 +83,8 @@ ColumnLayout {
         property string stageNote: ""
         property string helpNote: ""
         property var moduleOptions: null
+        property var moduleTooltips: []
+        property int moduleSeparatorIndex: -1
         property int moduleIndex: 0
         property string intro: ""
         property var paramsModel: null
@@ -128,6 +130,9 @@ ColumnLayout {
                 objectName: pane.stageKey + "ModuleCombo"
                 Layout.preferredWidth: Theme.comboWidthMedium
                 model: pane.moduleOptions
+                itemTooltips: pane.moduleTooltips
+                separatorIndexes: pane.moduleSeparatorIndex >= 0
+                                 ? [pane.moduleSeparatorIndex] : []
                 currentIndex: pane.moduleIndex
                 tip: pane.helpNote
                 onActivated: function(index) {
@@ -436,6 +441,8 @@ ColumnLayout {
         stageNote: qsTranslate("ConfigPanel", "<p>Parameters of the active <b>text detection engine</b>. Switch the engine via the dropdown above; some engines may require additional model downloads on first use.</p>")
         helpNote: SettingsPipeline.detectHelpNote
         moduleOptions: SettingsPipeline.detectModuleOptions
+        moduleTooltips: SettingsPipeline.detectModuleTooltips
+        moduleSeparatorIndex: SettingsPipeline.detectModuleSeparatorIndex
         moduleIndex: SettingsPipeline.detectModuleIndex
         intro: SettingsPipeline.detectIntro
         paramsModel: SettingsPipeline.detectParamsModel
@@ -450,6 +457,8 @@ ColumnLayout {
         stageNote: qsTranslate("ConfigPanel", "<p>Parameters of the active <b>OCR</b> (Optical Character Recognition) engine. This stage extracts text from detected text regions in the image.</p>")
         helpNote: SettingsPipeline.ocrHelpNote
         moduleOptions: SettingsPipeline.ocrModuleOptions
+        moduleTooltips: SettingsPipeline.ocrModuleTooltips
+        moduleSeparatorIndex: SettingsPipeline.ocrModuleSeparatorIndex
         moduleIndex: SettingsPipeline.ocrModuleIndex
         intro: SettingsPipeline.ocrIntro
         paramsModel: SettingsPipeline.ocrParamsModel
@@ -466,6 +475,8 @@ ColumnLayout {
         stageNote: qsTranslate("ConfigPanel", "<p>Parameters of the active <b>image inpainting engine</b>. After erasing text regions, the inpainter fills the background. Quality varies by image complexity and engine capability.</p>")
         helpNote: SettingsPipeline.inpaintHelpNote
         moduleOptions: SettingsPipeline.inpaintModuleOptions
+        moduleTooltips: SettingsPipeline.inpaintModuleTooltips
+        moduleSeparatorIndex: SettingsPipeline.inpaintModuleSeparatorIndex
         moduleIndex: SettingsPipeline.inpaintModuleIndex
         intro: SettingsPipeline.inpaintIntro
         paramsModel: SettingsPipeline.inpaintParamsModel
@@ -480,6 +491,8 @@ ColumnLayout {
         stageNote: qsTranslate("ConfigPanel", "<p>Parameters of the active <b>translation engine</b>. Online translators require an API profile with credentials configured under <b>LLM Profile</b>.</p>")
         helpNote: SettingsPipeline.translatorHelpNote
         moduleOptions: SettingsPipeline.translatorModuleOptions
+        moduleTooltips: SettingsPipeline.translatorModuleTooltips
+        moduleSeparatorIndex: SettingsPipeline.translatorModuleSeparatorIndex
         moduleIndex: SettingsPipeline.translatorModuleIndex
         intro: SettingsPipeline.translatorIntro
         paramsModel: SettingsPipeline.translatorParamsModel

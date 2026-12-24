@@ -966,6 +966,17 @@ def run_smoke(args: argparse.Namespace) -> int:
 
         # 4. Module selection updates pcfg + model + combo binding.
         model = controller.property("detectModules")
+        module_rows = model.rows()
+        sep_indices = [
+            idx for idx, row in enumerate(module_rows) if row["separatorBefore"]
+        ]
+        assert sep_indices == [1], module_rows
+        assert all(
+            row["name"].lower().startswith("none")
+            for row in module_rows[: sep_indices[0]]
+        ), module_rows
+        assert module_rows[sep_indices[0]]["tooltip"], module_rows
+        assert not module_rows[0]["tooltip"], module_rows
         none_index = model.index_of_value("none")
         old_detector = pcfg.module.textdetector
         controller.selectModuleByIndex("textdetector", none_index)

@@ -12,6 +12,8 @@ ColumnLayout {
     property string moduleLabel: ""
     property string stageNote: ""
     property var moduleOptions: null
+    property var moduleTooltips: []
+    property int moduleSeparatorIndex: -1
     property int moduleIndex: 0
     property string intro: ""
     property var paramsModel: null
@@ -57,6 +59,9 @@ ColumnLayout {
             objectName: pane.stageKey + "ModuleCombo"
             Layout.preferredWidth: Theme.comboWidthMedium
             model: pane.moduleOptions
+            itemTooltips: pane.moduleTooltips
+            separatorIndexes: pane.moduleSeparatorIndex >= 0
+                             ? [pane.moduleSeparatorIndex] : []
             currentIndex: pane.moduleIndex
             onActivated: function(index) {
                 SettingsPipeline.setModule(pane.stageKey, index)

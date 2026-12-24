@@ -25,7 +25,10 @@ from .settings_common import (
     BaseSettingsController,
     StringListModel,
     local_path,
+    module_dependency_notes,
+    module_option_groups,
     module_registry,
+    module_separator_index,
     signal_has_receivers,
     translate,
 )
@@ -133,6 +136,7 @@ def _param_label_tr(display_name: str) -> str:
             "Low VRAM Mode": translate("ParamWidget", "Low VRAM Mode"),
             "Mask Expansion Size": translate("ParamWidget", "Mask Expansion Size"),
             "Mask expansion size": translate("ParamWidget", "Mask expansion size"),
+            "Mask dilation": translate("ParamWidget", "Mask dilation"),
             "Max Font Size": translate("ParamWidget", "Max Font Size"),
             "Merge Text Lines": translate("ParamWidget", "Merge Text Lines"),
             "Min Font Size": translate("ParamWidget", "Min Font Size"),
@@ -340,6 +344,8 @@ class _StageState:
         self.prefix = prefix
         self.keys: list[str] = []
         self.key_model = StringListModel()
+        self.module_tooltips: list[str] = []
+        self.module_separator_index = -1
         self.params_model = ParamListModel()
         self.profile_model = StringListModel()
         self.module = ""
@@ -416,45 +422,14 @@ class PipelineController(BaseSettingsController):
         all_keys = list(registry.module_dict.keys()) if registry is not None else []
         excluded = _STAGE_EXCLUDE.get(state.stage, set())
         valid = [k for k in all_keys if k not in excluded]
-        skip = [k for k in valid if k.lower().startswith("none")]
-        rest = [k for k in valid if k not in skip]
-        # dependency hints as combo tooltip fallback (legacy groups modules
-        # with extra deps after the lightweight ones)
-        notes = {}
-        if registry is not None:
-            for key in skip + rest:
-                spec = registry.get(key)
-                parts = []
-                for pkg in (
-                    getattr(spec, "requires_packages", None)
-                    or getattr(spec, "dependencies", None)
-                    or []
-                ):
-                    if "torch" in str(pkg).lower():
-                        parts.append("PyTorch")
-                    elif "paddle" in str(pkg).lower():
-                        parts.append("PaddlePaddle")
-                    else:
-                        name = (
-                            str(pkg).split(">")[0].split("<")[0].split("=")[0].split("[")[0].strip()
-                        )
-                        if name:
-                            parts.append(name)
-                n_models = 0
-                for entry in getattr(spec, "download_file_list", None) or []:
-                    raw = entry.get("files") or []
-                    if isinstance(raw, str):
-                        raw = [raw]
-                    n_models += len(raw)
-                if n_models:
-                    parts.append(
-                        f"{n_models} model file" + ("s" if n_models > 1 else "")
-                    )
-                notes[key] = ", ".join(parts) if parts else None
-        normal = [k for k in rest if not notes.get(k)]
-        dep = [k for k in rest if notes.get(k)]
+        notes = module_dependency_notes(registry)
+        skip, normal, dep = module_option_groups(valid, notes)
         state.keys = skip + normal + dep
         state.key_model.set_values(state.keys)
+        state.module_tooltips = [
+            str(notes.get(key) or "") for key in state.keys
+        ]
+        state.module_separator_index = module_separator_index(state.keys, notes)
         self._help_notes[state.stage] = notes
 
     def _select_module(self, state: _StageState, initial: bool = False, index: int | None = None) -> None:
@@ -1102,6 +1077,38 @@ class PipelineController(BaseSettingsController):
     @Property(str, notify=translatorIntroChanged)
     def translatorHelpNote(self) -> str:
         return self._stages["translator"].help_note
+
+    @Property("QVariantList", notify=detectIntroChanged)
+    def detectModuleTooltips(self) -> list[str]:
+        return list(self._stages["textdetector"].module_tooltips)
+
+    @Property("QVariantList", notify=ocrIntroChanged)
+    def ocrModuleTooltips(self) -> list[str]:
+        return list(self._stages["ocr"].module_tooltips)
+
+    @Property("QVariantList", notify=inpaintIntroChanged)
+    def inpaintModuleTooltips(self) -> list[str]:
+        return list(self._stages["inpainter"].module_tooltips)
+
+    @Property("QVariantList", notify=translatorIntroChanged)
+    def translatorModuleTooltips(self) -> list[str]:
+        return list(self._stages["translator"].module_tooltips)
+
+    @Property(int, notify=detectIntroChanged)
+    def detectModuleSeparatorIndex(self) -> int:
+        return self._stages["textdetector"].module_separator_index
+
+    @Property(int, notify=ocrIntroChanged)
+    def ocrModuleSeparatorIndex(self) -> int:
+        return self._stages["ocr"].module_separator_index
+
+    @Property(int, notify=inpaintIntroChanged)
+    def inpaintModuleSeparatorIndex(self) -> int:
+        return self._stages["inpainter"].module_separator_index
+
+    @Property(int, notify=translatorIntroChanged)
+    def translatorModuleSeparatorIndex(self) -> int:
+        return self._stages["translator"].module_separator_index
 
     @Property(int, notify=translatorProfileChanged)
     def translatorProfileIndex(self) -> int:

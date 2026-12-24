@@ -757,20 +757,31 @@ class QuickMenusController(BaseSettingsController):
         groups = menu[key]
         if src_sector < 0 and any(cmd_id in g for g in groups):
             return
-        if (
-            src_sector >= 0
-            and 0 <= src_sector < len(groups)
-            and 0 <= src_idx < len(groups[src_sector])
-        ):
-            groups[src_sector].pop(src_idx)
-        if not groups:
-            return
-        sector = max(0, min(int(sector), len(groups) - 1))
         max_items = (
             LIST_PANEL_MAX_ITEMS
             if key == "panels"
             else SECTOR_MAX_CARDS
         )
+        if src_sector >= 0:
+            if not (
+                0 <= src_sector < len(groups)
+                and 0 <= src_idx < len(groups[src_sector])
+            ):
+                return
+            target = max(0, min(int(sector), len(groups) - 1))
+            if src_sector != target:
+                if len(groups[target]) >= max_items:
+                    return
+                if key == "panels" and any(
+                    cmd_id in g
+                    for index, g in enumerate(groups)
+                    if index != src_sector
+                ):
+                    return
+            groups[src_sector].pop(src_idx)
+        if not groups:
+            return
+        sector = max(0, min(int(sector), len(groups) - 1))
         if src_sector < 0 and len(groups[sector]) >= max_items:
             return
         idx = max(0, min(int(idx), len(groups[sector])))

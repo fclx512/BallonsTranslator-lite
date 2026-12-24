@@ -285,13 +285,64 @@ def _module_choice_row(module_type: str, module_name: str) -> dict[str, Any]:
             "value": module_name,
             "missing": True,
             "tooltip": tooltip,
+            "separatorBefore": False,
         }
     return {
         "name": module_name,
         "value": module_name,
         "missing": False,
         "tooltip": "",
+        "separatorBefore": False,
     }
+
+
+def _module_dep_rows(
+    module_type: str, names: Iterable[str]
+) -> tuple[list[str], dict[str, str | None], int]:
+    """Order known modules like legacy config (skip -> separator -> normal/dep)."""
+    from .settings_common import (
+        module_dependency_notes,
+        module_option_groups,
+        module_registry,
+        module_separator_index,
+    )
+
+    names = [str(name) for name in names]
+    notes = module_dependency_notes(module_registry(module_type))
+    skip, normal, dep = module_option_groups(names, notes)
+    ordered = skip + normal + dep
+    return ordered, notes, module_separator_index(ordered, notes)
+
+
+def _module_rows(
+    module_type: str,
+    names: Iterable[str],
+    *,
+    notes: dict[str, str | None] | None = None,
+    separator_index: int | None = None,
+) -> list[dict[str, Any]]:
+    from .settings_common import (
+        module_dependency_notes,
+        module_registry,
+        module_separator_index,
+    )
+
+    names = [str(name) for name in names]
+    if notes is None:
+        notes = module_dependency_notes(module_registry(module_type))
+    if separator_index is None:
+        separator_index = module_separator_index(names, notes)
+    rows = []
+    for index, name in enumerate(names):
+        row = _module_choice_row(module_type, name)
+        dep_note = notes.get(name)
+        if dep_note:
+            row["tooltip"] = (
+                f"{row['tooltip']}\n{dep_note}" if row["tooltip"] else str(dep_note)
+            )
+        row["separatorBefore"] = index == separator_index
+        rows.append(row)
+    return rows
 
 
 def _choice_row(name: str, value: Any = None) -> dict[str, Any]:
@@ -300,6 +351,7 @@ def _choice_row(name: str, value: Any = None) -> dict[str, Any]:
         "value": str(name if value is None else value),
         "missing": False,
         "tooltip": "",
+        "separatorBefore": False,
     }
 
 
@@ -313,12 +365,14 @@ class ChoiceListModel(QAbstractListModel):
     ValueRole = int(Qt.ItemDataRole.UserRole) + 2
     MissingRole = int(Qt.ItemDataRole.UserRole) + 3
     TooltipRole = int(Qt.ItemDataRole.UserRole) + 4
+    SeparatorRole = int(Qt.ItemDataRole.UserRole) + 5
 
     _ROLE_KEYS = {
         NameRole: "name",
         ValueRole: "value",
         MissingRole: "missing",
         TooltipRole: "tooltip",
+        SeparatorRole: "separatorBefore",
     }
 
     def __init__(self, rows: Iterable[dict[str, Any]] | None = None, parent: QObject | None = None):
@@ -332,6 +386,7 @@ class ChoiceListModel(QAbstractListModel):
             "value": str(row.get("value", row.get("name", ""))),
             "missing": bool(row.get("missing", False)),
             "tooltip": str(row.get("tooltip", "")),
+            "separatorBefore": bool(row.get("separatorBefore", False)),
         }
 
     def set_rows(self, rows: Iterable[dict[str, Any]]) -> None:
@@ -357,6 +412,7 @@ class ChoiceListModel(QAbstractListModel):
             self.ValueRole: b"value",
             self.MissingRole: b"missing",
             self.TooltipRole: b"tooltip",
+            self.SeparatorRole: b"separatorBefore",
         }
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
@@ -635,10 +691,16 @@ class RunPipelineController(QObject):
         for module_type in ("textdetector", "ocr", "translator", "inpainter"):
             current = str(getattr(pcfg.module, module_type) or "")
             names = _module_names(module_type)
-            if current and current not in names:
-                names = list(names) + [current]
+            ordered, notes, separator_index = _module_dep_rows(module_type, names)
+            if current and current not in ordered:
+                ordered = ordered + [current]
             self._module_options[module_type] = ChoiceListModel(
-                [_module_choice_row(module_type, name) for name in names],
+                _module_rows(
+                    module_type,
+                    ordered,
+                    notes=notes,
+                    separator_index=separator_index,
+                ),
                 parent=self,
             )
             self._stage_module_names[module_type] = current
@@ -783,7 +845,9 @@ class RunPipelineController(QObject):
         if model is None or not module_name:
             return
         if model.index_of_value(module_name) < 0:
-            model.append_row(_module_choice_row(module_type, module_name))
+            model.append_row(
+                _module_rows(module_type, [module_name], separator_index=-1)[0]
+            )
 
     def _set_project_model(
         self,
@@ -1249,10 +1313,8 @@ class RunPipelineController(QObject):
     @Slot()
     def refreshModuleSelectorStatus(self) -> None:
         for module_type, model in self._module_options.items():
-            rows = []
-            for row in model.rows():
-                rows.append(_module_choice_row(module_type, row["name"]))
-            model.set_rows(rows)
+            names = [row["name"] for row in model.rows()]
+            model.set_rows(_module_rows(module_type, names))
         self._update_all_stage_rows()
         self.stateChanged.emit()
 

@@ -39,6 +39,35 @@ Item {
     property int hoverIndex: -1
     property int lastToken: -1
 
+    // Legacy ui/pie_menu.py pop-in: fade + slight scale from the menu center
+    // (skipped when the theme disables animation / pcfg.animation_fps < 0).
+    readonly property real openScaleFrom: 0.92
+    property real openProgress: 1.0
+    readonly property real openScale: openScaleFrom + (1.0 - openScaleFrom) * openProgress
+    readonly property bool animationsEnabled: Theme.animationEnabled
+    property real menuCenterX: 0
+    property real menuCenterY: 0
+
+    NumberAnimation {
+        id: openAnim
+        target: root
+        property: "openProgress"
+        from: 0.0
+        to: 1.0
+        duration: Theme.motionFast
+        easing.type: Easing.OutCubic
+    }
+
+    Connections {
+        target: Theme
+        function onAnimationEnabledChanged() {
+            if (!Theme.animationEnabled) {
+                openAnim.stop()
+                root.openProgress = 1.0
+            }
+        }
+    }
+
     TextMetrics {
         id: textMetric
         font.family: Theme.fontFamily
@@ -50,12 +79,25 @@ Item {
         return textMetric.advanceWidth
     }
 
-    function ringCardWidth(cmd, numberText) {
+    function ringCardRawWidth(cmd, numberText) {
         const textW = measureText(cmd.label)
         const numW = measureText(numberText) + 2
         const toggleW = cmd.isToggle ? 18 : 0
-        const width = 16 + textW + 6 + numW + toggleW
-        return Math.max(72, Math.min(240, width))
+        return 16 + textW + 6 + numW + toggleW
+    }
+
+    function ringCardWidth(cmd, numberText) {
+        return Math.max(72, Math.min(240, ringCardRawWidth(cmd, numberText)))
+    }
+
+    function startOpenAnimation() {
+        if (!Theme.animationEnabled) {
+            openAnim.stop()
+            root.openProgress = 1.0
+            return
+        }
+        root.openProgress = 0.0
+        openAnim.restart()
     }
 
     function listPanelWidth(groupList) {
@@ -132,6 +174,8 @@ Item {
                 shiftY = margin - (ay + minY)
             else if (ay + maxY > root.height - margin)
                 shiftY = (root.height - margin) - (ay + maxY)
+            root.menuCenterX = ax + (minX + maxX) / 2 + shiftX
+            root.menuCenterY = ay + (minY + maxY) / 2 + shiftY
             for (let i = 0; i < five.length; ++i) {
                 const group = five[i]
                 if (!group.length)
@@ -154,7 +198,9 @@ Item {
                         x: px + 1,
                         y: py + padY + row * rowH,
                         w: panelW - 2,
-                        h: rowH
+                        h: rowH,
+                        fullW: panelW - 2,
+                        centerX: px + panelW / 2
                     })
                 }
             }
@@ -162,6 +208,8 @@ Item {
             const radius = 142
             const cardH = 26
             const gap = 4
+            root.menuCenterX = ax
+            root.menuCenterY = ay
             const sectorCount = Math.max(
                 1, Math.min(8, Number(pieData.sectors || groups.length || 8))
             )
@@ -175,7 +223,9 @@ Item {
                 for (let idx = 0; idx < count; ++idx) {
                     const cmd = cmds[idx]
                     const number = s + 1
+                    const rawW = root.ringCardRawWidth(cmd, String(number))
                     const w = root.ringCardWidth(cmd, String(number))
+                    const fullW = Math.max(w, rawW)
                     const offset = (idx - (count - 1) / 2) * (cardH + gap)
                     let bx = ax + radius * Math.cos(base)
                     let by = ay + radius * Math.sin(base)
@@ -202,7 +252,9 @@ Item {
                         x: bx - w / 2,
                         y: by - cardH / 2,
                         w: w,
-                        h: cardH
+                        h: cardH,
+                        fullW: fullW,
+                        centerX: bx
                     })
                 }
             }
@@ -290,11 +342,14 @@ Item {
 
     onVisibleChanged: {
         if (!visible) {
+            openAnim.stop()
+            root.openProgress = 1.0
             root.panels = []
             root.cards = []
             root.clearHover()
         } else {
             root.rebuildLayout()
+            root.startOpenAnimation()
         }
     }
     onPieDataChanged: {
@@ -344,121 +399,151 @@ Item {
         }
     }
 
-    Rectangle {
-        id: centerRing
-        visible: root.visible && root.layout === "ring"
-        x: root.anchorX - root.centerRadius
-        y: root.anchorY - root.centerRadius
-        width: root.centerRadius * 2
-        height: width
-        radius: width / 2
-        color: "transparent"
-        border.width: 2
-        border.color: Theme.border
-        opacity: 0.8
+    Item {
+        id: contentLayer
+        anchors.fill: parent
+        opacity: root.openProgress
         z: 1
-    }
+        transform: Scale {
+            origin.x: root.menuCenterX
+            origin.y: root.menuCenterY
+            xScale: root.openScale
+            yScale: root.openScale
+        }
 
-    Text {
-        id: titleText
-        visible: root.visible && root.layout === "ring" && text.length > 0
-        width: Math.min(240, root.width - 16)
-        x: Math.max(8, Math.min(root.width - width - 8, root.anchorX - width / 2))
-        y: Math.max(4, root.anchorY - root.centerRadius - 26 - height)
-        horizontalAlignment: Text.AlignHCenter
-        text: root.title
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSizeBody
-        color: Theme.textPrimary
-        elide: Text.ElideRight
-        z: 4
-    }
-
-    Repeater {
-        model: root.panels
-
-        delegate: Rectangle {
-            id: panelRect
-            required property var modelData
-
-            x: modelData.x
-            y: modelData.y
-            width: modelData.w
-            height: modelData.h
-            radius: 6
-            color: Theme.bgCard
-            border.width: 1
+        Rectangle {
+            id: centerRing
+            visible: root.visible && root.layout === "ring"
+            x: root.anchorX - root.centerRadius
+            y: root.anchorY - root.centerRadius
+            width: root.centerRadius * 2
+            height: width
+            radius: width / 2
+            color: "transparent"
+            border.width: 2
             border.color: Theme.border
+            opacity: 0.8
             z: 1
         }
-    }
 
-    Repeater {
-        model: root.cards
+        Text {
+            id: titleText
+            visible: root.visible && root.layout === "ring" && text.length > 0
+            width: Math.min(240, root.width - 16)
+            x: Math.max(8, Math.min(root.width - width - 8, root.anchorX - width / 2))
+            y: Math.max(4, root.anchorY - root.centerRadius - 26 - height)
+            horizontalAlignment: Text.AlignHCenter
+            text: root.title
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeBody
+            color: Theme.textPrimary
+            elide: Text.ElideRight
+            z: 4
+        }
 
-        delegate: Rectangle {
-            id: cardRect
-            required property var modelData
+        Repeater {
+            model: root.panels
 
-            readonly property bool hovered: root.hoverGroup === modelData.group
-                                            && root.hoverIndex === modelData.index
+            delegate: Rectangle {
+                id: panelRect
+                required property var modelData
 
-            x: modelData.x
-            y: modelData.y
-            width: modelData.w
-            height: modelData.h
-            radius: root.layout === "ring" ? 8 : 4
-            color: hovered
-                   ? Theme.accent
-                   : (root.layout === "ring" ? Theme.bgCard : "transparent")
-            border.width: root.layout === "ring" && !hovered ? 1 : 0
-            border.color: hovered ? Theme.accent : Theme.border
-            opacity: modelData.enabled ? 1.0 : 0.45
-            z: hovered ? 3 : 2
+                x: modelData.x
+                y: modelData.y
+                width: modelData.w
+                height: modelData.h
+                radius: 6
+                color: Theme.bgCard
+                border.width: 1
+                border.color: Theme.border
+                z: 1
+            }
+        }
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                spacing: 6
+        Repeater {
+            model: root.cards
 
-                Rectangle {
-                    visible: cardRect.modelData.isToggle
-                    Layout.preferredWidth: 12
-                    Layout.preferredHeight: 12
-                    Layout.alignment: Qt.AlignVCenter
-                    radius: 3
-                    color: cardRect.modelData.checked
-                           ? (cardRect.hovered ? Theme.inverseText : Theme.accent)
-                           : "transparent"
-                    border.width: cardRect.modelData.checked ? 0 : 1
-                    border.color: cardRect.hovered ? Theme.inverseText : Theme.textMuted
+            delegate: Rectangle {
+                id: cardRect
+                required property var modelData
+
+                readonly property bool hovered: root.hoverGroup === modelData.group
+                                                && root.hoverIndex === modelData.index
+                // Legacy hover expand: ring cards capped at 240px widen to the
+                // full label width while hovered (140ms OutCubic in legacy).
+                property real expandProgress: 0.0
+                readonly property real fullWidth: Number(modelData.fullW || modelData.w)
+                readonly property real currentWidth: modelData.w
+                                                     + (fullWidth - modelData.w) * expandProgress
+
+                Component.onCompleted: expandProgress = hovered ? 1.0 : 0.0
+                onHoveredChanged: expandProgress = hovered ? 1.0 : 0.0
+                Behavior on expandProgress {
+                    enabled: Theme.animationEnabled
+                    NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
+                }
+
+                x: root.layout === "ring"
+                   ? Math.max(currentWidth / 2 + 4,
+                              Math.min(root.width - currentWidth / 2 - 4, modelData.centerX))
+                     - currentWidth / 2
+                   : modelData.x
+                y: modelData.y
+                width: root.layout === "ring" ? currentWidth : modelData.w
+                height: modelData.h
+                radius: root.layout === "ring" ? 8 : 4
+                color: hovered
+                       ? Theme.accent
+                       : (root.layout === "ring" ? Theme.bgCard : "transparent")
+                border.width: root.layout === "ring" && !hovered ? 1 : 0
+                border.color: hovered ? Theme.accent : Theme.border
+                opacity: modelData.enabled ? 1.0 : 0.45
+                z: hovered ? 3 : 2
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
 
                     Rectangle {
-                        visible: cardRect.modelData.checked
-                        anchors.centerIn: parent
-                        width: 5
-                        height: 5
-                        radius: 1
-                        color: cardRect.hovered ? Theme.accent : Theme.inverseText
+                        visible: cardRect.modelData.isToggle
+                        Layout.preferredWidth: 12
+                        Layout.preferredHeight: 12
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 3
+                        color: cardRect.modelData.checked
+                               ? (cardRect.hovered ? Theme.inverseText : Theme.accent)
+                               : "transparent"
+                        border.width: cardRect.modelData.checked ? 0 : 1
+                        border.color: cardRect.hovered ? Theme.inverseText : Theme.textMuted
+
+                        Rectangle {
+                            visible: cardRect.modelData.checked
+                            anchors.centerIn: parent
+                            width: 5
+                            height: 5
+                            radius: 1
+                            color: cardRect.hovered ? Theme.accent : Theme.inverseText
+                        }
                     }
-                }
 
-                Text {
-                    Layout.fillWidth: true
-                    text: cardRect.modelData.label
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: cardRect.hovered ? Theme.inverseText : Theme.textPrimary
-                    elide: Text.ElideRight
-                }
+                    Text {
+                        Layout.fillWidth: true
+                        text: cardRect.modelData.label
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: cardRect.hovered ? Theme.inverseText : Theme.textPrimary
+                        elide: Text.ElideRight
+                    }
 
-                Text {
-                    visible: cardRect.modelData.showNumber
-                    text: String(cardRect.modelData.number)
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: cardRect.hovered ? Theme.inverseText : Theme.textMuted
+                    Text {
+                        visible: cardRect.modelData.showNumber
+                        text: String(cardRect.modelData.number)
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: cardRect.hovered ? Theme.inverseText : Theme.textMuted
+                    }
                 }
             }
         }

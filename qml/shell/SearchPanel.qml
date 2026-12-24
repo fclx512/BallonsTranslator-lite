@@ -468,12 +468,16 @@ Rectangle {
 
                                     MouseArea {
                                         id: resultMouse
+                                        objectName: "searchResultItem"
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: MainWindow.openSearchResult(
+                                        onClicked: MainWindow.openSearchResultRange(
                                             resultRow.modelData.pageIndex,
-                                            resultRow.modelData.blockId
+                                            resultRow.modelData.blockId,
+                                            resultRow.modelData.is_src ? "source" : "translation",
+                                            resultRow.modelData.start,
+                                            resultRow.modelData.end
                                         )
                                     }
                                 }
