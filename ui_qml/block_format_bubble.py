@@ -578,12 +578,26 @@ class BubbleBandProfile:
         self.intervals: list[tuple] = []
         for raster in (mask, mask.T):
             counts = np.count_nonzero(raster, axis=1)
-            left = raster.argmax(axis=1).astype(np.float64)
-            right = (side - raster[:, ::-1].argmax(axis=1)).astype(np.float64)
-            empty = counts == 0
-            left[empty] = side
-            right[empty] = 0
-            self.intervals.append((left / side, right / side))
+            left = raster.argmax(axis=1)
+            right = side - raster[:, ::-1].argmax(axis=1)
+            split = np.flatnonzero((counts > 0) & (right - left > counts))
+            left = left + 1
+            right = right - 1
+            left[counts == 0], right[counts == 0] = side, 0
+            if len(split):
+                rows, edges = np.nonzero(
+                    np.diff(raster[split], axis=1, prepend=False, append=False)
+                )
+                rows, starts, ends = rows[::2], edges[::2], edges[1::2]
+                widths = ends - starts
+                widest = np.zeros(len(split), np.intp)
+                np.maximum.at(widest, rows, widths)
+                selected = widths == widest[rows]
+                left[split[rows[selected]]] = starts[selected] + 1
+                right[split[rows[selected]]] = ends[selected] - 1
+            self.intervals.append(
+                (left.astype(np.float64) / side, right.astype(np.float64) / side)
+            )
 
     def band(
         self, start: float, end: float, vertical: bool = False
@@ -596,11 +610,10 @@ class BubbleBandProfile:
         last = min(count, max(first + 1, int(math.ceil(end * count))))
         if first >= last:
             return 0.5, 0.5
-        low = float(left[first:last].max())
-        high = float(right[first:last].min())
-        if high < low:
-            return 0.5, 0.5
-        return low, high
+        return (
+            float(left[first:last].max()),
+            float(right[first:last].min()),
+        )
 
     def room_around(self, ink: QRectF, rect: QRectF) -> QRectF:
         """Contour spans crossed by *ink*, excluding tails and cut corners."""

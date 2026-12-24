@@ -166,6 +166,28 @@ class QmlRendererParityTest(unittest.TestCase):
         self.assertGreater(wide.height, narrow.height)
         self.assertFalse(wide.fits)
 
+    def test_concave_band_uses_widest_continuous_span(self):
+        from ui_qml.block_format_bubble import (
+            BubbleBandProfile,
+            BubbleShape,
+        )
+
+        points = [
+            (0.0, 0.0), (0.4, 0.0), (0.4, 0.6), (0.8, 0.6),
+            (0.8, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0),
+        ]
+        shape = BubbleShape(
+            (0.0, 0.0, 1.0, 1.0),
+            [(x, y, x, y, x, y) for x, y in points],
+        )
+        profile = BubbleBandProfile(shape)
+        low, high = profile.band(0.25, 0.35)
+        self.assertLess(low, 0.01)
+        self.assertAlmostEqual(high, 0.4, delta=0.01)
+        low_wide, high_wide = profile.band(0.65, 0.75)
+        self.assertLess(low_wide, 0.01)
+        self.assertGreater(high_wide, 0.99)
+
     def test_flow_bounds_fallback_and_vertical_centering(self):
         self.assertEqual(
             _flow_bounds(_FakeProfile(QRectF())), QRectF(0.0, 0.0, 1.0, 1.0)
