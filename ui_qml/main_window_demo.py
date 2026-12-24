@@ -5103,11 +5103,56 @@ def run_smoke(ctx: MainWindowContext) -> int:
             controller.selectedTransformIndex == 0
             and controller.selectedGridTransformIndex == 0
         )
+        from utils.fontformat import (
+            GridTextTransform,
+            SineTextTransform,
+            TextTransformStack,
+        )
+
+        composed_grid = GridTextTransform(
+            1, 1, "bilinear",
+            tuple(copy.deepcopy(grid_custom)),
+        ).normalized()
+        composed_sine = SineTextTransform(
+            frequency_x=2, frequency_y=0,
+            phase_x=0.125, amplitude_x=0.08,
+        ).normalized()
+        adv_b0.text_transform = TextTransformStack((composed_grid, composed_sine))
+        controller.selectBlockOnly(0)
+        controller.selectTransform(0)
+        controller._after_blocks_edited([adv_b0])
+        composed_raw = controller.selectedGridControlPoints
+        composed_display = controller.selectedGridDisplayPoints
+        composed_mesh = controller.selectedGridMeshLines
+        composed_begin = controller.beginGridControlDrag(
+            0, composed_display[0][0], composed_display[0][1]
+        )
+        composed_moved = controller.updateGridControlDrag(
+            composed_display[0][0] + 0.05,
+            composed_display[0][1] + 0.03,
+        )
+        controller.cancelGridControlDrag()
+        composed_moved_ok = (
+            bool(composed_moved)
+            and len(composed_moved) == len(composed_raw)
+            and (
+                abs(composed_moved[0][0] - composed_raw[0][0]) > 0.001
+                or abs(composed_moved[0][1] - composed_raw[0][1]) > 0.001
+            )
+        )
+        composed_ok = (
+            composed_display != composed_raw
+            and isinstance(composed_mesh, list)
+            and len(composed_mesh) == 4
+            and composed_begin
+            and composed_moved_ok
+        )
         check(
             "grid mesh lines and active transform selection",
-            mesh_ok and second_selected_ok and first_selected_ok,
+            mesh_ok and second_selected_ok and first_selected_ok and composed_ok,
             f"lines={len(mesh_lines) if isinstance(mesh_lines, list) else -1} "
-            f"canvas={mesh_canvas is not None} second={second_selected_ok} first={first_selected_ok}",
+            f"canvas={mesh_canvas is not None} second={second_selected_ok} first={first_selected_ok} "
+            f"composed={composed_ok}/{composed_begin}/{composed_moved_ok}",
         )
         adv_clear_transforms()
 
@@ -5513,6 +5558,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         bubble_rotation_undo_ok = False
         bubble_rotation_redo_ok = False
         bubble_ctrl_toggle_ok = False
+        bubble_edge_fallback_ok = False
         bubble_persist_ok = False
         if bubble_handles_present:
             controller.selectBlockOnly(0)
@@ -5642,6 +5688,51 @@ def run_smoke(ctx: MainWindowContext) -> int:
                     and abs(float(reload_block.angle or 0.0) - final_angle) < 1e-6
                     and bool(reload_block.bubble_layout)
                 )
+            # Edge proxy: when the top grip leaves the viewport, a side
+            # candidate keeps the rotation handle reachable.
+            adv_b0.angle = 0.0
+            controller._after_blocks_edited([adv_b0])
+            controller.selectBlockOnly(0)
+            controller.setTextEditMode(True)
+            edge_canvas = (
+                canvas if canvas is not None
+                else find_item(window, "canvasView")
+            )
+            edge_rect = controller.blockRect(adv_b0.bid)
+            edge_zoom = (
+                float(edge_canvas.property("zoom"))
+                if edge_canvas is not None else 0.0
+            )
+            if (
+                edge_canvas is not None
+                and edge_rect and len(edge_rect) >= 4 and edge_zoom > 0
+            ):
+                edge_canvas.setProperty(
+                    "panX",
+                    float(edge_canvas.width()) / 2.0
+                    - (edge_rect[0] + edge_rect[2] / 2.0) * edge_zoom,
+                )
+                edge_canvas.setProperty(
+                    "panY", 8.0 - edge_rect[1] * edge_zoom
+                )
+                edge_canvas.setProperty("gridRefreshToken",
+                    int(edge_canvas.property("gridRefreshToken")) + 1)
+                _wait(160)
+                force_frame(window)
+                _wait(90)
+                edge_handle = find_visual_item(window, "bubbleRotationHandle")
+                if edge_handle is not None and bool(edge_handle.isVisible()):
+                    edge_center = item_scene_center(edge_handle)
+                    bubble_edge_fallback_ok = (
+                        edge_center.x() >= 0.0
+                        and edge_center.x() <= float(edge_canvas.width())
+                        and edge_center.y() >= 0.0
+                        and edge_center.y() <= float(edge_canvas.height())
+                    )
+            controller.requestFitToWindow()
+            _wait(140)
+            force_frame(window)
+            _wait(80)
             adv_b0.bubble = None
             adv_b0.bubble_shape = None
             adv_b0.bubble_layout = False
@@ -5653,10 +5744,11 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and bubble_rotation_undo_ok
             and bubble_rotation_redo_ok
             and bubble_ctrl_toggle_ok
+            and bubble_edge_fallback_ok
             and bubble_persist_ok,
             f"rotate={bubble_rotation_ok} undo={bubble_rotation_undo_ok} "
             f"redo={bubble_rotation_redo_ok} ctrl={bubble_ctrl_toggle_ok} "
-            f"persist={bubble_persist_ok}",
+            f"edge={bubble_edge_fallback_ok} persist={bubble_persist_ok}",
         )
 
         # 20f. OpenType ligatures / oldstyle numerals and vertical typography.

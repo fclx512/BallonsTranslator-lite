@@ -1760,6 +1760,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._page_serial = 0
         self._selected: set[int] = set()
         self._selected_transform_index = -1
+        self._grid_drag: dict | None = None
         self._page_width = 0
         self._page_height = 0
         self._image_revision = 0
@@ -3212,6 +3213,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._page_index = -1
         self._selected.clear()
         self._selected_transform_index = -1
+        self._grid_drag = None
         self._save_state = ""
         self._search_query = ""
         self._search_results = []
@@ -4240,6 +4242,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if not self._pages:
             return
         self._reset_bubble_edit()
+        self._reset_grid_drag()
         index = max(0, min(len(self._pages) - 1, int(index)))
         if not force and index == self._page_index:
             return
@@ -7115,7 +7118,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
             target = int(index)
             if not (0 <= target < len(blk.text_transform)):
                 target = -1
+        self._reset_grid_drag()
         if target == self._selected_transform_index:
+            self.textPanelChanged.emit()
             return
         self._selected_transform_index = target
         self.textPanelChanged.emit()
@@ -7125,45 +7130,171 @@ class MainWindowController(ProjectStylesMixin, QObject):
         blk = self._primary_block()
         return self._selected_grid_index(blk) if blk is not None else -1
 
-    @Property("QVariantList", notify=textPanelChanged)
-    def selectedGridMeshLines(self) -> list[list[list[float]]]:
+    def _selected_grid_overlay(self, preview_points=None):
         blk = self._primary_block()
         if blk is None:
-            return []
+            return None
         index = self._selected_grid_index(blk)
         if index < 0:
+            return None
+        try:
+            x1, y1, x2, y2 = [float(value) for value in blk.xyxy[:4]]
+            rect = QRectF(
+                0.0,
+                0.0,
+                max(1.0, x2 - x1),
+                max(1.0, y2 - y1),
+            )
+            from .block_format_transform import compile_grid_overlay
+
+            return compile_grid_overlay(
+                blk, rect, index, preview_points=preview_points
+            )
+        except Exception:
+            return None
+
+    def _reset_grid_drag(self) -> None:
+        self._grid_drag = None
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def selectedGridMeshLines(self) -> list[list[list[float]]]:
+        overlay = self._selected_grid_overlay()
+        if overlay is None:
             return []
         try:
-            from .block_format_transform import grid_mesh_polylines
+            from .block_format_transform import grid_overlay_mesh
 
-            return grid_mesh_polylines(blk.text_transform[index])
+            return grid_overlay_mesh(overlay)
+        except Exception:
+            return []
+
+    @Property("QVariantList", notify=textPanelChanged)
+    def selectedGridDisplayPoints(self) -> list[list[float]]:
+        overlay = self._selected_grid_overlay()
+        if overlay is None:
+            return []
+        try:
+            from .block_format_transform import grid_overlay_display_points
+
+            return grid_overlay_display_points(overlay)
         except Exception:
             return []
 
     @Slot("QVariantList", result="QVariantList")
     def gridMeshLinesForPoints(self, points) -> list[list[list[float]]]:
         parsed = self._parse_grid_points(points)
-        blk = self._primary_block()
-        if not parsed or blk is None:
+        if not parsed:
             return []
-        index = self._selected_grid_index(blk)
-        if index < 0:
+        overlay = self._selected_grid_overlay(parsed)
+        if overlay is None:
             return []
-        transform = blk.text_transform[index]
         try:
-            from .block_format_transform import grid_mesh_polylines
-            from utils.fontformat import GridTextTransform
+            from .block_format_transform import grid_overlay_mesh
 
-            normalized = transform.normalized()
-            preview = GridTextTransform(
-                normalized.horizontal_divisions,
-                normalized.vertical_divisions,
-                normalized.interpolation,
-                parsed,
-            )
-            return grid_mesh_polylines(preview)
+            return grid_overlay_mesh(overlay)
         except Exception:
             return []
+
+    @Slot("QVariantList", result="QVariantList")
+    def gridDisplayPointsForPoints(self, points) -> list[list[float]]:
+        parsed = self._parse_grid_points(points)
+        if not parsed:
+            return []
+        overlay = self._selected_grid_overlay(parsed)
+        if overlay is None:
+            return []
+        try:
+            from .block_format_transform import grid_overlay_display_points
+
+            return grid_overlay_display_points(overlay)
+        except Exception:
+            return []
+
+    @Slot(int, float, float, result=bool)
+    def beginGridControlDrag(self, index: int, norm_x: float, norm_y: float) -> bool:
+        self._grid_drag = None
+        blk = self._primary_block()
+        if blk is None or not self._directory:
+            return False
+        overlay = self._selected_grid_overlay()
+        if overlay is None:
+            return False
+        try:
+            point_index = int(index)
+            points = [
+                [float(point[0]), float(point[1])]
+                for point in overlay.transform.normalized().control_points
+            ]
+        except Exception:
+            return False
+        if not (0 <= point_index < len(points)):
+            return False
+        try:
+            from .block_format_transform import grid_overlay_point_to_output
+
+            local_x = overlay.rect.left() + float(norm_x) * overlay.rect.width()
+            local_y = overlay.rect.top() + float(norm_y) * overlay.rect.height()
+            start = grid_overlay_point_to_output(overlay, local_x, local_y)
+        except Exception:
+            return False
+        if start is None:
+            return False
+        self._grid_drag = {
+            "bid": int(blk.bid),
+            "page_name": self._current_page_name(),
+            "project_serial": self._project_serial,
+            "page_serial": self._page_serial,
+            "stack_index": int(overlay.stack_index),
+            "index": point_index,
+            "points": [list(point) for point in points],
+            "latest": [list(point) for point in points],
+            "overlay": overlay,
+            "start_output": (float(start[0]), float(start[1])),
+        }
+        return True
+
+    @Slot(float, float, result="QVariantList")
+    def updateGridControlDrag(self, norm_x: float, norm_y: float) -> list[list[float]]:
+        session = self._grid_drag
+        if session is None:
+            return []
+        blk = self._find_block(session["bid"])
+        if (
+            blk is None
+            or self._directory is None
+            or self._current_page_name() != session["page_name"]
+            or self._project_serial != session["project_serial"]
+            or self._page_serial != session["page_serial"]
+        ):
+            self._grid_drag = None
+            return []
+        try:
+            from .block_format_transform import (
+                grid_overlay_normalized_delta,
+                grid_overlay_point_to_output,
+            )
+
+            overlay = session["overlay"]
+            local_x = overlay.rect.left() + float(norm_x) * overlay.rect.width()
+            local_y = overlay.rect.top() + float(norm_y) * overlay.rect.height()
+            current = grid_overlay_point_to_output(overlay, local_x, local_y)
+            if current is None:
+                return []
+            dx = current[0] - session["start_output"][0]
+            dy = current[1] - session["start_output"][1]
+            ndx, ndy = grid_overlay_normalized_delta(overlay, dx, dy)
+            latest = [list(point) for point in session["points"]]
+            point = latest[session["index"]]
+            point[0] += ndx
+            point[1] += ndy
+            session["latest"] = latest
+            return [[float(p[0]), float(p[1])] for p in latest]
+        except Exception:
+            return []
+
+    @Slot()
+    def cancelGridControlDrag(self) -> None:
+        self._grid_drag = None
 
     @Property("QVariantList", notify=textPanelChanged)
     def selectedGridControlPoints(self) -> list[list[float]]:
@@ -7707,6 +7838,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return True
 
     def _reset_bubble_edit(self) -> None:
+        self._reset_grid_drag()
         had_drag = self._bubble_drag is not None
         had_rotation = self._bubble_rotation is not None
         had_focus = bool(self._bubble_focus or self._bubble_anchor_selection)
@@ -10318,6 +10450,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     def _set_selection(self, ids: set[int]) -> None:
         self._reset_bubble_edit()
+        self._reset_grid_drag()
         self._selected = set(ids)
         self._selected_transform_index = -1
         for blk in self.current_blocks():
@@ -11677,34 +11810,68 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _squeezed_rect(self, blk: BlockRecord) -> list[float]:
         text = self._block_plain_text(blk)
         lines = text.split("\n") or [""]
-        font = QFont(blk.font_family or "Microsoft YaHei UI")
-        font.setPixelSize(max(4, int(round(blk.font_size))))
-        font.setBold(blk.font_weight >= 600)
-        font.setItalic(bool(blk.italic))
         from PySide6.QtGui import QGuiApplication
 
-        if QGuiApplication.instance() is None:
-            fm = None
-            char_w = blk.font_size * 0.8
-            line_h = blk.font_size * 1.2
-        else:
-            fm = QFontMetricsF(font)
-            char_w = 0.0
-            line_h = 0.0
-        if blk.vertical:
-            col_w = max(1.0, blk.font_size * max(1.0, blk.line_spacing))
-            needed_w = max(1, len(lines)) * col_w
-            max_chars = max(1, max(len(line) for line in lines))
-            needed_h = max_chars * blk.font_size * max(0.5, blk.letter_spacing)
-        else:
-            if fm is not None:
-                needed_w = max(1.0, max(fm.horizontalAdvance(line) for line in lines))
-                needed_h = max(1, len(lines)) * max(1.0, fm.height()) * max(1.0, blk.line_spacing)
+        needed_w = needed_h = None
+        if QGuiApplication.instance() is not None:
+            try:
+                from .block_text_renderer import (
+                    block_effect_padding,
+                    measure_block_layout,
+                )
+
+                measure = measure_block_layout(
+                    blk,
+                    QRectF(0.0, 0.0, 1e7, 1e7),
+                    max(4.0, float(blk.font_size)),
+                    flow_profile=None,
+                )
+                if measure.width > 0.0 and measure.height > 0.0:
+                    pad = max(0.0, float(block_effect_padding(blk)))
+                    needed_w = float(measure.width) + 2.0 * pad
+                    needed_h = float(measure.height) + 2.0 * pad
+            except Exception:
+                needed_w = needed_h = None
+        if needed_w is None or needed_h is None:
+            font = QFont(blk.font_family or "Microsoft YaHei UI")
+            font.setPixelSize(max(4, int(round(blk.font_size))))
+            font.setBold(blk.font_weight >= 600)
+            font.setItalic(bool(blk.italic))
+            if QGuiApplication.instance() is None:
+                fm = None
+                char_w = blk.font_size * 0.8
+                line_h = blk.font_size * 1.2
             else:
-                needed_w = max(1.0, max(len(line) for line in lines) * char_w)
-                needed_h = max(1, len(lines)) * line_h * max(1.0, blk.line_spacing)
-        needed_w = float(max(8, round(needed_w + 6)))
-        needed_h = float(max(8, round(needed_h + 6)))
+                fm = QFontMetricsF(font)
+                char_w = 0.0
+                line_h = 0.0
+            if blk.vertical:
+                col_w = max(1.0, blk.font_size * max(1.0, blk.line_spacing))
+                needed_w = max(1, len(lines)) * col_w
+                max_chars = max(1, max(len(line) for line in lines))
+                needed_h = (
+                    max_chars * blk.font_size * max(0.5, blk.letter_spacing)
+                )
+            elif fm is not None:
+                needed_w = max(
+                    1.0, max(fm.horizontalAdvance(line) for line in lines)
+                )
+                needed_h = (
+                    max(1, len(lines))
+                    * max(1.0, fm.height())
+                    * max(1.0, blk.line_spacing)
+                )
+            else:
+                needed_w = max(
+                    1.0, max(len(line) for line in lines) * char_w
+                )
+                needed_h = (
+                    max(1, len(lines)) * line_h * max(1.0, blk.line_spacing)
+                )
+            needed_w += 6.0
+            needed_h += 6.0
+        needed_w = float(max(8, int(math.ceil(needed_w))))
+        needed_h = float(max(8, int(math.ceil(needed_h))))
         x1, y1, x2, y2 = blk.xyxy
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         nx1 = cx - needed_w / 2.0

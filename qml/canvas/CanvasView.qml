@@ -72,6 +72,7 @@ Rectangle {
     readonly property real bubbleCurveHitTolerance: Theme.space2
     property real bubbleMenuPageX: 0.0
     property real bubbleMenuPageY: 0.0
+    property var rotationStemFreeze: null
     property bool contextMenuPressHandled: false
     readonly property string alignAxis: MainWindow.alignAxis
     readonly property real alignTarget: MainWindow.alignTarget
@@ -141,8 +142,14 @@ Rectangle {
     property real inlineEditBlockY: 0.0
     property real inlineEditBlockW: 0.0
     property real inlineEditBlockH: 0.0
-    readonly property var gridDisplayPoints: root.gridDragIndex >= 0
-        ? root.gridPreviewPoints : MainWindow.selectedGridControlPoints
+    readonly property var gridDisplayPoints: {
+        root.gridRefreshToken
+        root.gridDragIndex
+        root.gridPreviewPoints
+        if (root.gridDragIndex >= 0 && root.gridPreviewPoints.length > 0)
+            return MainWindow.gridDisplayPointsForPoints(root.gridPreviewPoints)
+        return MainWindow.selectedGridDisplayPoints
+    }
     readonly property var gridMeshLines: {
         root.gridRefreshToken
         root.gridDragIndex
@@ -1088,8 +1095,11 @@ Rectangle {
                 required property int index
                 readonly property var displayPoint: {
                     root.gridRefreshToken
-                    if (root.gridDragIndex >= 0 && root.gridPreviewPoints.length > index)
-                        return root.gridPreviewPoints[index]
+                    root.gridDragIndex
+                    root.gridPreviewPoints
+                    const points = root.gridDisplayPoints
+                    if (points && index < points.length)
+                        return points[index]
                     return modelData
                 }
                 readonly property var screenPos: {
@@ -1120,9 +1130,9 @@ Rectangle {
                             root.finishGridDrag(false)
                             return
                         }
-                        if (!root.beginGridDrag(gridHandle.index))
-                            return
                         const p = gridHandle.mapToItem(gridEditOverlay, mouse.x, mouse.y)
+                        if (!root.beginGridDrag(gridHandle.index, p.x, p.y))
+                            return
                         root.updateGridDrag(p.x, p.y)
                     }
                     onPositionChanged: function(mouse) {
@@ -1492,39 +1502,43 @@ Rectangle {
         Item {
             id: bubbleRotationGroup
             objectName: "bubbleRotationGroup"
-            visible: bubbleEditOverlay.edit !== null
-                     && bubbleEditOverlay.edit.rotationBase !== undefined
             readonly property var edit: bubbleEditOverlay.edit
-            readonly property var basePage: edit && edit.rotationBase
-                ? edit.rotationBase : null
-            readonly property var baseScreen: {
+            readonly property var stem: {
                 root.gridRefreshToken
                 root.zoom
                 root.panX
                 root.panY
+                root.width
+                root.height
                 root.draggingBlock
                 root.dragMoved
                 root.dragDx
                 root.dragDy
-                bubbleRotationGroup.edit
-                return root.bubbleScreenPoint(bubbleRotationGroup.basePage)
+                root.rotationStemFreeze
+                bubbleEditOverlay.edit
+                if (bubbleEditOverlay.edit)
+                    bubbleEditOverlay.edit.angle
+                return root.bubbleRotationStemScreen()
             }
-            readonly property real angleDeg: edit ? Number(edit.angle) : 0.0
-            readonly property real radians: angleDeg * Math.PI / 180.0
-            readonly property real tipX: baseScreen[0] + Math.sin(radians) * root.bubbleStemLength
-            readonly property real tipY: baseScreen[1] - Math.cos(radians) * root.bubbleStemLength
+            readonly property real baseX: stem && stem.length >= 4 ? stem[0] : 0.0
+            readonly property real baseY: stem && stem.length >= 4 ? stem[1] : 0.0
+            readonly property real tipX: stem && stem.length >= 4 ? stem[2] : 0.0
+            readonly property real tipY: stem && stem.length >= 4 ? stem[3] : 0.0
+            visible: bubbleEditOverlay.edit !== null
+                     && bubbleEditOverlay.edit.rotationBase !== undefined
+                     && stem !== null && stem.length >= 4
 
             Rectangle {
                 id: bubbleRotationStem
                 objectName: "bubbleRotationStem"
-                x: bubbleRotationGroup.baseScreen[0]
-                y: bubbleRotationGroup.baseScreen[1] - height / 2
+                x: bubbleRotationGroup.baseX
+                y: bubbleRotationGroup.baseY - height / 2
                 width: root.bubbleStemLength
                 height: root.bubbleLinkWidth
                 transformOrigin: Item.Left
                 rotation: Math.atan2(
-                    bubbleRotationGroup.tipY - bubbleRotationGroup.baseScreen[1],
-                    bubbleRotationGroup.tipX - bubbleRotationGroup.baseScreen[0])
+                    bubbleRotationGroup.tipY - bubbleRotationGroup.baseY,
+                    bubbleRotationGroup.tipX - bubbleRotationGroup.baseX)
                     * 180.0 / Math.PI
                 color: Theme.withAlpha(Theme.accentDetect, 0.63)
                 antialiasing: true
@@ -1565,6 +1579,7 @@ Rectangle {
                                 MainWindow.clickBlock(bubbleEditOverlay.edit.blockId, true)
                             return
                         }
+                        root.freezeRotationStem()
                         const p = rotationArea.mapToItem(bubbleEditOverlay, mouse.x, mouse.y)
                         const page = root.bubblePagePoint(p.x, p.y)
                         MainWindow.bubbleEditRotationPress(page[0], page[1])
@@ -1578,10 +1593,14 @@ Rectangle {
                     }
                     onReleased: function(mouse) {
                         mouse.accepted = true
+                        root.rotationStemFreeze = null
                         if (mouse.button === Qt.LeftButton)
                             MainWindow.bubbleEditRotationRelease()
                     }
-                    onCanceled: MainWindow.bubbleEditCancel()
+                    onCanceled: {
+                        root.rotationStemFreeze = null
+                        MainWindow.bubbleEditCancel()
+                    }
                 }
             }
         }
@@ -1963,19 +1982,370 @@ Rectangle {
             if (edit.outVisible && edit.outVisible[i] && near(edit.outHandles[i]))
                 return true
         }
-        const base = edit.rotationBase
-        if (base && base.length >= 2) {
-            const s = root.bubbleEditScreenPoint(base)
-            const rad = Number(edit.angle) * Math.PI / 180.0
-            const tipX = s[0] + Math.sin(rad) * root.bubbleStemLength
-            const tipY = s[1] - Math.cos(rad) * root.bubbleStemLength
-            const dx = screenX - tipX
-            const dy = screenY - tipY
+        const stem = root.bubbleRotationStemScreen()
+        if (stem && stem.length >= 4) {
+            const dx = screenX - stem[2]
+            const dy = screenY - stem[3]
             const radius = root.bubbleRotationSize / 2 + Theme.space1
             if (dx * dx + dy * dy <= radius * radius)
                 return true
         }
         return false
+    }
+
+    function bubbleOutlinePolygonScreen() {
+        const edit = root.bubbleEditData
+        if (!edit || edit.nodeCount < 3)
+            return []
+        const count = edit.nodeCount
+        const samples = 8
+        const polygon = []
+        for (let i = 0; i < count; ++i) {
+            const next = (i + 1) % count
+            const p0 = edit.anchors[i]
+            const p1 = edit.outHandles[i]
+            const p2 = edit.inHandles[next]
+            const p3 = edit.anchors[next]
+            if (!p0 || !p1 || !p2 || !p3)
+                continue
+            for (let step = 0; step < samples; ++step) {
+                const t = step / samples
+                const mt = 1.0 - t
+                const x = mt * mt * mt * p0[0]
+                    + 3.0 * mt * mt * t * p1[0]
+                    + 3.0 * mt * t * t * p2[0]
+                    + t * t * t * p3[0]
+                const y = mt * mt * mt * p0[1]
+                    + 3.0 * mt * mt * t * p1[1]
+                    + 3.0 * mt * t * t * p2[1]
+                    + t * t * t * p3[1]
+                const screen = root.bubbleScreenPoint([x, y])
+                polygon.push([screen[0], screen[1]])
+            }
+        }
+        return polygon
+    }
+
+    function pointInPolygon(x, y, polygon) {
+        if (!polygon || polygon.length < 3)
+            return false
+        let inside = false
+        for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+            const xi = polygon[i][0]
+            const yi = polygon[i][1]
+            const xj = polygon[j][0]
+            const yj = polygon[j][1]
+            if (((yi > y) !== (yj > y))
+                    && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+                inside = !inside
+            }
+        }
+        return inside
+    }
+
+    function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+        function cross(ox, oy, px, py, qx, qy) {
+            return (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+        }
+        const d1 = cross(ax, ay, bx, by, cx, cy)
+        const d2 = cross(ax, ay, bx, by, dx, dy)
+        const d3 = cross(cx, cy, dx, dy, ax, ay)
+        const d4 = cross(cx, cy, dx, dy, bx, by)
+        if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0))
+                && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+            return true
+        }
+        const eps = 1e-9
+        if (Math.abs(d1) <= eps && Math.min(ax, bx) - eps <= cx
+                && cx <= Math.max(ax, bx) + eps
+                && Math.min(ay, by) - eps <= cy
+                && cy <= Math.max(ay, by) + eps)
+            return true
+        if (Math.abs(d2) <= eps && Math.min(ax, bx) - eps <= dx
+                && dx <= Math.max(ax, bx) + eps
+                && Math.min(ay, by) - eps <= dy
+                && dy <= Math.max(ay, by) + eps)
+            return true
+        if (Math.abs(d3) <= eps && Math.min(cx, dx) - eps <= ax
+                && ax <= Math.max(cx, dx) + eps
+                && Math.min(cy, dy) - eps <= ay
+                && ay <= Math.max(cy, dy) + eps)
+            return true
+        if (Math.abs(d4) <= eps && Math.min(cx, dx) - eps <= bx
+                && bx <= Math.max(cx, dx) + eps
+                && Math.min(cy, dy) - eps <= by
+                && by <= Math.max(cy, dy) + eps)
+            return true
+        return false
+    }
+
+    function segmentIntersectsPolygon(ax, ay, bx, by, polygon) {
+        for (let i = 0; i < polygon.length; ++i) {
+            const a = polygon[i]
+            const b = polygon[(i + 1) % polygon.length]
+            if (root.segmentsIntersect(
+                    ax, ay, bx, by, a[0], a[1], b[0], b[1])) {
+                return true
+            }
+        }
+        return false
+    }
+
+    function segmentRectInterval(ax, ay, bx, by, rect) {
+        const dx = bx - ax
+        const dy = by - ay
+        let entry = 0.0
+        let exit = 1.0
+        const bounds = [
+            [ax, dx, rect[0], rect[0] + rect[2]],
+            [ay, dy, rect[1], rect[1] + rect[3]]
+        ]
+        for (let i = 0; i < bounds.length; ++i) {
+            const origin = bounds[i][0]
+            const delta = bounds[i][1]
+            const lower = bounds[i][2]
+            const upper = bounds[i][3]
+            if (Math.abs(delta) < 1e-9) {
+                if (origin < lower || origin > upper)
+                    return null
+                continue
+            }
+            let near = (lower - origin) / delta
+            let far = (upper - origin) / delta
+            if (near > far) {
+                const swap = near
+                near = far
+                far = swap
+            }
+            entry = Math.max(entry, near)
+            exit = Math.min(exit, far)
+            if (entry > exit)
+                return null
+        }
+        return [entry, exit]
+    }
+
+    function bubbleOccupiedRects() {
+        const edit = root.bubbleEditData
+        if (!edit)
+            return []
+        const rects = []
+        const anchorSize = root.bubbleAnchorSize
+        const tangentSize = root.bubbleTangentSize
+        for (let i = 0; i < edit.nodeCount; ++i) {
+            const anchor = root.bubbleScreenPoint(edit.anchors[i])
+            rects.push([
+                anchor[0] - anchorSize / 2, anchor[1] - anchorSize / 2,
+                anchorSize, anchorSize
+            ])
+            if (edit.inVisible && edit.inVisible[i]) {
+                const p = root.bubbleScreenPoint(edit.inHandles[i])
+                rects.push([
+                    p[0] - tangentSize / 2, p[1] - tangentSize / 2,
+                    tangentSize, tangentSize
+                ])
+            }
+            if (edit.outVisible && edit.outVisible[i]) {
+                const p = root.bubbleScreenPoint(edit.outHandles[i])
+                rects.push([
+                    p[0] - tangentSize / 2, p[1] - tangentSize / 2,
+                    tangentSize, tangentSize
+                ])
+            }
+        }
+        return rects
+    }
+
+    function rectsOverlap(a, b) {
+        return a[0] < b[0] + b[2] && a[0] + a[2] > b[0]
+            && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+    }
+
+    function bubbleStemCandidateValid(base, tip, polygon, viewport, occupied) {
+        const half = root.bubbleRotationSize / 2.0
+        if (tip[0] < viewport[0] + half || tip[0] > viewport[0] + viewport[2] - half
+                || tip[1] < viewport[1] + half || tip[1] > viewport[1] + viewport[3] - half) {
+            return false
+        }
+        const grip = [tip[0] - half, tip[1] - half, half * 2.0, half * 2.0]
+        const gripProbes = [
+            [tip[0], tip[1]],
+            [grip[0], grip[1]],
+            [grip[0] + grip[2], grip[1]],
+            [grip[0], grip[1] + grip[3]],
+            [grip[0] + grip[2], grip[1] + grip[3]]
+        ]
+        for (let i = 0; i < gripProbes.length; ++i) {
+            if (root.pointInPolygon(gripProbes[i][0], gripProbes[i][1], polygon))
+                return false
+        }
+        for (let i = 0; i < occupied.length; ++i) {
+            if (root.rectsOverlap(grip, occupied[i]))
+                return false
+        }
+        const dx = tip[0] - base[0]
+        const dy = tip[1] - base[1]
+        const length = Math.hypot(dx, dy)
+        if (length <= 1e-6)
+            return false
+        const gap = 0.5
+        const sx = base[0] + dx * gap / length
+        const sy = base[1] + dy * gap / length
+        if (root.segmentIntersectsPolygon(sx, sy, tip[0], tip[1], polygon))
+            return false
+        if (root.pointInPolygon((sx + tip[0]) / 2, (sy + tip[1]) / 2, polygon))
+            return false
+        return true
+    }
+
+    function bubbleRotationStemScreen() {
+        const edit = root.bubbleEditData
+        if (!edit || edit.nodeCount < 3)
+            return null
+        const geo = root.selectedBlockGeometry()
+        if (!geo)
+            return null
+        const angle = Number(edit.angle) || 0.0
+        const centerPage = [geo.x + geo.w / 2, geo.y + geo.h / 2]
+        if (edit.rotating && root.rotationStemFreeze
+                && root.rotationStemFreeze.length >= 4) {
+            const local = root.rotationStemFreeze
+            const basePage = root.rotateCanvasPoint(
+                local[0], local[1], centerPage[0], centerPage[1], angle)
+            const tipPage = root.rotateCanvasPoint(
+                local[2], local[3], centerPage[0], centerPage[1], angle)
+            const baseScreen = root.bubbleScreenPoint(basePage)
+            const tipScreen = root.bubbleScreenPoint(tipPage)
+            return [baseScreen[0], baseScreen[1], tipScreen[0], tipScreen[1]]
+        }
+        const viewport = [0.0, 0.0, root.width, root.height]
+        if (viewport[2] <= 0 || viewport[3] <= 0)
+            return null
+        const polygon = root.bubbleOutlinePolygonScreen()
+        if (polygon.length < 3)
+            return null
+        const stemLength = root.bubbleStemLength
+        let minX = Infinity, maxX = -Infinity
+        let minY = Infinity, maxY = -Infinity
+        for (let i = 0; i < polygon.length; ++i) {
+            minX = Math.min(minX, polygon[i][0])
+            maxX = Math.max(maxX, polygon[i][0])
+            minY = Math.min(minY, polygon[i][1])
+            maxY = Math.max(maxY, polygon[i][1])
+        }
+        if (maxX < -stemLength || minX > viewport[2] + stemLength
+                || maxY < -stemLength || minY > viewport[3] + stemLength) {
+            return null
+        }
+        if (root.pointInPolygon(viewport[0], viewport[1], polygon)
+                && root.pointInPolygon(viewport[0] + viewport[2], viewport[1], polygon)
+                && root.pointInPolygon(viewport[0], viewport[1] + viewport[3], polygon)
+                && root.pointInPolygon(viewport[0] + viewport[2], viewport[1] + viewport[3], polygon)) {
+            return null
+        }
+        const centerScreen = root.bubbleScreenPoint(centerPage)
+        const upright = []
+        for (let i = 0; i < polygon.length; ++i) {
+            upright.push(root.rotateCanvasPoint(
+                polygon[i][0], polygon[i][1],
+                centerScreen[0], centerScreen[1], -angle))
+        }
+        let upMinX = Infinity, upMaxX = -Infinity, upMinY = Infinity
+        for (let i = 0; i < upright.length; ++i) {
+            upMinX = Math.min(upMinX, upright[i][0])
+            upMaxX = Math.max(upMaxX, upright[i][0])
+            upMinY = Math.min(upMinY, upright[i][1])
+        }
+        const centerX = (upMinX + upMaxX) / 2.0
+        let topY = Infinity
+        for (let i = 0; i < upright.length; ++i) {
+            const a = upright[i]
+            const b = upright[(i + 1) % upright.length]
+            if (Math.abs(a[0] - centerX) < 1e-9)
+                topY = Math.min(topY, a[1])
+            if ((a[0] - centerX) * (b[0] - centerX) <= 0
+                    && Math.abs(b[0] - a[0]) > 1e-12) {
+                const fraction = (centerX - a[0]) / (b[0] - a[0])
+                if (fraction >= -1e-9 && fraction <= 1.0 + 1e-9) {
+                    topY = Math.min(topY, a[1] + (b[1] - a[1]) * fraction)
+                }
+            }
+        }
+        const candidates = []
+        if (Number.isFinite(topY) && topY > upMinY - 1e-6) {
+            const base = root.rotateCanvasPoint(
+                centerX, topY, centerScreen[0], centerScreen[1], angle)
+            const tip = root.rotateCanvasPoint(
+                centerX, topY - stemLength,
+                centerScreen[0], centerScreen[1], angle)
+            candidates.push([base[0], base[1], tip[0], tip[1]])
+        }
+        const radius = root.bubbleRotationSize / 2.0
+        const usable = [
+            viewport[0] + radius, viewport[1] + radius,
+            viewport[2] - radius * 2.0, viewport[3] - radius * 2.0
+        ]
+        if (usable[2] > 0 && usable[3] > 0) {
+            for (let i = 0; i < polygon.length; ++i) {
+                const a = polygon[i]
+                const b = polygon[(i + 1) % polygon.length]
+                const dx = b[0] - a[0]
+                const dy = b[1] - a[1]
+                const length = Math.hypot(dx, dy)
+                if (length <= 1e-9)
+                    continue
+                const nx = dy * stemLength / length
+                const ny = -dx * stemLength / length
+                const signs = [1.0, -1.0]
+                const fractions = [0.5, 0.25, 0.75]
+                for (let s = 0; s < signs.length; ++s) {
+                    const ox = nx * signs[s]
+                    const oy = ny * signs[s]
+                    const interval = root.segmentRectInterval(
+                        a[0] + ox, a[1] + oy,
+                        b[0] + ox, b[1] + oy, usable)
+                    if (!interval)
+                        continue
+                    for (let f = 0; f < fractions.length; ++f) {
+                        const t = interval[0]
+                            + (interval[1] - interval[0]) * fractions[f]
+                        const base = [a[0] + dx * t, a[1] + dy * t]
+                        candidates.push([
+                            base[0], base[1],
+                            base[0] + ox, base[1] + oy
+                        ])
+                    }
+                }
+            }
+        }
+        const occupied = root.bubbleOccupiedRects()
+        for (let i = 0; i < candidates.length; ++i) {
+            const candidate = candidates[i]
+            const base = [candidate[0], candidate[1]]
+            const tip = [candidate[2], candidate[3]]
+            if (root.bubbleStemCandidateValid(
+                    base, tip, polygon, viewport, occupied)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    function freezeRotationStem() {
+        const stem = root.bubbleRotationStemScreen()
+        const geo = root.selectedBlockGeometry()
+        if (!stem || stem.length < 4 || !geo) {
+            root.rotationStemFreeze = null
+            return
+        }
+        const basePage = root.bubblePagePoint(stem[0], stem[1])
+        const tipPage = root.bubblePagePoint(stem[2], stem[3])
+        const angle = root.bubbleEditData ? Number(root.bubbleEditData.angle) || 0.0 : 0.0
+        const cx = geo.x + geo.w / 2.0
+        const cy = geo.y + geo.h / 2.0
+        const localBase = root.rotateCanvasPoint(basePage[0], basePage[1], cx, cy, -angle)
+        const localTip = root.rotateCanvasPoint(tipPage[0], tipPage[1], cx, cy, -angle)
+        root.rotationStemFreeze = [localBase[0], localBase[1], localTip[0], localTip[1]]
     }
 
     function openBubbleContextMenu(screenX, screenY) {
@@ -2070,9 +2440,29 @@ Rectangle {
         return [root.panX + rotated[0] * root.zoom, root.panY + rotated[1] * root.zoom]
     }
 
-    function beginGridDrag(index) {
+    function gridLocalNormalized(screenX, screenY) {
+        const geo = root.selectedBlockGeometry()
+        if (!geo)
+            return null
+        const pageX = (screenX - root.panX) / Math.max(0.0001, root.zoom)
+        const pageY = (screenY - root.panY) / Math.max(0.0001, root.zoom)
+        const cx = geo.x + geo.w / 2
+        const cy = geo.y + geo.h / 2
+        const unrotated = root.rotateCanvasPoint(pageX, pageY, cx, cy, -geo.angle)
+        return [
+            (unrotated[0] - geo.x) / Math.max(1, geo.w),
+            (unrotated[1] - geo.y) / Math.max(1, geo.h)
+        ]
+    }
+
+    function beginGridDrag(index, screenX, screenY) {
         const points = MainWindow.selectedGridControlPoints
         if (!points || index < 0 || index >= points.length)
+            return false
+        const norm = root.gridLocalNormalized(screenX, screenY)
+        if (!norm)
+            return false
+        if (!MainWindow.beginGridControlDrag(index, norm[0], norm[1]))
             return false
         const copy = []
         for (let i = 0; i < points.length; ++i)
@@ -2085,21 +2475,13 @@ Rectangle {
     function updateGridDrag(screenX, screenY) {
         if (root.gridDragIndex < 0)
             return
-        const geo = root.selectedBlockGeometry()
-        if (!geo)
+        const norm = root.gridLocalNormalized(screenX, screenY)
+        if (!norm)
             return
-        const pageX = (screenX - root.panX) / Math.max(0.0001, root.zoom)
-        const pageY = (screenY - root.panY) / Math.max(0.0001, root.zoom)
-        const cx = geo.x + geo.w / 2
-        const cy = geo.y + geo.h / 2
-        const unrotated = root.rotateCanvasPoint(pageX, pageY, cx, cy, -geo.angle)
-        let nx = (unrotated[0] - geo.x) / Math.max(1, geo.w)
-        let ny = (unrotated[1] - geo.y) / Math.max(1, geo.h)
-        nx = Math.max(-2, Math.min(3, nx))
-        ny = Math.max(-2, Math.min(3, ny))
-        const points = root.gridPreviewPoints.slice()
-        points[root.gridDragIndex] = [nx, ny]
-        root.gridPreviewPoints = points
+        const preview = MainWindow.updateGridControlDrag(norm[0], norm[1])
+        if (!preview || preview.length === 0)
+            return
+        root.gridPreviewPoints = preview
     }
 
     function finishGridDrag(commit) {
@@ -2108,6 +2490,7 @@ Rectangle {
         const points = root.gridPreviewPoints
         root.gridDragIndex = -1
         root.gridPreviewPoints = []
+        MainWindow.cancelGridControlDrag()
         if (commit && points.length > 0)
             MainWindow.setSelectedGridControlPoints(points)
     }

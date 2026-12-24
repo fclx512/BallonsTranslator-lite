@@ -480,5 +480,153 @@ class QmlRendererParityTest(unittest.TestCase):
         self.assertEqual([atom.text for atom in enabled], ["fi"])
 
 
+    # ── item 6: transform stacks and Grid overlay composition ────────────
+
+    def test_transform_stack_forward_inverse_roundtrip(self):
+        from types import SimpleNamespace
+
+        from utils.fontformat import (
+            GridTextTransform,
+            ProjectiveTextTransform,
+            TextTransformStack,
+        )
+        from ui_qml.block_format_transform import compile_block_transform
+
+        grid = GridTextTransform(2, 2, "catmull_rom").normalized()
+        points = list(grid.control_points)
+        points[4] = (0.62, 0.38)
+        stack = TextTransformStack(
+            (
+                ProjectiveTextTransform(1.1, 0.9, 4.0),
+                grid.with_control_points(points),
+                ProjectiveTextTransform(rotation_y=30.0, perspective=0.25),
+            )
+        )
+        source_x = np.asarray([40.0, 180.0, 350.0])
+        source_y = np.asarray([30.0, 80.0, 170.0])
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                blk = SimpleNamespace(
+                    text_transform=stack, vertical=vertical
+                )
+                mapper = compile_block_transform(
+                    blk, QRectF(10.0, 20.0, 420.0, 160.0)
+                )
+                self.assertIsNotNone(mapper)
+                visual_x, visual_y = mapper.forward_arrays(
+                    source_x, source_y
+                )
+                restored_x, restored_y, valid = mapper.inverse_arrays(
+                    visual_x, visual_y
+                )
+                self.assertTrue(bool(valid.all()))
+                np.testing.assert_allclose(
+                    restored_x, source_x, atol=2e-2
+                )
+                np.testing.assert_allclose(
+                    restored_y, source_y, atol=2e-2
+                )
+
+    def test_grid_overlay_composes_prefix_and_suffix_stages(self):
+        from types import SimpleNamespace
+
+        from utils.fontformat import (
+            GridTextTransform,
+            SineTextTransform,
+            TextTransformStack,
+        )
+        from ui_qml.block_format_transform import (
+            compile_grid_overlay,
+            grid_mesh_polylines,
+            grid_overlay_display_points,
+            grid_overlay_mesh,
+            grid_overlay_normalized_delta,
+            grid_overlay_point_to_output,
+        )
+
+        rect = QRectF(0.0, 0.0, 200.0, 120.0)
+        grid = GridTextTransform(1, 1).normalized()
+        points = ((0.12, 0.02), (0.86, 0.12), (0.14, 0.9), (0.9, 0.98))
+        grid = grid.with_control_points(points)
+        prefix = SineTextTransform(
+            frequency_x=0, frequency_y=2, amplitude_y=0.08
+        )
+        suffix = SineTextTransform(
+            frequency_x=2, frequency_y=0, amplitude_x=0.06
+        )
+        blk = SimpleNamespace(
+            vertical=False,
+            text_transform=TextTransformStack((prefix, grid, suffix)),
+        )
+        overlay = compile_grid_overlay(blk, rect, 1)
+        self.assertIsNotNone(overlay)
+        self.assertTrue(overlay.target_compiled)
+        self.assertEqual(len(overlay.prefix_stages), 1)
+        self.assertEqual(len(overlay.suffix_stages), 1)
+        display = grid_overlay_display_points(overlay)
+        self.assertEqual(len(display), 4)
+        width = overlay.target_logical.width()
+        height = overlay.target_logical.height()
+        for actual, control in zip(display, overlay.transform.control_points):
+            local_x = overlay.target_logical.left() + control[0] * width
+            local_y = overlay.target_logical.top() + control[1] * height
+            fx, fy = overlay.suffix_stages[0].forward_arrays(
+                np.asarray([local_x]), np.asarray([local_y])
+            )
+            self.assertAlmostEqual(actual[0], float(fx[0]) / rect.width(), 5)
+            self.assertAlmostEqual(actual[1], float(fy[0]) / rect.height(), 5)
+        mesh = grid_overlay_mesh(overlay)
+        raw_mesh = grid_mesh_polylines(overlay.transform)
+        self.assertEqual(len(mesh), 4)
+        self.assertNotEqual(mesh[0][0], raw_mesh[0][0])
+        # Dragging maps visual coordinates back through suffix stages.
+        source = (80.0, 60.0)
+        visual_x, visual_y = overlay.compiled.forward_arrays(
+            np.asarray([source[0]]), np.asarray([source[1]])
+        )
+        output = grid_overlay_point_to_output(
+            overlay, float(visual_x[0]), float(visual_y[0])
+        )
+        self.assertIsNotNone(output)
+        back_x, back_y = overlay.suffix_stages[0].forward_arrays(
+            np.asarray([output[0]]), np.asarray([output[1]])
+        )
+        self.assertAlmostEqual(float(back_x[0]), float(visual_x[0]), 4)
+        self.assertAlmostEqual(float(back_y[0]), float(visual_y[0]), 4)
+        dx, dy = grid_overlay_normalized_delta(overlay, 10.0, -6.0)
+        self.assertAlmostEqual(dx, 10.0 / width, 9)
+        self.assertAlmostEqual(dy, -6.0 / height, 9)
+
+        # A neutral selected Grid still composes prefix/suffix stages.
+        neutral = SimpleNamespace(
+            vertical=False,
+            text_transform=TextTransformStack(
+                (
+                    prefix,
+                    GridTextTransform(1, 1),
+                    suffix,
+                )
+            ),
+        )
+        neutral_overlay = compile_grid_overlay(neutral, rect, 1)
+        self.assertIsNotNone(neutral_overlay)
+        self.assertFalse(neutral_overlay.target_compiled)
+        visual_x, visual_y = neutral_overlay.compiled.forward_arrays(
+            np.asarray([source[0]]), np.asarray([source[1]])
+        )
+        output = grid_overlay_point_to_output(
+            neutral_overlay, float(visual_x[0]), float(visual_y[0])
+        )
+        self.assertIsNotNone(output)
+        back_x, back_y = neutral_overlay.suffix_stages[0].forward_arrays(
+            np.asarray([output[0]]), np.asarray([output[1]])
+        )
+        self.assertAlmostEqual(float(back_x[0]), float(visual_x[0]), 4)
+        self.assertAlmostEqual(float(back_y[0]), float(visual_y[0]), 4)
+        neutral_display = grid_overlay_display_points(neutral_overlay)
+        self.assertEqual(len(neutral_display), 4)
+        self.assertNotEqual(neutral_display, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+
+
 if __name__ == "__main__":
     unittest.main()

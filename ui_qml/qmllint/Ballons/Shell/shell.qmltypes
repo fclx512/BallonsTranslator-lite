@@ -108,6 +108,7 @@ Module {
         Property { name: "selectedTransformIndex"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedGridTransformIndex"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedGridMeshLines"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedGridDisplayPoints"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedGridControlPoints"; type: "QVariantList"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBubbleEnabled"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBubblePayload"; type: "QVariant"; isReadonly: true; notify: "textPanelChanged" }
@@ -863,6 +864,25 @@ Module {
             type: "QVariantList"
             Parameter { name: "arg0"; type: "QVariantList" }
         }
+        Method {
+            name: "gridDisplayPointsForPoints"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
+            name: "beginGridControlDrag"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+        }
+        Method {
+            name: "updateGridControlDrag"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method { name: "cancelGridControlDrag" }
         Method {
             name: "setSelectedGridControlPoints"
             type: "bool"

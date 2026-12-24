@@ -118,6 +118,9 @@ class _Stage:
     def inverse_arrays(self, x: np.ndarray, y: np.ndarray):
         raise NotImplementedError
 
+    def forward_arrays(self, x: np.ndarray, y: np.ndarray):
+        raise NotImplementedError
+
     def visual_bounds(self, rect: QRectF) -> QRectF:
         raise NotImplementedError
 
@@ -138,6 +141,20 @@ class _MatrixStage(_Stage):
         sy = (m.m12() * x + m.m22() * y + m.m32()) / safe
         valid &= np.isfinite(sx) & np.isfinite(sy)
         return sx, sy, valid
+
+    def forward_arrays(self, x: np.ndarray, y: np.ndarray):
+        sx = np.asarray(x, dtype=np.float64)
+        sy = np.asarray(y, dtype=np.float64)
+        m = self.matrix
+        denominator = m.m13() * sx + m.m23() * sy + m.m33()
+        valid = np.isfinite(denominator) & (np.abs(denominator) > 1e-12)
+        safe = np.where(valid, denominator, 1.0)
+        vx = (m.m11() * sx + m.m21() * sy + m.m31()) / safe
+        vy = (m.m12() * sx + m.m22() * sy + m.m32()) / safe
+        valid &= np.isfinite(vx) & np.isfinite(vy)
+        vx = np.where(valid, vx, np.nan)
+        vy = np.where(valid, vy, np.nan)
+        return vx, vy
 
     def visual_bounds(self, rect: QRectF) -> QRectF:
         return _map_rect(rect, self.matrix)
@@ -228,7 +245,11 @@ class _BendStage(_Stage):
         else:
             vx = self.center.x() + mapped_flow
             vy = self.center.y() + mapped_cross
-        return vx + self.translation.x(), vy + self.translation.y()
+        return vx, vy
+
+    def forward_arrays(self, x: np.ndarray, y: np.ndarray):
+        fx, fy = self._raw_forward_arrays(x, y)
+        return fx + self.translation.x(), fy + self.translation.y()
 
     def inverse_arrays(self, x: np.ndarray, y: np.ndarray):
         visual_x = np.asarray(x, dtype=np.float64)
@@ -319,6 +340,13 @@ class _SineStage(_Stage):
         sx = visual_x - self._horizontal_offset(visual_y)
         sy = visual_y - self._vertical_offset(sx)
         return sx, sy, np.isfinite(sx) & np.isfinite(sy)
+
+    def forward_arrays(self, x: np.ndarray, y: np.ndarray):
+        source_x = np.asarray(x, dtype=np.float64)
+        source_y = np.asarray(y, dtype=np.float64)
+        mapped_y = source_y + self._vertical_offset(source_x)
+        mapped_x = source_x + self._horizontal_offset(mapped_y)
+        return mapped_x, mapped_y
 
     def visual_bounds(self, rect: QRectF) -> QRectF:
         return QRectF(rect).adjusted(
@@ -454,14 +482,100 @@ class _GridStage(_Stage):
         out_x, out_y = self._normalized_to_source(sx, sy)
         return out_x, out_y, finite
 
-    def visual_bounds(self, rect: QRectF) -> QRectF:
-        xs, ys = _edge_samples(rect, 32)
-        nx, ny = self._source_to_normalized(xs, ys)
+    def forward_arrays(self, x: np.ndarray, y: np.ndarray):
+        nx, ny = self._source_to_normalized(
+            np.asarray(x, dtype=np.float64),
+            np.asarray(y, dtype=np.float64),
+        )
         out, _, _ = self._evaluate(nx, ny)
-        ox, oy = self._normalized_to_source(out[:, 0], out[:, 1])
-        return QRectF(
-            float(ox.min()), float(oy.min()),
-            float(ox.max() - ox.min()), float(oy.max() - oy.min())
+        return self._normalized_to_source(out[..., 0], out[..., 1])
+
+    def visual_bounds(self, rect: QRectF) -> QRectF:
+        rect = QRectF(rect).normalized()
+        if self.transform.interpolation == "bilinear":
+            x_coordinates = [rect.left()]
+            x_coordinates.extend(
+                self.logical_rect.left()
+                + self.logical_rect.width() * column / self.horizontal
+                for column in range(1, self.horizontal)
+                if rect.left()
+                < self.logical_rect.left()
+                + self.logical_rect.width() * column / self.horizontal
+                < rect.right()
+            )
+            x_coordinates.append(rect.right())
+            y_coordinates = [rect.top()]
+            y_coordinates.extend(
+                self.logical_rect.top()
+                + self.logical_rect.height() * row / self.vertical
+                for row in range(1, self.vertical)
+                if rect.top()
+                < self.logical_rect.top()
+                + self.logical_rect.height() * row / self.vertical
+                < rect.bottom()
+            )
+            y_coordinates.append(rect.bottom())
+            points = (
+                [(x, rect.top()) for x in x_coordinates[:-1]]
+                + [(rect.right(), y) for y in y_coordinates[:-1]]
+                + [(x, rect.bottom()) for x in reversed(x_coordinates[1:])]
+                + [(rect.left(), y) for y in reversed(y_coordinates[1:])]
+            )
+        else:
+            segments_x = max(1, self.horizontal * 8)
+            segments_y = max(1, self.vertical * 8)
+            points = []
+            for index in range(segments_x):
+                points.append((
+                    rect.left() + rect.width() * index / segments_x,
+                    rect.top(),
+                ))
+            for index in range(segments_y):
+                points.append((
+                    rect.right(),
+                    rect.top() + rect.height() * index / segments_y,
+                ))
+            for index in range(segments_x):
+                points.append((
+                    rect.right() - rect.width() * index / segments_x,
+                    rect.bottom(),
+                ))
+            for index in range(segments_y):
+                points.append((
+                    rect.left(),
+                    rect.bottom() - rect.height() * index / segments_y,
+                ))
+        coordinates = np.asarray(points, dtype=np.float64)
+        if coordinates.size:
+            mx, my = self.forward_arrays(
+                coordinates[:, 0], coordinates[:, 1]
+            )
+            bounds = QRectF(
+                float(mx.min()), float(my.min()),
+                float(mx.max() - mx.min()), float(my.max() - my.min())
+            )
+        else:
+            bounds = QRectF(rect)
+        minimum = self.points.min(axis=(0, 1))
+        maximum = self.points.max(axis=(0, 1))
+        if self.transform.interpolation == "catmull_rom":
+            displacement = self.points.copy()
+            displacement[:, :, 0] -= np.linspace(
+                0.0, 1.0, self.horizontal + 1
+            )
+            displacement[:, :, 1] -= np.linspace(
+                0.0, 1.0, self.vertical + 1
+            )[:, None]
+            minimum = displacement.min(axis=(0, 1))
+            maximum = displacement.max(axis=(0, 1))
+            expansion = (maximum - minimum) * 0.28125
+            minimum -= expansion
+            maximum += expansion
+            maximum += (1.0, 1.0)
+        left, top = self._normalized_to_source(*minimum)
+        right, bottom = self._normalized_to_source(*maximum)
+        return bounds.united(
+            QRectF(QPointF(left, top), QPointF(right, bottom)).normalized()
         )
 
 
@@ -482,9 +596,15 @@ class BlockTransformMapper:
             valid &= stage_valid
         return sx, sy, valid
 
+    def forward_arrays(self, x: np.ndarray, y: np.ndarray):
+        vx = np.asarray(x, dtype=np.float64)
+        vy = np.asarray(y, dtype=np.float64)
+        for stage in self.stages:
+            vx, vy = stage.forward_arrays(vx, vy)
+        return vx, vy
 
-def compile_block_transform(blk, rect: QRectF) -> BlockTransformMapper | None:
-    """Compile ``blk.text_transform`` into an inverse sampler for *rect*."""
+
+def _raw_transform_stack(blk):
     raw_stack = getattr(blk, "text_transform", None)
     if raw_stack is None:
         font_format = getattr(blk, "font_format", None)
@@ -493,45 +613,344 @@ def compile_block_transform(blk, rect: QRectF) -> BlockTransformMapper | None:
     if raw_stack is None:
         return None
     try:
-        stack = (
+        return (
             raw_stack
             if isinstance(raw_stack, TextTransformStack)
             else coerce_text_transform_stack(raw_stack)
         )
     except Exception:
         return None
-    if stack.is_neutral():
+
+
+def _build_stage(
+    transform, logical: QRectF, source: QRectF, vertical: bool
+) -> _Stage:
+    if isinstance(transform, ProjectiveTextTransform):
+        return _MatrixStage(projective_transform_matrix(transform, source))
+    if isinstance(transform, BendTextTransform):
+        return _BendStage(logical, source, vertical, transform.bend)
+    if isinstance(transform, SineTextTransform):
+        return _SineStage(logical, source, transform)
+    if isinstance(transform, GridTextTransform):
+        return _GridStage(logical, source, transform)
+    raise ValueError(f"unsupported transform stage {type(transform).__name__}")
+
+
+@dataclass(frozen=True)
+class _StageRecord:
+    index: int
+    transform: object
+    logical: QRectF
+    source: QRectF
+    stage: _Stage | None
+
+
+def _compile_records(
+    blk,
+    rect: QRectF,
+    *,
+    preview_index: int = -1,
+    preview_transform=None,
+) -> list[_StageRecord] | None:
+    stack = _raw_transform_stack(blk)
+    if stack is None:
         return None
     vertical = bool(getattr(blk, "vertical", False))
     logical = QRectF(rect)
     source = QRectF(rect)
-    stages: list[_Stage] = []
-    for transform in stack:
+    records: list[_StageRecord] = []
+    for index, original in enumerate(stack):
+        transform = (
+            preview_transform
+            if index == preview_index and preview_transform is not None
+            else original
+        )
+        record = _StageRecord(
+            int(index), transform, QRectF(logical), QRectF(source), None
+        )
         try:
             if transform.is_neutral():
+                records.append(record)
                 continue
-            if isinstance(transform, ProjectiveTextTransform):
-                stage: _Stage = _MatrixStage(
-                    projective_transform_matrix(transform, source)
+            stage = _build_stage(transform, logical, source, vertical)
+            next_logical = stage.visual_bounds(logical)
+            next_source = stage.visual_bounds(source)
+            if next_logical.isEmpty() or next_source.isEmpty():
+                records.append(record)
+                continue
+            records.append(
+                _StageRecord(
+                    int(index),
+                    transform,
+                    record.logical,
+                    record.source,
+                    stage,
                 )
-            elif isinstance(transform, BendTextTransform):
-                stage = _BendStage(logical, source, vertical, transform.bend)
-            elif isinstance(transform, SineTextTransform):
-                stage = _SineStage(logical, source, transform)
-            elif isinstance(transform, GridTextTransform):
-                stage = _GridStage(logical, source, transform)
-            else:
-                continue
-            logical = stage.visual_bounds(logical)
-            source = stage.visual_bounds(source)
-            if logical.isEmpty() or source.isEmpty():
-                continue
-            stages.append(stage)
+            )
+            logical = next_logical
+            source = next_source
         except Exception:
+            records.append(record)
             continue
+    return records
+
+
+def compile_block_transform(blk, rect: QRectF) -> BlockTransformMapper | None:
+    """Compile ``blk.text_transform`` into a bidirectional sampler for *rect*."""
+    records = _compile_records(blk, rect)
+    if records is None:
+        return None
+    stages = tuple(record.stage for record in records if record.stage is not None)
     if not stages:
         return None
-    return BlockTransformMapper(tuple(stages))
+    return BlockTransformMapper(stages)
+
+
+@dataclass(frozen=True)
+class GridOverlay:
+    """Compiled Grid editor view aligned with legacy GridControl geometry."""
+
+    rect: QRectF
+    stack_index: int
+    transform: GridTextTransform
+    target_logical: QRectF
+    target_source: QRectF
+    target_stage: _GridStage
+    output_stages: tuple[_Stage, ...]
+    prefix_stages: tuple[_Stage, ...]
+    suffix_stages: tuple[_Stage, ...]
+    compiled: BlockTransformMapper
+    target_compiled: bool
+
+
+def compile_grid_overlay(
+    blk,
+    rect: QRectF,
+    stack_index: int,
+    preview_points=None,
+) -> GridOverlay | None:
+    """Compile the selected Grid stage plus its stack outputs.
+
+    Mirrors legacy ``geometry.grid_control_geometry`` and
+    ``capture_scene_to_grid_output_mapper``: the output mapper applies the
+    selected Grid stage and all following stages, while drag normalization
+    uses the selected stage's logical bounds.
+    """
+    stack_index = int(stack_index)
+    records = _compile_records(blk, rect)
+    if records is None or not (0 <= stack_index < len(records)):
+        return None
+    record = records[stack_index]
+    transform = record.transform
+    if not isinstance(transform, GridTextTransform):
+        return None
+    if preview_points is not None:
+        try:
+            normalized = transform.normalized()
+            expected = (
+                (normalized.horizontal_divisions + 1)
+                * (normalized.vertical_divisions + 1)
+            )
+            pairs = []
+            for point in list(preview_points):
+                if not isinstance(point, (list, tuple)) or len(point) < 2:
+                    return None
+                pairs.append((float(point[0]), float(point[1])))
+            if len(pairs) != expected:
+                return None
+            preview_transform = GridTextTransform(
+                normalized.horizontal_divisions,
+                normalized.vertical_divisions,
+                normalized.interpolation,
+                tuple(pairs),
+            ).normalized()
+        except Exception:
+            return None
+        preview_records = _compile_records(
+            blk,
+            rect,
+            preview_index=stack_index,
+            preview_transform=preview_transform,
+        )
+        if preview_records is None:
+            return None
+        records = preview_records
+        record = records[stack_index]
+        transform = preview_transform
+    try:
+        normalized = transform.normalized()
+    except Exception:
+        return None
+    if isinstance(record.stage, _GridStage):
+        target_stage = record.stage
+        target_compiled = True
+    else:
+        try:
+            target_stage = _GridStage(
+                record.logical, record.source, normalized
+            )
+        except Exception:
+            return None
+        target_compiled = False
+    prefix_stages = tuple(
+        item.stage
+        for item in records[:stack_index]
+        if item.stage is not None
+    )
+    suffix_stages = tuple(
+        item.stage
+        for item in records[stack_index + 1 :]
+        if item.stage is not None
+    )
+    compiled_stages = tuple(
+        item.stage for item in records if item.stage is not None
+    )
+    return GridOverlay(
+        rect=QRectF(rect),
+        stack_index=stack_index,
+        transform=normalized,
+        target_logical=QRectF(record.logical),
+        target_source=QRectF(record.source),
+        target_stage=target_stage,
+        output_stages=(target_stage,) + suffix_stages,
+        prefix_stages=prefix_stages,
+        suffix_stages=suffix_stages,
+        compiled=BlockTransformMapper(compiled_stages),
+        target_compiled=target_compiled,
+    )
+
+
+def _forward_stages(stages, x: np.ndarray, y: np.ndarray):
+    vx = np.asarray(x, dtype=np.float64)
+    vy = np.asarray(y, dtype=np.float64)
+    for stage in stages:
+        vx, vy = stage.forward_arrays(vx, vy)
+    return vx, vy
+
+
+def _normalize_overlay_points(
+    overlay: GridOverlay, vx: np.ndarray, vy: np.ndarray
+):
+    width = max(1e-9, float(overlay.rect.width()))
+    height = max(1e-9, float(overlay.rect.height()))
+    return (
+        (np.asarray(vx, dtype=np.float64) - overlay.rect.left()) / width,
+        (np.asarray(vy, dtype=np.float64) - overlay.rect.top()) / height,
+    )
+
+
+def grid_overlay_mesh(
+    overlay: GridOverlay, segments: int = 16
+) -> list[list[list[float]]]:
+    """Mesh polylines in normalized block coordinates for *overlay*."""
+    transform = overlay.transform.normalized()
+    horizontal = max(1, int(transform.horizontal_divisions))
+    vertical = max(1, int(transform.vertical_divisions))
+    samples = max(2, int(segments))
+    logical = overlay.target_logical
+    lines: list[list[list[float]]] = []
+    fractions = np.linspace(0.0, 1.0, samples + 1)
+    for row in range(vertical + 1):
+        xs = logical.left() + fractions * logical.width()
+        ys = np.full_like(
+            xs, logical.top() + logical.height() * row / vertical
+        )
+        try:
+            vx, vy = _forward_stages(overlay.output_stages, xs, ys)
+        except Exception:
+            return []
+        nx, ny = _normalize_overlay_points(overlay, vx, vy)
+        lines.append(
+            [[float(x), float(y)] for x, y in zip(nx, ny)]
+        )
+    fractions_y = np.linspace(0.0, 1.0, samples + 1)
+    for column in range(horizontal + 1):
+        ys = logical.top() + fractions_y * logical.height()
+        xs = np.full_like(
+            ys, logical.left() + logical.width() * column / horizontal
+        )
+        try:
+            vx, vy = _forward_stages(overlay.output_stages, xs, ys)
+        except Exception:
+            return []
+        nx, ny = _normalize_overlay_points(overlay, vx, vy)
+        lines.append(
+            [[float(x), float(y)] for x, y in zip(nx, ny)]
+        )
+    return lines
+
+
+def grid_overlay_display_points(
+    overlay: GridOverlay,
+) -> list[list[float]]:
+    """Control handles in normalized block coordinates for *overlay*."""
+    transform = overlay.transform.normalized()
+    horizontal = max(1, int(transform.horizontal_divisions))
+    vertical = max(1, int(transform.vertical_divisions))
+    logical = overlay.target_logical
+    xs: list[float] = []
+    ys: list[float] = []
+    for row in range(vertical + 1):
+        for column in range(horizontal + 1):
+            xs.append(
+                logical.left() + logical.width() * column / horizontal
+            )
+            ys.append(
+                logical.top() + logical.height() * row / vertical
+            )
+    try:
+        vx, vy = _forward_stages(overlay.output_stages, xs, ys)
+    except Exception:
+        return []
+    nx, ny = _normalize_overlay_points(overlay, vx, vy)
+    return [[float(x), float(y)] for x, y in zip(nx, ny)]
+
+
+def grid_overlay_point_to_output(
+    overlay: GridOverlay, x: float, y: float
+) -> tuple[float, float] | None:
+    """Map a block-local visual point into selected Grid output coordinates.
+
+    Port of legacy ``capture_scene_to_grid_output_mapper``: active compiled
+    Grid stages invert only the following stages; a neutral selected Grid
+    inverts the full stack and replays preceding stages plus the Grid itself.
+    """
+    if overlay.target_compiled:
+        vx = np.asarray([float(x)], dtype=np.float64)
+        vy = np.asarray([float(y)], dtype=np.float64)
+        for stage in reversed(overlay.suffix_stages):
+            vx, vy, _valid = stage.inverse_arrays(vx, vy)
+        if not (np.isfinite(vx[0]) and np.isfinite(vy[0])):
+            return None
+        return float(vx[0]), float(vy[0])
+    sx, sy, valid = overlay.compiled.inverse_arrays(
+        np.asarray([float(x)], dtype=np.float64),
+        np.asarray([float(y)], dtype=np.float64),
+    )
+    if not bool(valid[0]):
+        return None
+    px, py = float(sx[0]), float(sy[0])
+    for stage in overlay.prefix_stages:
+        ax, ay = stage.forward_arrays(
+            np.asarray([px], dtype=np.float64),
+            np.asarray([py], dtype=np.float64),
+        )
+        px, py = float(ax[0]), float(ay[0])
+    ox, oy = overlay.target_stage.forward_arrays(
+        np.asarray([px], dtype=np.float64),
+        np.asarray([py], dtype=np.float64),
+    )
+    if not (np.isfinite(ox[0]) and np.isfinite(oy[0])):
+        return None
+    return float(ox[0]), float(oy[0])
+
+
+def grid_overlay_normalized_delta(
+    overlay: GridOverlay, dx: float, dy: float
+) -> tuple[float, float]:
+    width = max(1e-9, float(overlay.target_logical.width()))
+    height = max(1e-9, float(overlay.target_logical.height()))
+    return float(dx) / width, float(dy) / height
 
 
 def grid_mesh_polylines(
@@ -570,4 +989,14 @@ def grid_mesh_polylines(
     return lines
 
 
-__all__ = ["BlockTransformMapper", "compile_block_transform", "grid_mesh_polylines"]
+__all__ = [
+    "BlockTransformMapper",
+    "GridOverlay",
+    "compile_block_transform",
+    "compile_grid_overlay",
+    "grid_mesh_polylines",
+    "grid_overlay_display_points",
+    "grid_overlay_mesh",
+    "grid_overlay_normalized_delta",
+    "grid_overlay_point_to_output",
+]
