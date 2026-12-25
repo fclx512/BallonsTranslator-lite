@@ -108,6 +108,12 @@
   低显存模式开启、`gpu blocks=0`）：13 个文件共约 10.3 GiB；首次遮罩修复（含加载权重）
   29.1 s，同进程第二次修复 6.5 s，峰值 GPU 已分配 6.95 GB / 保留 7.10 GB，输出形状与
   掩膜外像素保持不变。
+- 2026-12-25 QML worker 真机复测（RTX 5070 Ti，`torch 2.13.0+cu132`，每次独立子进程、
+  含冷加载）：交互修复 worker `ui_qml/qml_inpaint_worker.py` 走 `inpaint_crop` 的
+  rect 模式 **41.0s**（峰值显存 7774MB，选区 86×145）、brush 模式 **38.3s**
+  （7393MB）；块级任务（`ui_qml/qml_pipeline_worker.py` 的 `task_mode="block"`
+  mode 3）**38.6s**（7404MB，返回 1 个 patch）；管线 inpaint 任务 **40.2s**
+  （7741MB，全页掩膜外像素精确不变）。均在低显存模式 + `gpu blocks=0` 下完成。
 - 国内网络直连 `huggingface.co` 不可达时，后台下载会卡在连接阶段；需在 Settings →
   Network & Mirror Settings 将 `hf_endpoint` 设为 `https://hf-mirror.com`
   （`pcfg.mirror.hf_endpoint`，下载时由 `utils/mirror.py::maybe_mirror_url` 替换前缀）。
