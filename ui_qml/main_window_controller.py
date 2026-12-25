@@ -2882,6 +2882,29 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return
         data = summary if isinstance(summary, dict) else {}
 
+        error_notice = ""
+        block_errors = data.get("errors")
+        if isinstance(block_errors, list) and block_errors:
+            parts: list[str] = []
+            for item in block_errors:
+                if isinstance(item, dict):
+                    bid = item.get("id")
+                    stage = str(item.get("stage") or "").strip()
+                    msg = str(item.get("message") or "").strip()
+                    labels = [part for part in (f"#{bid}" if bid is not None else "", stage) if part]
+                    prefix = " ".join(labels)
+                    detail = f"{prefix}: {msg}" if prefix and msg else prefix or msg
+                    parts.append(detail)
+                elif item:
+                    parts.append(str(item))
+            if parts:
+                error_notice = (
+                    QCoreApplication.translate(
+                        "PipelineTasks", "Task finished with block errors: "
+                    )
+                    + "; ".join(parts)
+                )
+
         def _reject(reason: str) -> None:
             self._set_status(
                 QCoreApplication.translate(
@@ -3055,7 +3078,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if inpaint_command is not None and inpaint_applied:
             self._push_undo_command(inpaint_command)
             self._apply_inpaint_command(inpaint_command, use_before=False)
-            if int(pending["mode"]) == 3:
+            if error_notice:
+                self._set_status(error_notice)
+            elif int(pending["mode"]) == 3:
                 self._set_status(
                     QCoreApplication.translate("UndoCommand", "Run Pipeline")
                 )
@@ -3074,7 +3099,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._push_undo_command(command)
             self._apply_text_entries(command, use_before=False)
         self._set_status(
-            QCoreApplication.translate("PipelineTasks", "Task finished")
+            error_notice
+            or QCoreApplication.translate("PipelineTasks", "Task finished")
         )
 
     # ── project loading ───────────────────────────────────────

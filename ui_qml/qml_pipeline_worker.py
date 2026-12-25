@@ -106,6 +106,9 @@ def _load_isolation(work_dir: Path, config_path: Path) -> None:
     shared.FLAG_QT6 = True
     shared.USE_PYSIDE6 = False
     os.makedirs(shared.LOGGING_PATH, exist_ok=True)
+    # Model-file checks (e.g. LaMa Large) read shared.cache_data; leaving it
+    # None makes download_and_check_files raise TypeError during load_model.
+    shared.load_cache()
 
 
 def _merge_module_params() -> None:
@@ -423,6 +426,7 @@ def _run_block_task(job: dict, project) -> int:
         return 0
 
     patches: list[dict] = []
+    block_errors: list[dict] = []
     if mode > 1:
         inpainter = modules.get("inpainter")
         if inpainter is not None:
@@ -472,6 +476,9 @@ def _run_block_task(job: dict, project) -> int:
                     )
                 except Exception as exc:
                     log(f"Mask segmentation failed for block {block_id}: {exc}", "error")
+                    block_errors.append(
+                        {"id": int(block_id), "stage": "mask", "message": str(exc)}
+                    )
                     continue
                 mask = inpaint_mask_array
                 if mask is not None and dilate_ksize > 0:
@@ -527,6 +534,9 @@ def _run_block_task(job: dict, project) -> int:
                         rect = [int(x1), int(y1), int(x2), int(y2)]
                 except Exception as exc:
                     log(f"Inpaint failed for block {block_id}: {exc}", "error")
+                    block_errors.append(
+                        {"id": int(block_id), "stage": "inpaint", "message": str(exc)}
+                    )
                     continue
                 patches.append(
                     {
@@ -560,6 +570,7 @@ def _run_block_task(job: dict, project) -> int:
         "request_id": request_id,
         "blocks": result_blocks,
         "inpaint_patches": patches,
+        "errors": block_errors,
     }
     _done(
         "succeeded",
@@ -611,9 +622,15 @@ def _run_job(job_path: str) -> int:
 
     from utils.proj_imgtrans import ProjImgTrans
 
+    project_json = job.get("project_json") or None
+    if project_json and not os.path.isabs(project_json):
+        # The worker runs with cwd=repo root; a relative project JSON name
+        # (the docstring's default shape) must resolve inside the project.
+        project_json = str((Path(project_dir) / project_json).resolve())
+
     project = ProjImgTrans()
     try:
-        project.load(project_dir, json_path=job.get("project_json") or None)
+        project.load(project_dir, json_path=project_json)
     except Exception as exc:
         raise WorkerError(f"Failed to open project {project_dir}: {exc}") from exc
 

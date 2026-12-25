@@ -8809,6 +8809,10 @@ Configure a mirror in Settings → Network &amp; Mirror Settings, then download 
             <translation>任务已结束</translation>
         </message>
         <message>
+            <source>Task finished with block errors: </source>
+            <translation>任务结束，部分块处理失败：</translation>
+        </message>
+        <message>
             <source>Wait for the current background task to finish.</source>
             <translation>请等待当前后台任务结束。</translation>
         </message>
