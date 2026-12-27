@@ -64,7 +64,7 @@ Item {
         property string tip: ""
         signal clicked()
 
-        implicitWidth: 54
+        implicitWidth: 46
         implicitHeight: 46
 
         Rectangle {
@@ -117,6 +117,11 @@ Item {
         id: thicknessRow
         property string sliderObjectName: ""
         property string fieldObjectName: ""
+        property string labelText: qsTranslate("InpaintPanel", "Thickness")
+        property real fieldValue: Math.round(MainWindow.brushSize)
+        property real minimum: 1
+        property real maximum: 1000
+        signal valueEdited(real newValue)
 
         Layout.fillWidth: true
         spacing: Theme.space3
@@ -134,7 +139,7 @@ Item {
                 anchors.right: spinBox.left
                 anchors.rightMargin: Theme.space1
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTranslate("InpaintPanel", "Thickness")
+                text: thicknessRow.labelText
                 font.family: Theme.fontFamily
                 font.pixelSize: 17
                 color: Theme.textPrimary
@@ -150,18 +155,21 @@ Item {
                 leftPadding: 0
                 rightPadding: 0
                 horizontalAlignment: TextInput.AlignHCenter
-                minimum: 1
-                maximum: 1000
-                fieldValue: Math.round(MainWindow.brushSize)
+                minimum: thicknessRow.minimum
+                maximum: thicknessRow.maximum
+                fieldValue: thicknessRow.fieldValue
                 onValueEdited: function(newValue) {
-                    MainWindow.setBrushSize(newValue)
+                    thicknessRow.valueEdited(newValue)
                 }
             }
         }
         PaintSlider {
             id: thicknessSlider
             objectName: thicknessRow.sliderObjectName
-            readonly property real pixelValue: Math.max(1, Math.min(1000, MainWindow.brushSize))
+            readonly property real pixelValue: Math.max(
+                thicknessRow.minimum,
+                Math.min(thicknessRow.maximum, thicknessRow.fieldValue)
+            )
             Layout.fillWidth: true
             Layout.preferredHeight: 22
             Layout.alignment: Qt.AlignVCenter
@@ -173,7 +181,9 @@ Item {
             value: Math.log(thicknessSlider.pixelValue) / Math.log(1000)
             displayValue: thicknessSlider.pixelValue
             showPercent: false
-            onMoved: MainWindow.setBrushSize(Math.round(Math.pow(1000, value)))
+            onMoved: thicknessRow.valueEdited(
+                Math.round(Math.pow(1000, value))
+            )
         }
     }
 
@@ -374,7 +384,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 46
-                spacing: Theme.space2
+                spacing: Theme.space1
 
                 DrawingToolButton {
                     objectName: "drawingHandButton"
@@ -391,11 +401,25 @@ Item {
                     onClicked: MainWindow.setDrawingTool("inpaint")
                 }
                 DrawingToolButton {
+                    objectName: "drawingPenButton"
+                    iconSource: Qt.resolvedUrl("assets/drawingtools_pen.svg")
+                    toolChecked: MainWindow.drawingTool === "pen"
+                    tip: "B"
+                    onClicked: MainWindow.setDrawingTool("pen")
+                }
+                DrawingToolButton {
                     objectName: "drawingRectButton"
                     iconSource: Qt.resolvedUrl("assets/drawingtools_rect.svg")
                     toolChecked: MainWindow.drawingTool === "rect"
                     tip: "R"
                     onClicked: MainWindow.setDrawingTool("rect")
+                }
+                DrawingToolButton {
+                    objectName: "drawingShapeButton"
+                    iconSource: Qt.resolvedUrl("assets/drawingtools_shape.svg")
+                    toolChecked: MainWindow.drawingTool === "shape"
+                    tip: qsTranslate("DrawingPanel", "Shape Fill")
+                    onClicked: MainWindow.setDrawingTool("shape")
                 }
                 DrawingToolButton {
                     objectName: "drawingAiButton"
@@ -446,8 +470,12 @@ Item {
                 DrawingSeparator {}
 
                 ThicknessRow {
+                    visible: MainWindow.brushShape !== "magicwand"
                     sliderObjectName: "brushSizeSlider"
                     fieldObjectName: "brushSizeField"
+                    onValueEdited: function(newValue) {
+                        MainWindow.setBrushSize(newValue)
+                    }
                 }
 
                 RowLayout {
@@ -455,7 +483,7 @@ Item {
                     spacing: Theme.space3
 
                     DrawingLabel {
-                        text: qsTranslate("InpaintPanel", "Shape")
+                        text: qsTranslate("InpaintPanel", "Tool Type")
                     }
                     Shared.AppComboBox {
                         id: brushShapeCombo
@@ -463,14 +491,318 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Theme.controlHeightSm
                         model: [
-                            qsTranslate("InpaintPanel", "Circle"),
-                            qsTranslate("InpaintPanel", "Rectangle")
+                            qsTranslate("InpaintPanel", "Circle Brush"),
+                            qsTranslate("InpaintPanel", "Rectangle Brush"),
+                            qsTranslate("InpaintPanel", "Magic Wand")
                         ]
-                        currentIndex: MainWindow.brushShape === "rect" ? 1 : 0
+                        currentIndex: MainWindow.brushShape === "magicwand"
+                                      ? 2
+                                      : (MainWindow.brushShape === "rect" ? 1 : 0)
                         onActivated: function(index) {
-                            MainWindow.setBrushShape(index === 1 ? "rect" : "circle")
+                            MainWindow.setBrushShape(
+                                index === 2 ? "magicwand"
+                                           : (index === 1 ? "rect" : "circle")
+                            )
                         }
                     }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space3
+                    visible: MainWindow.brushShape === "magicwand"
+
+                    DrawingLabel {
+                        text: qsTranslate("InpaintPanel", "Selection Mode")
+                    }
+                    Shared.AppComboBox {
+                        id: wandFillModeCombo
+                        objectName: "wandFillModeCombo"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeightSm
+                        model: [
+                            qsTranslate("InpaintPanel", "Selection"),
+                            qsTranslate("InpaintPanel", "Selection Interior"),
+                            qsTranslate("InpaintPanel", "Selection + Interior")
+                        ]
+                        currentIndex: MainWindow.wandFillMode
+                        onActivated: function(index) {
+                            MainWindow.setWandFillMode(index)
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space3
+                    visible: MainWindow.brushShape === "magicwand"
+
+                    DrawingLabel {
+                        Layout.preferredHeight: 25
+                        text: qsTranslate("InpaintPanel", "Tolerance")
+                    }
+                    PaintSlider {
+                        objectName: "wandToleranceSlider"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
+                        valueWidth: 0
+                        from: 0
+                        to: 255
+                        stepSize: 1
+                        value: MainWindow.wandTolerance
+                        onMoved: MainWindow.setWandTolerance(Math.round(value))
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space3
+                    visible: MainWindow.brushShape === "magicwand"
+
+                    DrawingLabel {
+                        Layout.preferredHeight: 25
+                        text: qsTranslate("InpaintPanel", "Range")
+                    }
+                    PaintSlider {
+                        objectName: "wandRangeSlider"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
+                        valueWidth: 0
+                        from: -50
+                        to: 50
+                        stepSize: 1
+                        value: MainWindow.wandRange
+                        onMoved: MainWindow.setWandRange(Math.round(value))
+                    }
+                }
+            }
+
+            // ── PenConfigPanel ──────────────────────────────
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 9
+                Layout.leftMargin: 9
+                Layout.rightMargin: 13
+                spacing: Theme.space3
+                visible: MainWindow.drawingTool === "pen"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space2
+
+                    DrawingLabel {
+                        text: qsTranslate("PenConfigPanel", "Color")
+                    }
+                    Rectangle {
+                        objectName: "penColorSwatch"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: Theme.radiusMd
+                        color: MainWindow.penColor
+                        border.width: 1
+                        border.color: Theme.border
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: penColorDialog.open()
+                        }
+                    }
+                    Text {
+                        text: qsTranslate("PenConfigPanel", "Alpha")
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.textPrimary
+                    }
+                    PaintSlider {
+                        objectName: "penAlphaSlider"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
+                        valueWidth: 0
+                        from: 0
+                        to: 255
+                        stepSize: 1
+                        value: MainWindow.penAlpha
+                        onMoved: MainWindow.setPenAlpha(Math.round(value))
+                    }
+                }
+
+                ThicknessRow {
+                    sliderObjectName: "penSizeSlider"
+                    fieldObjectName: "penSizeField"
+                    fieldValue: Math.round(MainWindow.penSize)
+                    onValueEdited: function(newValue) {
+                        MainWindow.setPenSize(newValue)
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space3
+
+                    DrawingLabel {
+                        text: qsTranslate("PenConfigPanel", "Shape")
+                    }
+                    Shared.AppComboBox {
+                        id: penShapeCombo
+                        objectName: "penShapeCombo"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeightSm
+                        model: [
+                            qsTranslate("PenConfigPanel", "Circle"),
+                            qsTranslate("PenConfigPanel", "Rectangle")
+                        ]
+                        currentIndex: MainWindow.penShape === "rect" ? 1 : 0
+                        onActivated: function(index) {
+                            MainWindow.setPenShape(index === 1 ? "rect" : "circle")
+                        }
+                    }
+                }
+            }
+
+            // ── ShapeFillPanel ──────────────────────────────
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 9
+                Layout.leftMargin: 9
+                Layout.rightMargin: 13
+                spacing: Theme.space3
+                visible: MainWindow.drawingTool === "shape"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space3
+
+                    DrawingLabel {
+                        text: qsTranslate("ShapeFillPanel", "Shape")
+                    }
+                    Shared.AppComboBox {
+                        id: shapeFillShapeCombo
+                        objectName: "shapeFillShapeCombo"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeightSm
+                        model: [
+                            qsTranslate("ShapeFillPanel", "Rectangle"),
+                            qsTranslate("ShapeFillPanel", "Ellipse")
+                        ]
+                        currentIndex: MainWindow.shapeFillShape === "ellipse" ? 1 : 0
+                        onActivated: function(index) {
+                            MainWindow.setShapeFillShape(
+                                index === 1 ? "ellipse" : "rectangle"
+                            )
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space2
+
+                    DrawingLabel {
+                        text: qsTranslate("ShapeFillPanel", "Color")
+                    }
+                    Rectangle {
+                        objectName: "shapeFillColorSwatch"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: Theme.radiusMd
+                        color: MainWindow.shapeFillColor
+                        border.width: 1
+                        border.color: Theme.border
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: shapeFillColorDialog.open()
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space2
+
+                    DrawingLabel {
+                        text: qsTranslate("ShapeFillPanel", "Alpha")
+                    }
+                    PaintSlider {
+                        objectName: "shapeFillAlphaSlider"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        Layout.alignment: Qt.AlignVCenter
+                        valueWidth: 0
+                        from: 0
+                        to: 255
+                        stepSize: 1
+                        value: MainWindow.shapeFillAlpha
+                        onMoved: MainWindow.setShapeFillAlpha(Math.round(value))
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space3
+
+                    Shared.AppCheckBox {
+                        objectName: "shapeBorderCheck"
+                        implicitHeight: 24
+                        text: qsTranslate("ShapeFillPanel", "Border")
+                        tip: qsTranslate("ShapeFillPanel", "Draw shape with border")
+                        checked: MainWindow.shapeBorderEnabled
+                        onToggled: {
+                            if (MainWindow.shapeBorderEnabled !== checked)
+                                MainWindow.setShapeBorderEnabled(checked)
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                ThicknessRow {
+                    enabled: MainWindow.shapeBorderEnabled
+                    sliderObjectName: "shapeBorderWidthSlider"
+                    fieldObjectName: "shapeBorderWidthField"
+                    labelText: qsTranslate("ShapeFillPanel", "Border Width")
+                    fieldValue: Math.round(MainWindow.shapeBorderWidth)
+                    onValueEdited: function(newValue) {
+                        MainWindow.setShapeBorderWidth(newValue)
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space2
+
+                    DrawingLabel {
+                        text: qsTranslate("ShapeFillPanel", "Border Color")
+                    }
+                    Rectangle {
+                        objectName: "shapeBorderColorSwatch"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: Theme.radiusMd
+                        color: MainWindow.shapeBorderColor
+                        border.width: 1
+                        border.color: Theme.border
+                        opacity: MainWindow.shapeBorderEnabled ? 1.0 : 0.45
+
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: MainWindow.shapeBorderEnabled
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: shapeBorderColorDialog.open()
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
                 }
             }
 
@@ -595,7 +927,7 @@ Item {
                         text: qsTranslate("RectPanel", "Delete")
                         tip: qsTranslate("RectPanel", "Ctrl+D")
                         variant: "secondary"
-                        onClicked: MainWindow.clearMask()
+                        onClicked: MainWindow.cancelStagedRect()
                     }
                 }
             }
@@ -686,6 +1018,9 @@ Item {
                     ThicknessRow {
                         sliderObjectName: "aiBrushSizeSlider"
                         fieldObjectName: "aiBrushSizeField"
+                        onValueEdited: function(newValue) {
+                            MainWindow.setBrushSize(newValue)
+                        }
                     }
 
                     RowLayout {
@@ -1022,6 +1357,7 @@ Item {
                     objectName: "editInPhotoshopButton"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 34
+                    enabled: !MainWindow.inpaintBusy
                     text: qsTranslate("DrawingPanel", "Edit in Photoshop")
                     variant: "secondary"
                     onClicked: MainWindow.triggerAction("edit_in_photoshop")
@@ -1030,6 +1366,7 @@ Item {
                     objectName: "refreshFromPhotoshopButton"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 34
+                    enabled: !MainWindow.inpaintBusy
                     text: qsTranslate("DrawingPanel", "Refresh from Photoshop")
                     variant: "secondary"
                     onClicked: MainWindow.triggerAction("refresh_from_photoshop")
@@ -1043,6 +1380,27 @@ Item {
         title: qsTranslate("DrawingPanel", "Mask Color")
         selectedColor: MainWindow.maskColor
         onAccepted: MainWindow.setMaskColor(selectedColor)
+    }
+
+    ColorDialog {
+        id: penColorDialog
+        title: qsTranslate("PenConfigPanel", "Color")
+        selectedColor: MainWindow.penColor
+        onAccepted: MainWindow.setPenColor(selectedColor)
+    }
+
+    ColorDialog {
+        id: shapeFillColorDialog
+        title: qsTranslate("ShapeFillPanel", "Fill Color")
+        selectedColor: MainWindow.shapeFillColor
+        onAccepted: MainWindow.setShapeFillColor(selectedColor)
+    }
+
+    ColorDialog {
+        id: shapeBorderColorDialog
+        title: qsTranslate("ShapeFillPanel", "Border Color")
+        selectedColor: MainWindow.shapeBorderColor
+        onAccepted: MainWindow.setShapeBorderColor(selectedColor)
     }
 
     Popup {

@@ -13,7 +13,6 @@ QtObject {
     }
 
     readonly property bool isDark: ThemeBridge.isDark
-    readonly property int themeFamily: ThemeBridge.themeFamily
     readonly property string themeName: ThemeBridge.themeName
     readonly property bool animationEnabled: ThemeBridge.animationEnabled
 

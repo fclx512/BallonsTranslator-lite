@@ -9,7 +9,6 @@ Module {
         prototype: "QObject"
         exports: ["Ballons.Backend/ThemeBridge 1.0"]
         Property { name: "isDark"; type: "bool"; isReadonly: true; notify: "changed" }
-        Property { name: "themeFamily"; type: "int"; isReadonly: true; notify: "changed" }
         Property { name: "themeName"; type: "QString"; isReadonly: true; notify: "changed" }
         Property { name: "animationEnabled"; type: "bool"; isReadonly: true; notify: "animationChanged" }
         Property { name: "bgWindow"; type: "QColor"; isReadonly: true; notify: "changed" }
@@ -78,8 +77,7 @@ Module {
         Signal { name: "animationChanged" }
         Method {
             name: "apply_theme"
-            Parameter { name: "arg0"; type: "int" }
-            Parameter { name: "arg1"; type: "bool" }
+            Parameter { name: "arg0"; type: "bool" }
         }
         Method {
             name: "set_animation_enabled"
@@ -92,11 +90,12 @@ Module {
         isSingleton: true
         prototype: "QObject"
         exports: ["Ballons.Backend/Settings 1.0"]
-        Property { name: "themeFamily"; type: "int"; isReadonly: true; notify: "themeFamilyChanged" }
         Property { name: "darkMode"; type: "bool"; isReadonly: true; notify: "darkModeChanged" }
         Property { name: "animationMode"; type: "int"; isReadonly: true; notify: "animationModeChanged" }
         Property { name: "fitWindow"; type: "bool"; isReadonly: true; notify: "fitWindowChanged" }
         Property { name: "fitWindowOnPageSwitch"; type: "bool"; isReadonly: true; notify: "fitWindowOnPageSwitchChanged" }
+        Property { name: "settingsTargetPage"; type: "QString"; isReadonly: true; notify: "settingsTargetChanged" }
+        Property { name: "settingsPipelineTab"; type: "int"; isReadonly: true; notify: "settingsTargetChanged" }
         Property { name: "showSeqBadge"; type: "bool"; isReadonly: true; notify: "showSeqBadgeChanged" }
         Property { name: "showTagBadge"; type: "bool"; isReadonly: true; notify: "showTagBadgeChanged" }
         Property { name: "clipTextOverflow"; type: "bool"; isReadonly: true; notify: "clipTextOverflowChanged" }
@@ -107,7 +106,6 @@ Module {
         Property { name: "redetectDetector"; type: "int"; isReadonly: true; notify: "redetectDetectorChanged" }
         Property { name: "redetectDevice"; type: "int"; isReadonly: true; notify: "redetectDeviceChanged" }
         Property { name: "originalTransparencyPreset"; type: "int"; isReadonly: true; notify: "originalTransparencyPresetChanged" }
-        Signal { name: "themeFamilyChanged" }
         Signal { name: "darkModeChanged" }
         Signal { name: "animationModeChanged" }
         Signal { name: "fitWindowChanged" }
@@ -120,10 +118,7 @@ Module {
         Signal { name: "redetectDetectorChanged" }
         Signal { name: "redetectDeviceChanged" }
         Signal { name: "originalTransparencyPresetChanged" }
-        Method {
-            name: "setThemeFamily"
-            Parameter { name: "arg0"; type: "int" }
-        }
+        Signal { name: "settingsTargetChanged" }
         Method {
             name: "setDarkMode"
             Parameter { name: "arg0"; type: "bool" }
@@ -140,6 +135,12 @@ Module {
             name: "setFitWindowOnPageSwitch"
             Parameter { name: "arg0"; type: "bool" }
         }
+        Method {
+            name: "setSettingsTarget"
+            Parameter { name: "arg0"; type: "QString" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method { name: "clearSettingsTarget" }
         Method {
             name: "setShowSeqBadge"
             Parameter { name: "arg0"; type: "bool" }

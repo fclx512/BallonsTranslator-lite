@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!DOCTYPE TS>
+<?xml version='1.0' encoding='utf-8'?>
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
     <context>
         <name>AboutDialog</name>
@@ -68,6 +67,10 @@
         <message>
             <source>Region re-detect: drag a box on the canvas to re-run text detection (and OCR) inside it</source>
             <translation>区域再检测：在画布上拉一个框，只在该框内重跑文字检测（含识别）</translation>
+        </message>
+        <message>
+            <source>Editing layer opacity</source>
+            <translation>编辑层不透明度</translation>
         </message>
     </context>
     <context>
@@ -299,6 +302,15 @@
             <location filename="..\ui\context_menu_config.py" />
             <source>Delete mask</source>
             <translation>删除蒙版</translation>
+        </message>
+        <message>
+            <source>Delete and Recover removed text</source>
+            <translation>删除并恢复被移除的文字</translation>
+        </message>
+        <message>
+            <location filename="../qml/canvas/CanvasView.qml" line="0" />
+            <source>Apply font formatting</source>
+            <translation>应用字体格式</translation>
         </message>
     </context>
     <context>
@@ -1343,22 +1355,6 @@
             <translation>&lt;p&gt;开启自动字号时，以页面或选区中已拟合字号的上中位数为基准平衡对白字号。宽松气泡里的短文字可以放大。同一共享气泡内字号相近的文字使用统一字号。&lt;/p&gt;</translation>
         </message>
         <message>
-            <source>&lt;p&gt;Switch the built-in light/dark color pair. Both pairs stay available and the choice is saved to &lt;b&gt;config.json&lt;/b&gt;.&lt;/p&gt;</source>
-            <translation>&lt;p&gt;切换内置的亮/暗配色对。两套配色都会保留，选择会保存到 &lt;b&gt;config.json&lt;/b&gt;。&lt;/p&gt;</translation>
-        </message>
-        <message>
-            <source>Classic Blue-Gray (EVA)</source>
-            <translation>经典蓝灰（EVA）</translation>
-        </message>
-        <message>
-            <source>Neutral Gray (Antheia)</source>
-            <translation>中性灰（Antheia）</translation>
-        </message>
-        <message>
-            <source>UI Theme</source>
-            <translation>界面主题</translation>
-        </message>
-        <message>
             <source>All Files (*)</source>
             <translation>所有文件 (*)</translation>
         </message>
@@ -1604,6 +1600,19 @@ Settings → App → Photoshop Path</source>
         <message>
             <source>No mask to inpaint</source>
             <translation>没有可修复的蒙版</translation>
+        </message>
+        <message>
+            <location filename="../ui_qml/main_window_controller.py" line="0" />
+            <source>Wait for the current inpaint task to finish.</source>
+            <translation>请等待当前修复任务完成。</translation>
+        </message>
+        <message>
+            <source>Shape Fill</source>
+            <translation>形状填充</translation>
+        </message>
+        <message>
+            <source>Shape Fill: left-drag to fill, right-drag to erase</source>
+            <translation>形状填充：左键拖动填充，右键拖动擦除</translation>
         </message>
     </context>
     <context>
@@ -1955,6 +1964,38 @@ Hide them all? You can move them back later.</source>
             <source>Vertical Align</source>
             <translation>垂直对齐</translation>
         </message>
+        <message>
+            <source>Global Font Format</source>
+            <translation>全局字体格式</translation>
+        </message>
+        <message>
+            <source>Advanced Text Format</source>
+            <translation>高级文本格式</translation>
+        </message>
+        <message>
+            <source>Text Effect</source>
+            <translation>文字效果</translation>
+        </message>
+        <message>
+            <source>Left</source>
+            <translation>左</translation>
+        </message>
+        <message>
+            <source>Middle</source>
+            <translation>中</translation>
+        </message>
+        <message>
+            <source>Right</source>
+            <translation>右</translation>
+        </message>
+        <message>
+            <source>Increase font size</source>
+            <translation>增大字号</translation>
+        </message>
+        <message>
+            <source>Decrease font size</source>
+            <translation>减小字号</translation>
+        </message>
     </context>
     <context>
         <name>FontStyleManager</name>
@@ -2107,11 +2148,11 @@ Run detection + OCR to populate text blocks.</source>
             <source>Replace Format</source>
             <translation>替换格式</translation>
         </message>
-            <message>
+        <message>
             <source>Replaced %1 block(s)</source>
             <translation>已替换 %1 个文本块</translation>
         </message>
-</context>
+    </context>
     <context>
         <name>ImgtransProgressMessageBox</name>
         <message>
@@ -2292,6 +2333,46 @@ Run detection + OCR to populate text blocks.</source>
             <location filename="..\ui\drawingpanel.py" line="108" />
             <source>Inpainter</source>
             <translation>修复工具</translation>
+        </message>
+        <message>
+            <source>Tool Type</source>
+            <translation>工具类型</translation>
+        </message>
+        <message>
+            <source>Circle Brush</source>
+            <translation>圆形画笔</translation>
+        </message>
+        <message>
+            <source>Rectangle Brush</source>
+            <translation>矩形画笔</translation>
+        </message>
+        <message>
+            <source>Magic Wand</source>
+            <translation>魔棒</translation>
+        </message>
+        <message>
+            <source>Selection Mode</source>
+            <translation>选择模式</translation>
+        </message>
+        <message>
+            <source>Selection</source>
+            <translation>选区</translation>
+        </message>
+        <message>
+            <source>Selection Interior</source>
+            <translation>选区内部</translation>
+        </message>
+        <message>
+            <source>Selection + Interior</source>
+            <translation>选区 + 内部</translation>
+        </message>
+        <message>
+            <source>Tolerance</source>
+            <translation>容差</translation>
+        </message>
+        <message>
+            <source>Range</source>
+            <translation>范围</translation>
         </message>
     </context>
     <context>
@@ -3842,6 +3923,10 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Inpainter</source>
             <translation>修复工具</translation>
         </message>
+        <message>
+            <source>Rectangle Mask</source>
+            <translation>矩形蒙版</translation>
+        </message>
     </context>
     <context>
         <name>StatusDot</name>
@@ -4448,6 +4533,10 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>Image</source>
             <translation>图像</translation>
+        </message>
+        <message>
+            <source>No history</source>
+            <translation>暂无历史记录</translation>
         </message>
     </context>
     <context>
@@ -6703,6 +6792,46 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Delete mask</source>
             <translation>删除蒙版</translation>
         </message>
+        <message>
+            <source>Erase Inpaint</source>
+            <translation>擦除修复</translation>
+        </message>
+        <message>
+            <source>Pen</source>
+            <translation>画笔</translation>
+        </message>
+        <message>
+            <source>Erase Pen</source>
+            <translation>擦除画笔</translation>
+        </message>
+        <message>
+            <source>Shape Fill</source>
+            <translation>形状填充</translation>
+        </message>
+        <message>
+            <source>Shape Erase</source>
+            <translation>形状擦除</translation>
+        </message>
+        <message>
+            <source>Text Edit</source>
+            <translation>编辑文字</translation>
+        </message>
+        <message>
+            <source>Mask Paint</source>
+            <translation>绘制掩膜</translation>
+        </message>
+        <message>
+            <source>Move Blocks</source>
+            <translation>移动文本块</translation>
+        </message>
+        <message>
+            <source>Resize Block</source>
+            <translation>调整文本块大小</translation>
+        </message>
+        <message>
+            <source>Background Fill</source>
+            <translation>填充背景</translation>
+        </message>
     </context>
     <context>
         <name>EffectDeleteButton</name>
@@ -6925,6 +7054,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Spread</source>
             <translation>扩散</translation>
         </message>
+        <message>
+            <source>Include stroke</source>
+            <translation>包含描边</translation>
+        </message>
     </context>
     <context>
         <name>TextEffectPanel</name>
@@ -7143,6 +7276,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Blend Mode</source>
             <translation>混合模式</translation>
+        </message>
+        <message>
+            <source>Visibility</source>
+            <translation>可见性</translation>
         </message>
     </context>
     <context>
@@ -9464,6 +9601,133 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Close Tab</source>
             <translation>关闭页签</translation>
+        </message>
+    </context>
+    <context>
+        <name>PenConfigPanel</name>
+        <message>
+            <source>Color</source>
+            <translation>颜色</translation>
+        </message>
+        <message>
+            <source>Alpha</source>
+            <translation>不透明度</translation>
+        </message>
+        <message>
+            <source>Thickness</source>
+            <translation>粗细</translation>
+        </message>
+        <message>
+            <source>Shape</source>
+            <translation>形状</translation>
+        </message>
+        <message>
+            <source>Circle</source>
+            <translation>圆形</translation>
+        </message>
+        <message>
+            <source>Rectangle</source>
+            <translation>矩形</translation>
+        </message>
+    </context>
+    <context>
+        <name>ShapeFillPanel</name>
+        <message>
+            <source>Shape</source>
+            <translation>形状</translation>
+        </message>
+        <message>
+            <source>Rectangle</source>
+            <translation>矩形</translation>
+        </message>
+        <message>
+            <source>Ellipse</source>
+            <translation>椭圆</translation>
+        </message>
+        <message>
+            <source>Color</source>
+            <translation>颜色</translation>
+        </message>
+        <message>
+            <source>Fill Color</source>
+            <translation>填充颜色</translation>
+        </message>
+        <message>
+            <source>Alpha</source>
+            <translation>不透明度</translation>
+        </message>
+        <message>
+            <source>Border</source>
+            <translation>边框</translation>
+        </message>
+        <message>
+            <source>Draw shape with border</source>
+            <translation>绘制带边框的形状</translation>
+        </message>
+        <message>
+            <source>Border Width</source>
+            <translation>边框宽度</translation>
+        </message>
+        <message>
+            <source>Border Color</source>
+            <translation>边框颜色</translation>
+        </message>
+    </context>
+    <context>
+        <name>TypingWorkspace</name>
+        <message>
+            <source>Paint a temporary mask (preview only)</source>
+            <translation>涂抹临时掩膜（仅预览）</translation>
+        </message>
+        <message>
+            <source>Bold</source>
+            <translation>粗体</translation>
+        </message>
+    </context>
+    <context>
+        <name>FontSizeDragLabel</name>
+        <message>
+            <source>Drag to resize text</source>
+            <translation>拖动调整文字大小</translation>
+        </message>
+    </context>
+    <context>
+        <name>FontWeightComboBox</name>
+        <message>
+            <source>Thin</source>
+            <translation>极细</translation>
+        </message>
+        <message>
+            <source>Extra Light</source>
+            <translation>特细</translation>
+        </message>
+        <message>
+            <source>Light</source>
+            <translation>细体</translation>
+        </message>
+        <message>
+            <source>Normal</source>
+            <translation>常规</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>中等</translation>
+        </message>
+        <message>
+            <source>Demi Bold</source>
+            <translation>半粗</translation>
+        </message>
+        <message>
+            <source>Bold</source>
+            <translation>粗体</translation>
+        </message>
+        <message>
+            <source>Extra Bold</source>
+            <translation>特粗</translation>
+        </message>
+        <message>
+            <source>Black</source>
+            <translation>黑体</translation>
         </message>
     </context>
 </TS>

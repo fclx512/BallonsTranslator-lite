@@ -85,7 +85,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         choices=("zh_CN", "English"),
         help="UI language (default: pcfg.display_lang)",
     )
-    parser.add_argument("--theme", choices=("antheia", "eva"), default=None)
     parser.add_argument("--dark", action="store_true", help="Start in dark mode")
     parser.add_argument(
         "--persist",
@@ -130,7 +129,6 @@ def create_demo_context(
     *,
     persist: bool | None = None,
     lang: str | None = None,
-    theme_override: tuple[int, bool, bool] | None = None,
     pipeline_bridge: PipelineBridge | DryRunPipelineBridge | None = None,
 ) -> PipelineDemoContext:
     """Build QGuiApplication + engine + Theme/Pipeline singletons + demo project."""
@@ -145,19 +143,8 @@ def create_demo_context(
     translator = _install_translator(app, chosen_lang)
 
     theme = ThemeBridge()
-    theme_name = pcfg.dark_theme if pcfg.darkmode else pcfg.light_theme
-    family = 1 if str(theme_name).startswith("eva") else 0
-    dark = bool(pcfg.darkmode)
-    if args.theme == "eva":
-        family = 1
-    elif args.theme == "antheia":
-        family = 0
-    if args.dark:
-        dark = True
-    if theme_override is not None:
-        family, dark, animation = theme_override
-        theme.set_animation_enabled(animation)
-    theme.apply_theme(family, dark)
+    dark = bool(pcfg.darkmode) or bool(args.dark)
+    theme.apply_theme(dark)
     app.setFont(QFont(theme.fontFamily))
 
     page_names = [] if args.empty_project else list(DEMO_PAGE_NAMES)
@@ -259,7 +246,7 @@ def run_screenshots(args: argparse.Namespace) -> int:
     saved: list[Path] = []
     try:
         # 1. Default recognize task, all pages, light theme.
-        ctx.theme.apply_theme(0, False)
+        ctx.theme.apply_theme(False)
         ctx.controller.setTaskIndex(0)
         ctx.controller.setScope("all")
         ctx.controller.setAdvancedExpanded(False)
@@ -268,12 +255,12 @@ def run_screenshots(args: argparse.Namespace) -> int:
         saved.append(_capture(ctx, out_dir, f"{lang}-light"))
 
         # 2. Same state in dark theme.
-        ctx.theme.apply_theme(0, True)
+        ctx.theme.apply_theme(True)
         _scroll_form(ctx, 0)
         saved.append(_capture(ctx, out_dir, f"{lang}-dark"))
 
         # 3. Render-only task mode.
-        ctx.theme.apply_theme(0, False)
+        ctx.theme.apply_theme(False)
         ctx.controller.setTaskIndex(3)
         _scroll_form(ctx, 0)
         saved.append(_capture(ctx, out_dir, f"{lang}-render-only"))

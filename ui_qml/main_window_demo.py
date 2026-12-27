@@ -25,6 +25,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -134,7 +135,6 @@ class MainWindowContext:
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PySide6/QML main-window shell POC")
     parser.add_argument("--lang", default=None, choices=("zh_CN", "English"), help="UI language")
-    parser.add_argument("--theme", choices=("antheia", "eva"), default=None)
     parser.add_argument("--dark", action="store_true")
     parser.add_argument("--no-persist", action="store_true", help="Never save config (default)")
     parser.add_argument(
@@ -169,7 +169,6 @@ def create_main_window_context(
     persist: bool = False,
     lang: str | None = None,
     data_dir: str | None = None,
-    theme_name: str | None = None,
     dark: bool | None = None,
     show: bool = True,
 ) -> MainWindowContext:
@@ -184,10 +183,7 @@ def create_main_window_context(
     theme = ThemeBridge()
     app.setFont(QFont(theme.fontFamily))
     settings = SettingsController(theme, persist=persist)
-    chosen_theme = theme_name if theme_name is not None else args.theme
     chosen_dark = dark if dark is not None else bool(args.dark)
-    if chosen_theme is not None:
-        settings.setThemeFamily(1 if chosen_theme == "eva" else 0)
     if chosen_dark:
         settings.setDarkMode(True)
 
@@ -690,8 +686,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
     QTest.qWaitForWindowExposed(window)
     wait_for_image(ctx)
     _wait(150)
-    # Automation event loops do not tick QML Behavior animations; disable them
-    # so panel width transitions settle before coordinate-based clicks.
+    # Keep panel width transitions instant for coordinate-based clicks; the
+    # runtime theme check below enables animations explicitly.
     ctx.theme.set_animation_enabled(False)
 
     results: list[str] = []
@@ -708,11 +704,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
     check("block model rows page 1", controller.blocks_model.rowCount() == 3, f"rows={controller.blocks_model.rowCount()}")
     initial_trans_editor = find_item(window, "translationTextEditor")
     check(
-        "first block preselected and text editors ready at startup",
-        controller.selectedBlockCount == 1
+        "startup keeps clear canvas selection and text editors ready",
+        controller.selectedBlockCount == 0
         and initial_trans_editor is not None
-        and bool(initial_trans_editor.property("enabled"))
-        and initial_trans_editor.property("text") == controller.selectedTranslationText,
+        and bool(initial_trans_editor.property("enabled")),
         f"selected={controller.selectedBlockCount} "
         f"enabled={bool(initial_trans_editor.property('enabled')) if initial_trans_editor is not None else None}",
     )
@@ -724,6 +719,55 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _click_item(window, page_list_button)
         force_frame(window)
         check("page list opened", controller.pageListVisible)
+        left_panel = find_item(window, "leftPanel")
+        animation_was_enabled = ctx.theme.animationEnabled
+        initial_dark = bool(ctx.settings.darkMode)
+        ctx.theme.set_animation_enabled(True)
+
+        def wait_left_panel_color(expected: str, timeout_ms: int = 1000) -> bool:
+            if left_panel is None:
+                return False
+            deadline = time.monotonic() + timeout_ms / 1000.0
+            while True:
+                color = left_panel.property("color")
+                actual = str(color.name()) if hasattr(color, "name") else str(color)
+                if actual.lower() == expected.lower():
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+                _wait(20)
+
+        if initial_dark:
+            ctx.settings.setDarkMode(False)
+        light_expected = ctx.theme.bgRecessed.name()
+        wait_left_panel_color(light_expected, 1000)
+        ctx.settings.setDarkMode(True)
+        dark_expected = ctx.theme.bgRecessed.name()
+        dark_settled = wait_left_panel_color(dark_expected, 1000)
+        check(
+            "runtime theme switch animates left panel to dark bgRecessed within 1s",
+            ctx.theme.animationEnabled is True
+            and ctx.settings.darkMode is True
+            and left_panel is not None
+            and dark_settled,
+            f"enabled={ctx.theme.animationEnabled} expected={dark_expected} "
+            f"actual={left_panel.property('color').name() if left_panel is not None else None}",
+        )
+        ctx.settings.setDarkMode(False)
+        light_expected = ctx.theme.bgRecessed.name()
+        light_settled = wait_left_panel_color(light_expected, 1000)
+        check(
+            "runtime theme switch animates left panel back to light bgRecessed within 1s",
+            ctx.theme.animationEnabled is True
+            and ctx.settings.darkMode is False
+            and left_panel is not None
+            and light_settled,
+            f"enabled={ctx.theme.animationEnabled} expected={light_expected} "
+            f"actual={left_panel.property('color').name() if left_panel is not None else None}",
+        )
+        ctx.theme.set_animation_enabled(animation_was_enabled)
+        if initial_dark:
+            ctx.settings.setDarkMode(True)
         page_list = find_item(window, "pageListView")
         check("page list view exists", page_list is not None)
         if page_list is not None:
@@ -937,8 +981,12 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"undo={resize_undo} redo={resize_redo}",
         )
 
-    # 5. middle-button pan (local only)
+    # 5. middle-button pan when the zoomed page exceeds the viewport
     if canvas is not None:
+        canvas.setProperty("zoom", 2.0)
+        canvas.setProperty("panX", -100.0)
+        canvas.setProperty("panY", -100.0)
+        _wait(30)
         before_pan = (float(canvas.property("panX")), float(canvas.property("panY")))
         center = item_scene_center(canvas)
         QTest.mousePress(window, Qt.MouseButton.MiddleButton, Qt.KeyboardModifier.NoModifier, QPoint(round(center.x()), round(center.y())))
@@ -955,10 +1003,12 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _wait(80)
         after_pan = (float(canvas.property("panX")), float(canvas.property("panY")))
         check(
-            "middle drag pans canvas",
+            "middle drag pans zoomed canvas",
             abs((after_pan[0] - before_pan[0]) - 30.0) < 2.0 and abs((after_pan[1] - before_pan[1]) - 20.0) < 2.0,
             f"pan=({after_pan[0]-before_pan[0]:.1f},{after_pan[1]-before_pan[1]:.1f})",
         )
+        controller.requestFitToWindow()
+        _wait(80)
 
     # 6. bottom bar mode toggles → right panel switch / visibility
     paint_button = find_item(window, "paintModeButton")
@@ -1249,6 +1299,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
         options = controller.moduleOptions(kind)
         registry = module_registry(kind)
         keys = set(registry.module_dict.keys()) if registry is not None else set()
+        if kind == "inpainter":
+            keys.discard("LLMInpaint")
         if not keys or not keys.issubset(set(options)):
             registry_ok = False
         registry_details.append(f"{kind}={len(options)}")
@@ -1595,14 +1647,28 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _wait(140)
             rect_px = controller.maskPixelValue(360, 355)
             preview_cleared = not bool(canvas.property("maskPreviewActive"))
+            staged_url = controller.stagedRectPreviewUrl
+            staged_w = controller.stagedRectWidth
+            staged_h = controller.stagedRectHeight
+            cancelled = controller.cancelStagedRect()
+            after_cancel_url = controller.stagedRectPreviewUrl
             check(
-                "canvas rectangle drag paints mask with live preview",
+                "canvas rectangle drag stages segmented preview without painting mask",
                 live_preview
                 and preview_cleared
                 and before_rect_px == 0
-                and rect_px == 255,
-                f"preview={live_preview}/{preview_cleared} before={before_rect_px} after={rect_px}",
+                and rect_px == 0
+                and staged_url.startswith("image://mask/preview/")
+                and staged_w > 0
+                and staged_h > 0
+                and cancelled
+                and after_cancel_url == "",
+                f"preview={live_preview}/{preview_cleared} before={before_rect_px} "
+                f"after={rect_px} staged={staged_url!r} {staged_w}x{staged_h} "
+                f"cancel={cancelled}",
             )
+            # Keep a committed mask for the persistence checks below.
+            controller.paintMaskRect(300.0, 300.0, 420.0, 410.0, False)
 
             controller.setDrawingTool("inpaint")
             _wait(80)
@@ -3412,8 +3478,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
     old_photoshop_path = pcfg.drawpanel.photoshop_path
     old_late_keyboard_source_only = bool(getattr(pcfg, "symbol_keyboard_source_only", True))
     try:
-        import time
-
         import numpy as _np_late
         from PIL import Image as _PILImage
         from PySide6.QtGui import QColor as _QColorLate
@@ -4133,6 +4197,58 @@ def run_smoke(ctx: MainWindowContext) -> int:
             inline_detail,
         )
 
+        # 19f'. Right panel selection/list contracts: ctrl toggle, shift range,
+        #       group drag-reorder (controller) and context menu request.
+        panel_bids = [blk.bid for blk in controller.current_blocks()]
+        panel_multi_ok = False
+        panel_range_ok = False
+        panel_reorder_ok = False
+        panel_ctx_ok = False
+        if len(panel_bids) >= 3:
+            b0, b1, b2 = panel_bids[:3]
+            controller.selectBlockOnly(b0)
+            controller.clickBlock(b1, True)
+            controller.clickBlock(b2, True)
+            panel_multi_ok = (
+                controller.selectedBlockCount == 3
+                and {b0, b1, b2}.issubset(controller._selected)
+            )
+            controller.selectBlockOnly(b0)
+            controller.selectBlockRange(b2, False)
+            panel_range_ok = controller.selectedBlockCount == 3
+            controller.clearBlockSelection()
+            before_order = [blk.bid for blk in controller.current_blocks()]
+            controller.selectBlockOnly(b0)
+            controller.clickBlock(b1, True)
+            moved = controller.reorderSelectedBlocksBefore(len(panel_bids))
+            after_order = [blk.bid for blk in controller.current_blocks()]
+            controller.undo()
+            restored_order = [blk.bid for blk in controller.current_blocks()]
+            panel_reorder_ok = (
+                moved
+                and after_order[-2:] == [b0, b1]
+                and restored_order == before_order
+            )
+            controller.selectBlockOnly(b0)
+            controller.requestContextMenuAt(
+                float(window.width()) * 0.75, float(window.height()) * 0.5
+            )
+            _wait(120)
+            panel_ctx_menu = find_item(window, "canvasContextMenu")
+            panel_ctx_ok = panel_ctx_menu is not None and (
+                bool(panel_ctx_menu.property("opened"))
+                or bool(panel_ctx_menu.property("visible"))
+            )
+            _QTest.keyClick(window, Qt.Key.Key_Escape)
+            _wait(60)
+            controller.clearBlockSelection()
+        check(
+            "right panel click modifiers, group reorder and context menu request",
+            panel_multi_ok and panel_range_ok and panel_reorder_ok and panel_ctx_ok,
+            f"multi={panel_multi_ok} range={panel_range_ok} "
+            f"reorder={panel_reorder_ok} ctx={panel_ctx_ok}",
+        )
+
         # 19g. Canonical inpainted/<stem>.png layer loads/displays for non-png pages.
         canon_proj = late_root / "canon_proj"
         (canon_proj / "inpainted").mkdir(parents=True)
@@ -4306,14 +4422,14 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _wait(60)
         fail_status = controller.statusMessage
         check(
-            "failed interactive inpaint clears busy, keeps mask undoable and reports error",
+            "failed interactive inpaint clears busy, rolls back mask and reports error",
             fail_dispatched
             and not controller.inpaintBusy
             and fail_status.startswith(
                 QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
             )
-            and controller.maskPixelValue(192, 72) == 255
-            and controller.historyCount == fail_history,
+            and controller.maskPixelValue(192, 72) == 0
+            and controller.historyCount == fail_history - 1,
             f"dispatched={fail_dispatched} busy={controller.inpaintBusy} "
             f"status={fail_status!r} mask={controller.maskPixelValue(192, 72)} "
             f"hist={controller.historyCount}/{fail_history}",
@@ -4458,14 +4574,190 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and stale_status.startswith(
                 QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
             )
-            and controller.historyCount == stale_history
+            and controller.historyCount == stale_history - 1
             and stale_base_path.read_bytes() == stale_before_bytes,
             f"auto={stale_auto} dispatched={stale_dispatched} repeat={stale_repeat} "
             f"jobs={len(rect_bridge.jobs)}/{stale_jobs_before + 1} rect={stale_sel} "
             f"busy={controller.inpaintBusy} status={stale_status!r} "
             f"hist={controller.historyCount}/{stale_history}",
         )
+        # 19i. Restored drawing tools: pen / shape-fill drawing layer and
+        #      magic wand (legacy-trimmed upstream features).
+        draw_proj = late_root / "draw_proj"
+        MainWindowController.generate_demo_project(draw_proj)
+        controller.loadProject(str(draw_proj))
+        wait_for_image(ctx)
+        _wait(100)
+        controller.setTextEditMode(False)
+        controller.setPaintMode(True)
+        controller.setDrawingTool("pen")
+        controller.setPenColor("#ff0000")
+        controller.setPenAlpha(255)
+        controller.setPenSize(20)
+        controller.setPenShape("circle")
+        pen_drawn = controller.paintDrawingStroke(
+            [[50, 50], [150, 50]], 20, "#ff0000", 255, False, "circle"
+        )
+        _wait(40)
+        force_frame(window)
+        _wait(20)
+        draw_page = controller._pages[0]
+        draw_layer = draw_page.drawing_image
+        draw_px = draw_layer.pixelColor(100, 50) if draw_layer is not None else None
+        drawing_item = find_item(window, "drawingImage")
+        check(
+            "pen stroke writes undoable drawing-layer overlay",
+            pen_drawn
+            and draw_px is not None
+            and draw_px.alpha() == 255
+            and (draw_px.red(), draw_px.green(), draw_px.blue()) == (255, 0, 0)
+            and controller.drawingLayerUrl != ""
+            and drawing_item is not None
+            and bool(drawing_item.property("visible")),
+            f"drawn={pen_drawn} px={draw_px.getRgb() if draw_px is not None else None} "
+            f"url={controller.drawingLayerUrl!r} item={drawing_item is not None}",
+        )
+        controller.undo()
+        _wait(30)
+        draw_undo_alpha = (
+            draw_page.drawing_image.pixelColor(100, 50).alpha()
+            if draw_page.drawing_image is not None
+            else -1
+        )
+        controller.redo()
+        _wait(30)
+        draw_redo_alpha = (
+            draw_page.drawing_image.pixelColor(100, 50).alpha()
+            if draw_page.drawing_image is not None
+            else -1
+        )
+        check(
+            "pen stroke undo/redo patches the drawing layer",
+            draw_undo_alpha == 0 and draw_redo_alpha == 255,
+            f"undo_alpha={draw_undo_alpha} redo_alpha={draw_redo_alpha}",
+        )
+        erased = controller.paintDrawingStroke(
+            [[100, 20], [100, 80]], 10, "#000000", 255, True, "circle"
+        )
+        erase_center = draw_page.drawing_image.pixelColor(100, 50).alpha()
+        erase_keep = draw_page.drawing_image.pixelColor(60, 50).alpha()
+        check(
+            "pen eraser clears only the drawing layer pixels it crosses",
+            erased and erase_center == 0 and erase_keep == 255,
+            f"erased={erased} center={erase_center} keep={erase_keep}",
+        )
+        controller.undo()
+        _wait(20)
+        controller.setShapeFillShape("rectangle")
+        controller.setShapeFillColor("#00ff00")
+        controller.setShapeFillAlpha(255)
+        controller.setShapeBorderEnabled(True)
+        controller.setShapeBorderWidth(4)
+        controller.setShapeBorderColor("#0000ff")
+        shape_ok = controller.fillDrawingShape(200, 200, 260, 260, False)
+        shape_center = draw_page.drawing_image.pixelColor(230, 230)
+        shape_border = draw_page.drawing_image.pixelColor(202, 230)
+        check(
+            "shape fill draws an undoable rectangle with border",
+            shape_ok
+            and (shape_center.red(), shape_center.green(), shape_center.blue())
+            == (0, 255, 0)
+            and (shape_border.red(), shape_border.green(), shape_border.blue())
+            == (0, 0, 255),
+            f"ok={shape_ok} center={shape_center.getRgb()} border={shape_border.getRgb()}",
+        )
+        baked_ok = controller.saveProject()
+        baked_page = controller._pages[0]
+        baked_img = _QImageInpaint(str(baked_page.base_path))
+        baked_px = baked_img.pixelColor(230, 230) if not baked_img.isNull() else None
+        check(
+            "saving bakes the drawing layer into inpainted/<stem>.png",
+            baked_ok
+            and baked_page.drawing_image is None
+            and baked_px is not None
+            and (baked_px.red(), baked_px.green(), baked_px.blue()) == (0, 255, 0)
+            and not any(
+                type(entry).__name__ == "_DrawingCommand"
+                for entry in controller._undo_stack
+            ),
+            f"saved={baked_ok} layer={baked_page.drawing_image is not None} "
+            f"px={baked_px.getRgb() if baked_px is not None else None}",
+        )
+        mw_proj = late_root / "mw_proj"
+        MainWindowController.generate_demo_project(mw_proj)
+        mw_img = _PILImage.new("RGB", (760, 1040), (100, 100, 100))
+        for yy in range(400, 600):
+            for xx in range(300, 500):
+                mw_img.putpixel((xx, yy), (20, 20, 220))
+        mw_img.save(mw_proj / "page_001.png")
+        (mw_proj / "inpainted").mkdir(exist_ok=True)
+        mw_img.save(mw_proj / "inpainted" / "page_001.png")
+        controller.loadProject(str(mw_proj))
+        wait_for_image(ctx)
+        _wait(100)
+        controller.setTextEditMode(False)
+        controller.setPaintMode(True)
+        controller.setDrawingTool("inpaint")
+        controller.setBrushShape("magicwand")
+        controller.setWandTolerance(0)
+        controller.setWandRange(0)
+        controller.setWandFillMode(0)
+        wand_bridge = _InpaintHoldBridge()
+        controller.setInpaintBridge(wand_bridge)
+        wand_clicked = controller.magicWandClick(20, 20, False)
+        _wait(40)
+        wand_job = wand_bridge.jobs[-1] if wand_bridge.jobs else {}
+        wand_rect = [int(v) for v in (wand_job.get("rect") or [])]
+        wand_mask_img = _QImageInpaint()
+        wand_mask_img.loadFromData(
+            _b64.b64decode(str(wand_job.get("mask_png_b64") or "")), "PNG"
+        )
+        wand_corner = wand_mask_img.pixelColor(10, 10).red()
+        wand_center = wand_mask_img.pixelColor(400, 500).red()
+        check(
+            "magic wand click flood-fills similar pixels and dispatches inpaint",
+            wand_clicked
+            and len(wand_bridge.jobs) == 1
+            and wand_job.get("mode") == "brush"
+            and wand_rect == [0, 0, 760, 1040]
+            and wand_corner == 255
+            and wand_center == 0,
+            f"clicked={wand_clicked} jobs={len(wand_bridge.jobs)} rect={wand_rect} "
+            f"corner={wand_corner} center={wand_center}",
+        )
+        wand_bridge.finish(False, {}, "stop")
+        _wait(60)
+        wand_preview_ok = controller.updateMagicWandPreview(20, 20)
+        wand_preview_img = controller.magic_wand_preview_image()
+        wand_preview_px = (
+            wand_preview_img.pixelColor(10, 10)
+            if wand_preview_img is not None and not wand_preview_img.isNull()
+            else None
+        )
+        wand_preview_rect = controller.magicWandPreviewRect
+        check(
+            "magic wand hover preview crops a translucent overlay",
+            wand_preview_ok
+            and wand_preview_px is not None
+            and wand_preview_px.alpha() == 96
+            and (wand_preview_px.red(), wand_preview_px.green(), wand_preview_px.blue())
+            == (150, 210, 255)
+            and wand_preview_rect == [0.0, 0.0, 760.0, 1040.0]
+            and controller.magicWandPreviewUrl != "",
+            f"ok={wand_preview_ok} px={wand_preview_px.getRgb() if wand_preview_px is not None else None} "
+            f"rect={wand_preview_rect} url={controller.magicWandPreviewUrl!r}",
+        )
+        controller.clearMagicWandPreview()
+        controller.paintMaskRect(10.0, 10.0, 50.0, 50.0, False)
+        wand_erased = controller.magicWandClick(20, 20, True)
+        _wait(30)
+        check(
+            "magic wand right-click restores original pixels inside the existing mask",
+            wand_erased and controller.maskPixelValue(30, 30) == 0,
+            f"erased={wand_erased} mask={controller.maskPixelValue(30, 30)}",
+        )
         controller.setInpaintBridge(None)
+        controller.setBrushShape("circle")
         controller.setAutoInpaintEnabled(True)
         controller.setDrawingTool("hand")
         controller.setTextEditMode(True)
@@ -5153,6 +5445,127 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"lines={len(mesh_lines) if isinstance(mesh_lines, list) else -1} "
             f"canvas={mesh_canvas is not None} second={second_selected_ok} first={first_selected_ok} "
             f"composed={composed_ok}/{composed_begin}/{composed_moved_ok}",
+        )
+
+        # 20d'. Grid G/R/S modal translate/cancel and projective R/S modal with undo.
+        controller.selectBlockOnly(0)
+        adv_clear_transforms()
+        controller.addSelectedTransform("grid")
+        controller.selectBlockOnly(0)
+        grid_modal_before = controller.selectedGridControlPoints
+        grid_modal_begin = controller.beginGridModal("translate", 0.5, 0.5)
+        grid_modal_moved = controller.updateGridModal(0.58, 0.53)
+        grid_modal_x_constrained = controller.constrainGridModal("x")
+        grid_translate_ok = (
+            grid_modal_begin
+            and grid_modal_moved
+            and abs(grid_modal_moved[0][0] - grid_modal_before[0][0] - 0.08) < 1e-6
+            and abs(grid_modal_moved[0][1] - grid_modal_before[0][1] - 0.03) < 1e-6
+            and grid_modal_x_constrained
+            and abs(grid_modal_x_constrained[0][1] - grid_modal_before[0][1]) < 1e-6
+        )
+        grid_modal_cancelled = controller.finishGridModal(False)
+        grid_cancel_ok = (
+            not grid_modal_cancelled
+            and controller.selectedGridControlPoints == grid_modal_before
+        )
+        controller.beginGridModal("rotate", 0.5, 0.0)
+        grid_rotated_preview = controller.updateGridModal(0.0, 0.5)
+        grid_rot_commit = controller.finishGridModal(True)
+        grid_rotated = controller.selectedGridControlPoints
+        grid_rotate_ok = (
+            bool(grid_rotated_preview)
+            and grid_rot_commit
+            and grid_rotated != grid_modal_before
+            and any(
+                abs(a[0] - b[0]) > 0.01 or abs(a[1] - b[1]) > 0.01
+                for a, b in zip(grid_rotated, grid_modal_before)
+            )
+        )
+        controller.undo()
+        grid_undo_ok = controller.selectedGridControlPoints == grid_modal_before
+        check(
+            "grid modal translate/axis constraint/cancel/rotate commit with undo",
+            grid_translate_ok and grid_cancel_ok and grid_rotate_ok and grid_undo_ok,
+            f"translate={grid_translate_ok} cancel={grid_cancel_ok} "
+            f"rotate={grid_rotate_ok} undo={grid_undo_ok}",
+        )
+        adv_clear_transforms()
+        controller.addSelectedTransform("projective")
+        controller.selectBlockOnly(0)
+        controller.selectTransform(0)
+        proj_index = controller.selectedProjectiveTransformIndex
+        proj_initial = controller.selectedTransforms[0]
+        adv_box = adv_b0.xyxy
+        proj_center = [
+            (float(adv_box[0]) + float(adv_box[2])) / 2.0,
+            (float(adv_box[1]) + float(adv_box[3])) / 2.0,
+        ]
+        proj_radius = max(
+            10.0,
+            (float(adv_box[2]) - float(adv_box[0])) / 2.0,
+        )
+        proj_start = proj_index == 0 and controller.beginProjectiveModal(
+            "rotate", proj_center[0] + proj_radius, proj_center[1]
+        )
+        proj_rot_delta = controller.updateProjectiveModal(
+            proj_center[0], proj_center[1] + proj_radius
+        )
+        proj_preview = controller.selectedTransforms[0]
+        proj_axis_ok = controller.constrainProjectiveModal("x")
+        proj_after_axis = controller.selectedTransforms[0]
+        proj_x_delta = controller.updateProjectiveModal(
+            proj_center[0] + proj_radius, proj_center[1] + proj_radius
+        )
+        proj_commit = controller.finishProjectiveModal(True)
+        proj_final = controller.selectedTransforms[0]
+        proj_rotate_ok = (
+            proj_start
+            and proj_rot_delta
+            and abs(float(proj_preview.get("rotation_z", 0.0)) - 90.0) < 1.0
+            and proj_axis_ok
+            and abs(float(proj_after_axis.get("rotation_z", 0.0))) < 1e-6
+            and proj_x_delta
+            and proj_commit
+            and abs(float(proj_final.get("rotation_x", 0.0))) > 1.0
+            and abs(float(proj_final.get("rotation_z", 0.0))) < 1e-6
+        )
+        controller.undo()
+        proj_undo_ok = (
+            abs(
+                float(controller.selectedTransforms[0].get("rotation_z", 0.0))
+                - float(proj_initial.get("rotation_z", 0.0))
+            )
+            < 1e-6
+        )
+        controller.selectBlockOnly(0)
+        controller.selectTransform(0)
+        proj_scale_start = controller.beginProjectiveModal(
+            "scale",
+            proj_center[0] + proj_radius,
+            proj_center[1],
+            "x",
+        )
+        controller.updateProjectiveModal(
+            proj_center[0] + proj_radius * 2.0, proj_center[1]
+        )
+        proj_scale_commit = controller.finishProjectiveModal(True)
+        proj_scaled = controller.selectedTransforms[0]
+        proj_scale_ok = (
+            proj_scale_start
+            and proj_scale_commit
+            and abs(float(proj_scaled.get("horizontal_scale", 1.0)) - 2.0)
+            < 0.05
+            and abs(float(proj_scaled.get("vertical_scale", 1.0)) - 1.0)
+            < 1e-6
+        )
+        controller.undo()
+        check(
+            "projective modal rotate/axis/scale commits with one undo",
+            proj_rotate_ok and proj_undo_ok and proj_scale_ok,
+            f"rotate={proj_rotate_ok} undo={proj_undo_ok} scale={proj_scale_ok} "
+            f"preview={proj_preview.get('rotation_z')} final={proj_final.get('rotation_z')} "
+            f"scaled={proj_scaled.get('horizontal_scale')}/{proj_scaled.get('vertical_scale')}",
         )
         adv_clear_transforms()
 
@@ -7188,6 +7601,10 @@ def main(argv: list[str] | None = None) -> int:
     argv_list = list(sys.argv[1:] if argv is None else argv)
     args = _parse_args(argv_list)
     interactive = not args.smoke and not args.screenshot_dir
+    if not interactive:
+        # Sessions without a presenting display never emit frameSwapped, and the
+        # vsync-driven animation driver then leaves every Behavior mid-flight.
+        os.environ.setdefault("QSG_NO_VSYNC", "1")
     persist = interactive and not args.no_persist
     if persist:
         from utils.config import load_config

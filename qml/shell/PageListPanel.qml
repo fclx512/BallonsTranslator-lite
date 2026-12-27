@@ -132,6 +132,19 @@ Rectangle {
         }
     }
 
+    Connections {
+        target: MainWindow
+        function onCurrentPageIndexChanged() {
+            if (MainWindow.currentPageIndex >= 0)
+                pageList.positionViewAtIndex(MainWindow.currentPageIndex, ListView.Contain)
+        }
+    }
+
+    Component.onCompleted: {
+        if (MainWindow.currentPageIndex >= 0)
+            pageList.positionViewAtIndex(MainWindow.currentPageIndex, ListView.Contain)
+    }
+
     // Legacy PAGELIST_THUMBNAIL_SIZE = 48.
     readonly property int thumbSize: Theme.space10 + Theme.space2
 }

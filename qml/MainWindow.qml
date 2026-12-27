@@ -412,6 +412,22 @@ ApplicationWindow {
             MainWindow.selectPage(0)
     }
 
+    function navigatePrev(altKey) {
+        if (MainWindow.switchBlockFromPanelEditor(-1))
+            return
+        if (!altKey && MainWindow.inlineEditing)
+            return
+        window.previousPage()
+    }
+
+    function navigateNext(altKey) {
+        if (MainWindow.switchBlockFromPanelEditor(1))
+            return
+        if (!altKey && MainWindow.inlineEditing)
+            return
+        window.nextPage()
+    }
+
     Shortcut {
         sequences: window.shortcutMap["undo"] || []
         enabled: MainWindow.canUndo && !Pipeline.isRunning
@@ -434,23 +450,25 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["prev_page"] || []
-        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: window.previousPage()
+        enabled: (MainWindow.pageCount > 1 || MainWindow.textEditMode)
+                 && !Pipeline.isRunning && !MainWindow.inlineEditing
+        onActivated: window.navigatePrev(false)
     }
     Shortcut {
         sequences: window.shortcutMap["next_page"] || []
-        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: window.nextPage()
+        enabled: (MainWindow.pageCount > 1 || MainWindow.textEditMode)
+                 && !Pipeline.isRunning && !MainWindow.inlineEditing
+        onActivated: window.navigateNext(false)
     }
     Shortcut {
         sequences: window.shortcutMap["prev_page_alt"] || []
-        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: window.previousPage()
+        enabled: !Pipeline.isRunning
+        onActivated: window.navigatePrev(true)
     }
     Shortcut {
         sequences: window.shortcutMap["next_page_alt"] || []
-        enabled: MainWindow.pageCount > 1 && !Pipeline.isRunning
-        onActivated: window.nextPage()
+        enabled: !Pipeline.isRunning
+        onActivated: window.navigateNext(true)
     }
     Shortcut {
         sequences: window.shortcutMap["textedit_mode"] || []
@@ -472,7 +490,7 @@ ApplicationWindow {
         enabled: !Pipeline.isRunning
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
-                MainWindow.clearMask()
+                MainWindow.cancelStagedRect()
             else
                 MainWindow.deleteSelectedBlocks(1)
         }
@@ -482,10 +500,15 @@ ApplicationWindow {
         enabled: !Pipeline.isRunning
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
-                MainWindow.clearMask()
+                MainWindow.cancelStagedRect()
             else if (MainWindow.textEditMode)
                 MainWindow.deleteSelectedBlocks(0)
         }
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+D"
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        onActivated: MainWindow.deleteSelectedBlocks(1)
     }
     Shortcut {
         sequences: window.shortcutMap["select_all"] || []
@@ -607,6 +630,22 @@ ApplicationWindow {
         sequence: "Ctrl+0"
         enabled: !Pipeline.isRunning
         onActivated: MainWindow.requestFitToWindow()
+    }
+
+    DropArea {
+        id: windowDropArea
+        anchors.fill: parent
+        z: 200
+        onEntered: function(drag) {
+            if (drag.hasUrls)
+                drag.accepted = true
+        }
+        onDropped: function(drop) {
+            if (!drop.hasUrls)
+                return
+            if (MainWindow.openDroppedUrls(drop.urls))
+                drop.accept()
+        }
     }
 
 }

@@ -180,8 +180,14 @@ class ModuleConfig(Config):
 
 @nested_dataclass
 class DrawPanelConfig(Config):
+    pentool_color: list = field(default_factory=lambda: [0, 0, 0])
+    pentool_width: float = 30.0
+    pentool_shape: int = 0
     inpainter_width: float = 30.0
     inpainter_shape: int = 0
+    magicwand_tolerance: int = 32
+    magicwand_range: int = 0
+    magicwand_fill_mode: int = 0
     inpaint_crop_ratio: str = ""
     inpaint_crop_mode: bool = False
     current_tool: int = 0
@@ -189,6 +195,12 @@ class DrawPanelConfig(Config):
     rectool_auto: bool = False
     rectool_method: int = 0
     recttool_dilate_ksize: int = 0
+    shape_fill_shape: str = "rectangle"
+    shape_fill_color: str = "#ffffff"
+    shape_fill_alpha: int = 255
+    shape_border_enabled: bool = False
+    shape_border_width: int = 5
+    shape_border_color: str = "#000000"
     photoshop_path: str = ""
     qwen_padding: QwenPadding = field(default_factory=QwenPadding)
 
@@ -496,8 +508,8 @@ class ProgramConfig(Config):
     gsearch_range: int = 0
 
     darkmode: bool = False
-    light_theme: str = "antheia-light"
-    dark_theme: str = "antheia-dark"
+    light_theme: str = "eva-light"
+    dark_theme: str = "eva-dark"
     show_source_text: bool = True
     show_trans_text: bool = True
     display_lang: str = field(
@@ -598,7 +610,7 @@ class ProgramConfig(Config):
 
     # ── Right-click context menu customization ─────────────
     context_menu_order: List[str] = field(default_factory=lambda: [
-        "copy", "paste", "delete", "delete_mask",
+        "copy", "paste", "delete", "delete_mask", "delete_recover",
         "copy_src", "paste_src",
         "---",
         "reset_angle", "squeeze", "normalize_breaks",
@@ -964,6 +976,11 @@ def load_config(config_path: str = shared.CONFIG_PATH):
             pcfg.dark_theme = old
         else:
             pcfg.light_theme = old
+    # Antheia palette retired: saved configs fall back to the EVA pair.
+    if not str(pcfg.light_theme).startswith("eva"):
+        pcfg.light_theme = "eva-light"
+    if not str(pcfg.dark_theme).startswith("eva"):
+        pcfg.dark_theme = "eva-dark"
 
     # Text styles are optional startup data: a read-only config directory must
     # degrade to "no persisted styles" (empty list), not abort startup.  This

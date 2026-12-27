@@ -28,13 +28,17 @@ Item {
     property real previewY: 0.0
     property real previewW: 0.0
     property real previewH: 0.0
+    property real previewAngle: 0.0
     // Block currently being edited inline on the canvas; its baked translation
     // texture is hidden so the live TextEdit overlay is the only text shown.
     property int editingBlockId: -1
+    // Single selected block currently owning the resize/rotate handles.
+    property int handleBlockId: -1
     // Selected block whose bubble anchors are being edited on the canvas;
     // legacy hides the 8 rectangle resize handles while the bubble control
     // owns the block's geometry.
     property int bubbleEditBlockId: -1
+    property int hoveredBlockId: -1
 
     readonly property real invZoom: zoom > 0.0001 ? 1.0 / zoom : 1.0
     // Legacy TextBlkItem guide colors (ui/textitem.py TEXTRECT_*).
@@ -92,6 +96,7 @@ Item {
                 required property real textRenderH
                 required property real textPadding
                 required property var outlineNodes
+                required property bool hasLowConfTag
 
                 readonly property bool usePreview: root.previewActive && root.previewBlockId === blockDelegate.blockId
                 readonly property real effectiveX: usePreview ? root.previewX : blockX
@@ -103,7 +108,7 @@ Item {
                 y: effectiveY + (selected ? root.dragDy : 0)
                 width: effectiveW
                 height: effectiveH
-                rotation: blockAngle
+                rotation: usePreview ? root.previewAngle : blockAngle
                 transformOrigin: Item.Center
 
                 // Translation texture: with Overflow Clip on, text is clipped
@@ -145,7 +150,10 @@ Item {
                     id: outlineShape
                     anchors.fill: parent
                     visible: blockDelegate.selected || root.showOutlines
-                    opacity: blockDelegate.selected ? 1.0 : root.textOpacity
+                             || blockDelegate.blockId === root.hoveredBlockId
+                    opacity: blockDelegate.selected
+                             || blockDelegate.blockId === root.hoveredBlockId
+                             ? 1.0 : root.textOpacity
 
                     ShapePath {
                         strokeColor: blockDelegate.selected
@@ -167,7 +175,7 @@ Item {
                     }
                 }
 
-                // 8 resize handles (visual for the POC; interaction wired later).
+                // 8 resize/rotate handles for the active single selection.
                 Repeater {
                     model: [
                         [0.0, 0.0], [0.5, 0.0], [1.0, 0.0],
@@ -178,7 +186,8 @@ Item {
                     Rectangle {
                         id: handleRect
                         required property var modelData
-                        visible: blockDelegate.selected
+                        visible: blockDelegate.blockId === root.handleBlockId
+                                 && blockDelegate.blockId !== root.editingBlockId
                                  && blockDelegate.blockId !== root.bubbleEditBlockId
                         width: Theme.space2 * root.invZoom
                         height: width
@@ -191,8 +200,35 @@ Item {
                 }
 
                 Rectangle {
+                    id: tagBadge
+                    objectName: "tagBadge"
+                    visible: Settings.showTagBadge && blockDelegate.hasLowConfTag
+                    width: tagText.implicitWidth + 8 * root.invZoom
+                    height: tagText.implicitHeight + 4 * root.invZoom
+                    x: blockDelegate.effectiveW - width
+                    y: -height
+                    radius: 3 * root.invZoom
+                    color: blockDelegate.selected
+                           ? Theme.accent
+                           : Qt.rgba(225 / 255.0, 88 / 255.0, 62 / 255.0, 220 / 255.0)
+                    opacity: blockDelegate.selected ? 0.85 : 1.0
+                    z: 2
+
+                    Text {
+                        id: tagText
+                        anchors.centerIn: parent
+                        text: "!"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Math.max(1, Math.round(11 * root.invZoom))
+                        font.bold: true
+                        color: Theme.inverseText
+                    }
+                }
+
+                Rectangle {
                     id: seqBadge
                     visible: Settings.showSeqBadge
+                             && blockDelegate.blockId !== root.editingBlockId
                     height: Theme.space4 * root.invZoom
                     width: Math.max((Theme.space4 + Theme.spaceHalf) * root.invZoom, seqText.implicitWidth + Theme.space2 * root.invZoom)
                     radius: Theme.radiusSm * root.invZoom

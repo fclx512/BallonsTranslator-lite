@@ -15,6 +15,10 @@ ColumnLayout {
 
     property int currentTab: 0
 
+    function selectTab(index) {
+        page.currentTab = Math.max(0, Math.min(3, Math.floor(Number(index))))
+    }
+
     // Page-local help badge: same visuals as the shared HelpBadge plus a
     // ``tip`` property so tooltip text is visible to accessibility/inventory.
     component PipelineHelpBadge: Item {

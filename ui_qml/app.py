@@ -78,12 +78,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         choices=("zh_CN", "English"),
         help="UI language (default: pcfg.display_lang)",
     )
-    parser.add_argument(
-        "--theme",
-        choices=("antheia", "eva"),
-        default=None,
-        help="Theme family override for this run",
-    )
     parser.add_argument("--dark", action="store_true", help="Start in dark mode")
     parser.add_argument(
         "--no-persist",
@@ -136,8 +130,6 @@ def create_qml_app(
     quick_menus = QuickMenusController(persist=persist)
     llm.profilesChanged.connect(pipeline.refreshProfiles)
 
-    if args.theme is not None:
-        controller.setThemeFamily(1 if args.theme == "eva" else 0)
     if args.dark:
         controller.setDarkMode(True)
 

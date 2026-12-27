@@ -69,8 +69,8 @@ def _setup_app(args):
     pcfg.check_update_on_startup = False
     pcfg.display_lang = "zh_CN"
     pcfg.darkmode = bool(args.dark)
-    pcfg.light_theme = "antheia-light"
-    pcfg.dark_theme = "antheia-dark"
+    pcfg.light_theme = "eva-light"
+    pcfg.dark_theme = "eva-dark"
     pcfg.animation_fps = -1
 
     try:

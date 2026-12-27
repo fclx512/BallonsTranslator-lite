@@ -28,6 +28,25 @@ ApplicationWindow {
         window.currentPage = key
     }
 
+    function applyRequestedTarget() {
+        const target = Settings.settingsTargetPage
+        if (!target)
+            return
+        window.selectPage(target)
+        if (target === "pipeline" && Settings.settingsPipelineTab >= 0)
+            pipelinePage.selectTab(Settings.settingsPipelineTab)
+        Settings.clearSettingsTarget()
+    }
+
+    Component.onCompleted: window.applyRequestedTarget()
+
+    Connections {
+        target: Settings
+        function onSettingsTargetChanged() {
+            window.applyRequestedTarget()
+        }
+    }
+
     Behavior on color {
         enabled: Theme.animationEnabled
         ColorAnimation { duration: Theme.motionNormal }
@@ -229,6 +248,7 @@ ApplicationWindow {
                                 visible: window.currentPage === "models"
                             }
                             PipelinePage {
+                                id: pipelinePage
                                 visible: window.currentPage === "pipeline"
                             }
                             LlmProfilePage {

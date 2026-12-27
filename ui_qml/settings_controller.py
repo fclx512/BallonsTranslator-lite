@@ -20,7 +20,6 @@ _ANIMATION_FPS_TO_INDEX = {0: 0, 60: 1, 30: 2, -1: 3}
 
 
 class SettingsController(BaseSettingsController):
-    themeFamilyChanged = Signal()
     darkModeChanged = Signal()
     animationModeChanged = Signal()
     fitWindowChanged = Signal()
@@ -33,11 +32,14 @@ class SettingsController(BaseSettingsController):
     redetectDetectorChanged = Signal()
     redetectDeviceChanged = Signal()
     originalTransparencyPresetChanged = Signal()
+    settingsTargetChanged = Signal()
 
     def __init__(self, theme, persist: bool = True, parent: QObject | None = None):
         super().__init__(persist, parent)
         self._theme = theme
-        self._theme.apply_theme(self.themeFamily, bool(pcfg.darkmode))
+        self._settings_target_page = ""
+        self._settings_pipeline_tab = -1
+        self._theme.apply_theme(bool(pcfg.darkmode))
         self._theme.set_animation_enabled(int(getattr(pcfg, "animation_fps", 0)) >= 0)
         self._detector_model = StringListModel(self._detector_keys())
         self._device_model = StringListModel(["CPU", "GPU"])
@@ -59,27 +61,9 @@ class SettingsController(BaseSettingsController):
             LOGGER.error(f"QML settings save failed: {exc}")
 
     def _apply_theme(self) -> None:
-        self._theme.apply_theme(self.themeFamily, bool(pcfg.darkmode))
+        self._theme.apply_theme(bool(pcfg.darkmode))
 
     # ── theme ─────────────────────────────────────────────────
-
-    @Property(int, notify=themeFamilyChanged)
-    def themeFamily(self) -> int:
-        name = pcfg.dark_theme if pcfg.darkmode else pcfg.light_theme
-        return 1 if str(name).startswith("eva") else 0
-
-    @Slot(int)
-    def setThemeFamily(self, value: int) -> None:
-        value = 1 if int(value) == 1 else 0
-        if value == self.themeFamily:
-            return
-        if value == 1:
-            pcfg.light_theme, pcfg.dark_theme = "eva-light", "eva-dark"
-        else:
-            pcfg.light_theme, pcfg.dark_theme = "antheia-light", "antheia-dark"
-        self._apply_theme()
-        self.themeFamilyChanged.emit()
-        self._save()
 
     @Property(bool, notify=darkModeChanged)
     def darkMode(self) -> bool:
@@ -136,6 +120,32 @@ class SettingsController(BaseSettingsController):
         pcfg.fit_window_on_page_switch = enabled
         self.fitWindowOnPageSwitchChanged.emit()
         self._save()
+
+    @Property(str, notify=settingsTargetChanged)
+    def settingsTargetPage(self) -> str:
+        return self._settings_target_page
+
+    @Property(int, notify=settingsTargetChanged)
+    def settingsPipelineTab(self) -> int:
+        return self._settings_pipeline_tab
+
+    @Slot(str, int)
+    def setSettingsTarget(self, page: str, pipeline_tab: int) -> None:
+        page = str(page or "")
+        tab = int(pipeline_tab)
+        if page == self._settings_target_page and tab == self._settings_pipeline_tab:
+            return
+        self._settings_target_page = page
+        self._settings_pipeline_tab = tab
+        self.settingsTargetChanged.emit()
+
+    @Slot()
+    def clearSettingsTarget(self) -> None:
+        if not self._settings_target_page and self._settings_pipeline_tab < 0:
+            return
+        self._settings_target_page = ""
+        self._settings_pipeline_tab = -1
+        self.settingsTargetChanged.emit()
 
     @Property(bool, notify=showSeqBadgeChanged)
     def showSeqBadge(self) -> bool:

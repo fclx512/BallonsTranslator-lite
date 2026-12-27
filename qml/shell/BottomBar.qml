@@ -91,7 +91,7 @@ Rectangle {
         PaintSlider {
             id: textLayerSlider
             objectName: "textLayerSlider"
-            caption: qsTranslate("BottomBar", "Text layer opacity")
+            caption: qsTranslate("BottomBar", "Editing layer opacity")
             value: MainWindow.textLayerOpacity
             onMoved: MainWindow.setTextLayerOpacity(Math.round(value))
         }

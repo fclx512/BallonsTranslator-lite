@@ -1480,7 +1480,6 @@ class ConfigPanel(Widget):
     clip_overflow_changed = Signal()
     bubble_margin_changed = Signal()
     apply_auto_tate_chu_yoko_requested = Signal()
-    theme_changed = Signal()
     check_update = Signal()
     check_commit_update = Signal()
 
@@ -2296,24 +2295,6 @@ class ConfigPanel(Widget):
 
         # Appearance section — UI animation smoothness
         interface_layout = _section_body(interface_root, self.tr("Appearance"))
-
-        self.theme_combo = ConfigComboBox(scrollWidget=self)
-        self.theme_combo.setFixedWidth(CONFIG_COMBOBOX_MIDEAN)
-        self.theme_combo.addItems(
-            [
-                self.tr("Neutral Gray (Antheia)"),
-                self.tr("Classic Blue-Gray (EVA)"),
-            ]
-        )
-        self.theme_combo.setCurrentIndex(self._theme_family_index())
-        self.theme_combo.activated.connect(self._on_theme_changed)
-        interface_layout.addWidget(
-            ConfigFormRow(
-                self.tr("UI Theme"),
-                self.theme_combo,
-                note=self.tr("<p>Switch the built-in light/dark color pair. Both pairs stay available and the choice is saved to <b>config.json</b>.</p>"),
-            )
-        )
 
         self.anim_combo = ConfigComboBox(scrollWidget=self)
         self.anim_combo.setFixedWidth(CONFIG_COMBOBOX_MIDEAN)
@@ -3649,18 +3630,6 @@ class ConfigPanel(Widget):
 
         save_config()
         self.shortcuts_changed.emit()
-
-    def _theme_family_index(self) -> int:
-        """0 = Antheia neutral gray, 1 = classic EVA blue-gray."""
-        name = pcfg.dark_theme if pcfg.darkmode else pcfg.light_theme
-        return 1 if name.startswith("eva") else 0
-
-    def _on_theme_changed(self, idx: int) -> None:
-        if idx == 1:
-            pcfg.light_theme, pcfg.dark_theme = "eva-light", "eva-dark"
-        else:
-            pcfg.light_theme, pcfg.dark_theme = "antheia-light", "antheia-dark"
-        self.theme_changed.emit()
 
     def _on_anim_mode_changed(self):
         idx = self.anim_combo.currentIndex()

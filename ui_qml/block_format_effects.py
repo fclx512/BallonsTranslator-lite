@@ -1929,6 +1929,7 @@ def effect_to_dict(effect: TextEffect, index: int) -> dict:
             }
         )
         result.update(_paint_payload(effect.paint))
+        result["angle"] = float(effect.angle)
     elif isinstance(effect, GlowEffect):
         result.update(
             {

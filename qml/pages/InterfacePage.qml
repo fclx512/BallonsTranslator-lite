@@ -17,30 +17,11 @@ ColumnLayout {
         title: qsTranslate("ConfigPanel", "Appearance")
 
         SettingRow {
-            label: qsTranslate("ConfigPanel", "UI Theme")
-            note: qsTranslate("ConfigPanel", "<p>Switch the built-in light/dark color pair. Both pairs stay available and the choice is saved to <b>config.json</b>.</p>")
-
-            AppComboBox {
-                objectName: "themeCombo"
-                Layout.preferredWidth: Theme.comboWidthShort
-                implicitHeight: 34
-                font.pixelSize: 14
-                model: [
-                    qsTranslate("ConfigPanel", "Neutral Gray (Antheia)"),
-                    qsTranslate("ConfigPanel", "Classic Blue-Gray (EVA)")
-                ]
-                currentIndex: Settings.themeFamily
-                onActivated: function(index) {
-                    Settings.setThemeFamily(index)
-                }
-            }
-        }
-
-        SettingRow {
             label: qsTranslate("ConfigPanel", "Animation")
             note: qsTranslate("ConfigPanel", "<p>Controls UI transition smoothness:</p><p><b>Auto</b> — matches display refresh rate<br/><b>Specific FPS</b> — cap GPU usage<br/><b>Off</b> — disables all animations</p>")
 
             AppComboBox {
+                objectName: "animationCombo"
                 Layout.preferredWidth: Theme.comboWidthShort
                 implicitHeight: 34
                 font.pixelSize: 14

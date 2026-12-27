@@ -169,7 +169,7 @@ def fake_model_packages() -> list[dict]:
     ]
 
 
-def ensure_parity_project(directory: str | Path) -> Path:
+def ensure_parity_project(directory: str | Path, *, page_footer: bool = True) -> Path:
     """Create the fixture project if missing and return its directory."""
     from PIL import Image, ImageDraw, ImageFont
 
@@ -221,12 +221,13 @@ def ensure_parity_project(directory: str | Path) -> Path:
         for x in range(0, width, 80):
             draw.line([(x, 0), (x, height)], fill=(238, 234, 224), width=1)
         draw.rectangle([20, 20, width - 20, height - 20], outline=(190, 182, 168), width=2)
-        draw.text(
-            (28, height - 44),
-            f"Demo page {page_index + 1} / {len(PAGES_SPEC)}",
-            fill=(120, 112, 100),
-            font=_font(18),
-        )
+        if page_footer:
+            draw.text(
+                (28, height - 44),
+                f"Demo page {page_index + 1} / {len(PAGES_SPEC)}",
+                fill=(120, 112, 100),
+                font=_font(18),
+            )
 
         inpainted = original.copy()
         inpaint_draw = ImageDraw.Draw(inpainted)

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
+import QtQuick.Window
 import Ballons.Theme 1.0
 import Ballons.Backend 1.0
 import Ballons.Pipeline 1.0
@@ -36,19 +37,48 @@ Rectangle {
     readonly property real textOpacity: MainWindow.textLayerOpacity / 100.0
     readonly property string baseImageUrl: MainWindow.baseImageUrl
     readonly property string originalImageUrl: MainWindow.originalImageUrl
+    readonly property string drawingLayerUrl: MainWindow.drawingLayerUrl
+    readonly property string wandPreviewUrl: MainWindow.magicWandPreviewUrl
+    readonly property var wandPreviewRect: MainWindow.magicWandPreviewRect
     readonly property bool paintMode: MainWindow.paintMode
     readonly property string drawingTool: MainWindow.drawingTool
     readonly property bool drawingActive: paintMode && pageWidth > 0 && drawingTool !== "hand" && !MainWindow.inpaintBusy
-    readonly property bool strokeTool: drawingActive && (drawingTool === "inpaint" || drawingTool === "ai" || drawingTool === "eraser")
+    readonly property string brushShape: MainWindow.brushShape
+    readonly property bool wandTool: drawingActive && drawingTool === "inpaint" && brushShape === "magicwand"
+    readonly property bool strokeTool: drawingActive && (drawingTool === "inpaint" || drawingTool === "ai" || drawingTool === "eraser") && !wandTool
+    readonly property bool penTool: drawingActive && drawingTool === "pen"
+    readonly property bool shapeTool: drawingActive && drawingTool === "shape"
+    readonly property string penColor: MainWindow.penColor
+    readonly property int penAlpha: MainWindow.penAlpha
+    readonly property real penSize: MainWindow.penSize
+    readonly property string penShape: MainWindow.penShape
+    readonly property string shapeFillColor: MainWindow.shapeFillColor
+    readonly property int shapeFillAlpha: MainWindow.shapeFillAlpha
+    readonly property string shapeFillShape: MainWindow.shapeFillShape
+    readonly property bool shapeBorderEnabled: MainWindow.shapeBorderEnabled
+    readonly property int shapeBorderWidth: MainWindow.shapeBorderWidth
+    readonly property string shapeBorderColor: MainWindow.shapeBorderColor
     readonly property string maskColor: MainWindow.maskColor
     readonly property real brushSize: MainWindow.brushSize
-    readonly property string brushShape: MainWindow.brushShape
     readonly property bool maskOverlayVisible: pageWidth > 0 && MainWindow.maskImageUrl !== "" && !MainWindow.textEditMode && MainWindow.maskOpacity > 0
     readonly property bool redetectMode: MainWindow.redetectMode && MainWindow.textEditMode
     readonly property bool gridEditActive: MainWindow.textEditMode && !root.redetectMode
         && MainWindow.selectedBlockCount === 1
         && MainWindow.selectedGridTransformIndex >= 0
         && MainWindow.selectedGridControlPoints.length > 0
+    readonly property int projectiveTransformIndex: MainWindow.selectedProjectiveTransformIndex
+    readonly property var projectiveTransform: {
+        const index = root.projectiveTransformIndex
+        const list = MainWindow.selectedTransforms
+        if (index >= 0 && list && index < list.length)
+            return list[index]
+        return null
+    }
+    readonly property bool projectiveEditActive: MainWindow.textEditMode
+        && !root.redetectMode && !root.gridEditActive && !root.alignModeActive
+        && MainWindow.selectedBlockCount === 1
+        && root.projectiveTransformIndex >= 0
+        && root.projectiveTransform !== null
     readonly property bool alignModeActive: MainWindow.alignModeActive
     readonly property bool bubbleEditActive: MainWindow.textEditMode && !root.paintMode
         && !root.redetectMode && !root.alignModeActive && !root.gridEditActive
@@ -117,6 +147,19 @@ Rectangle {
     property real previewW: 0.0
     property real previewH: 0.0
     property bool resizePreviewActive: false
+    property bool rotatingBlock: false
+    property int rotateBlockId: -1
+    property real rotateCenterX: 0.0
+    property real rotateCenterY: 0.0
+    property real rotateStartPointerAngle: 0.0
+    property real rotateOriginalAngle: 0.0
+    property real rotatePreviewAngle: 0.0
+    property bool rotatePreviewActive: false
+    property bool creatingBlock: false
+    property real createStartX: 0.0
+    property real createStartY: 0.0
+    property real createEndX: 0.0
+    property real createEndY: 0.0
     readonly property real resizeMinSize: Theme.space4
     property bool viewInitialized: false
     property bool needInitialView: false
@@ -125,6 +168,16 @@ Rectangle {
     property bool maskPreviewActive: false
     property bool maskPreviewRect: false
     property bool maskPreviewErase: false
+    property bool maskPreviewRight: false
+    property bool maskPreviewHold: false
+    property bool maskPreviewLine: false
+    property var maskLineAnchor: null
+    property var maskLineStart: null
+    property bool adjustingBrush: false
+    property real brushAdjustStartX: 0.0
+    property real brushAdjustStartSize: 0.0
+    property real brushAdjustPreviewSize: 0.0
+    readonly property real activeBrushSize: adjustingBrush ? brushAdjustPreviewSize : brushSize
     property var maskPreviewPoints: []
     property real maskRectStartX: 0.0
     property real maskRectStartY: 0.0
@@ -133,9 +186,71 @@ Rectangle {
     property bool maskHover: false
     property real maskHoverX: 0.0
     property real maskHoverY: 0.0
+    property bool penDrawing: false
+    property bool penErase: false
+    property bool penPreviewLine: false
+    property var penLineAnchor: null
+    property var penLineStart: null
+    property var penPoints: []
+    property bool shapeDragging: false
+    property bool shapeErase: false
+    property real shapeStartX: 0.0
+    property real shapeStartY: 0.0
+    property real shapeEndX: 0.0
+    property real shapeEndY: 0.0
+    property int hoverHandle: -1
+    property real scrollDragPan: 0.0
+    property real scrollDragStart: 0.0
+    readonly property real overflowMarginX: MainWindow.overflowMode ? root.pageWidth * root.zoom * 0.3 : 0.0
+    readonly property real overflowMarginY: MainWindow.overflowMode ? root.pageHeight * root.zoom * 0.3 : 0.0
+    readonly property real sceneContentW: root.pageWidth * root.zoom + 2 * root.overflowMarginX
+    readonly property real sceneContentH: root.pageHeight * root.zoom + 2 * root.overflowMarginY
+    readonly property bool hScrollVisible: root.pageWidth > 0 && root.sceneContentW > root.width + 0.5
+    readonly property bool vScrollVisible: root.pageHeight > 0 && root.sceneContentH > root.height + 0.5
+    readonly property real scrollBarSize: Theme.space2
+    readonly property real hBarWidth: Math.max(1, root.width - 2 * Theme.space1
+                                               - (root.vScrollVisible ? root.scrollBarSize + Theme.space1 : 0))
+    readonly property real vBarHeight: Math.max(1, root.height - 2 * Theme.space1
+                                                - (root.hScrollVisible ? root.scrollBarSize + Theme.space1 : 0))
+    readonly property real hThumbW: Math.max(Theme.space4,
+                                             root.hBarWidth * root.width / Math.max(1, root.sceneContentW))
+    readonly property real vThumbH: Math.max(Theme.space4,
+                                             root.vBarHeight * root.height / Math.max(1, root.sceneContentH))
+    readonly property real hThumbX: {
+        const denom = root.sceneContentW - root.width
+        if (denom <= 0.5)
+            return 0
+        const frac = Math.max(0, Math.min(1,
+            (-root.panX + root.overflowMarginX) / denom))
+        return frac * (root.hBarWidth - root.hThumbW)
+    }
+    readonly property real vThumbY: {
+        const denom = root.sceneContentH - root.height
+        if (denom <= 0.5)
+            return 0
+        const frac = Math.max(0, Math.min(1,
+            (-root.panY + root.overflowMarginY) / denom))
+        return frac * (root.vBarHeight - root.vThumbH)
+    }
     property var gridPreviewPoints: []
     property int gridDragIndex: -1
     property int gridRefreshToken: 0
+    property bool gridModalActive: false
+    property string gridModalMode: ""
+    property var gridModalPoints: []
+    property bool projectiveModalActive: false
+    property string projectiveModalMode: ""
+    property string projectiveModalAxis: ""
+    property bool projectiveRingDragging: false
+    property string projectiveHoverAxis: ""
+    property bool moveModalActive: false
+    property string moveModalAxis: ""
+    property real moveModalStartX: 0.0
+    property real moveModalStartY: 0.0
+    property real pointerScreenX: 0.0
+    property real pointerScreenY: 0.0
+    property real pointerPageX: 0.0
+    property real pointerPageY: 0.0
     property int inlineEditBlockId: -1
     property string inlineEditText: ""
     property real inlineEditBlockX: 0.0
@@ -146,6 +261,10 @@ Rectangle {
         root.gridRefreshToken
         root.gridDragIndex
         root.gridPreviewPoints
+        root.gridModalActive
+        root.gridModalPoints
+        if (root.gridModalActive && root.gridModalPoints.length > 0)
+            return MainWindow.gridDisplayPointsForPoints(root.gridModalPoints)
         if (root.gridDragIndex >= 0 && root.gridPreviewPoints.length > 0)
             return MainWindow.gridDisplayPointsForPoints(root.gridPreviewPoints)
         return MainWindow.selectedGridDisplayPoints
@@ -154,6 +273,10 @@ Rectangle {
         root.gridRefreshToken
         root.gridDragIndex
         root.gridPreviewPoints
+        root.gridModalActive
+        root.gridModalPoints
+        if (root.gridModalActive && root.gridModalPoints.length > 0)
+            return MainWindow.gridMeshLinesForPoints(root.gridModalPoints)
         if (root.gridDragIndex >= 0 && root.gridPreviewPoints.length > 0)
             return MainWindow.gridMeshLinesForPoints(root.gridPreviewPoints)
         return MainWindow.selectedGridMeshLines
@@ -214,6 +337,78 @@ Rectangle {
         visible: root.maskOverlayVisible
     }
 
+    // Pen / shape-fill drawing layer (upstream drawingLayer); shares the
+    // editing-layer opacity and is baked into the page image on save.
+    Image {
+        id: drawingImage
+        objectName: "drawingImage"
+        x: root.panX
+        y: root.panY
+        width: root.pageWidth * root.zoom
+        height: root.pageHeight * root.zoom
+        source: root.drawingLayerUrl
+        opacity: root.textOpacity
+        asynchronous: true
+        cache: false
+        smooth: true
+        fillMode: Image.Stretch
+        visible: root.pageWidth > 0 && source !== ""
+    }
+
+    // Magic wand hover preview (pale overlay of the region a click selects).
+    Image {
+        id: wandPreviewImage
+        objectName: "wandPreviewImage"
+        x: root.panX + (root.wandPreviewRect.length >= 4
+            ? root.wandPreviewRect[0] * root.zoom : 0)
+        y: root.panY + (root.wandPreviewRect.length >= 4
+            ? root.wandPreviewRect[1] * root.zoom : 0)
+        width: root.wandPreviewRect.length >= 4
+            ? root.wandPreviewRect[2] * root.zoom : 0
+        height: root.wandPreviewRect.length >= 4
+            ? root.wandPreviewRect[3] * root.zoom : 0
+        source: root.wandTool ? root.wandPreviewUrl : ""
+        cache: false
+        smooth: true
+        fillMode: Image.Stretch
+        visible: root.wandTool && root.pageWidth > 0
+                 && root.wandPreviewUrl !== ""
+                 && root.wandPreviewRect.length >= 4
+        z: 3
+    }
+
+    Timer {
+        id: wandPreviewTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (root.wandTool && root.pageWidth > 0
+                    && root.insideImage(root.pointerScreenX, root.pointerScreenY))
+                MainWindow.updateMagicWandPreview(
+                    root.pointerPageX, root.pointerPageY
+                )
+            else
+                MainWindow.clearMagicWandPreview()
+        }
+    }
+
+    // Staged rectangle selection preview (segmentation mask, not committed yet).
+    Image {
+        id: stagedMaskPreview
+        objectName: "stagedMaskPreview"
+        x: root.panX + MainWindow.stagedRectX * root.zoom
+        y: root.panY + MainWindow.stagedRectY * root.zoom
+        width: MainWindow.stagedRectWidth * root.zoom
+        height: MainWindow.stagedRectHeight * root.zoom
+        source: MainWindow.stagedRectPreviewUrl
+        visible: root.paintMode && root.drawingTool === "rect" && source !== ""
+        cache: false
+        asynchronous: false
+        smooth: true
+        fillMode: Image.Stretch
+        z: 4
+    }
+
     // Interactive inpaint busy badge (worker runs outside the QML process).
     Rectangle {
         id: inpaintBusyBanner
@@ -260,8 +455,253 @@ Rectangle {
         previewY: root.previewY
         previewW: root.previewW
         previewH: root.previewH
+        previewAngle: root.rotatingBlock
+                      ? root.rotatePreviewAngle
+                      : (root.resizeBlockId >= 0
+                         ? (MainWindow.blockAngle(root.resizeBlockId) || 0) : 0)
         editingBlockId: root.inlineEditBlockId
+        handleBlockId: MainWindow.selectedBlockCount === 1
+                       ? MainWindow.singleSelectedBlockId : -1
         bubbleEditBlockId: root.bubbleEditActive ? MainWindow.singleSelectedBlockId : -1
+        hoveredBlockId: MainWindow.hoveredBlockId
+    }
+
+    HoverHandler {
+        id: canvasHover
+        onPointChanged: {
+            if (!MainWindow.textEditMode || root.paintMode || root.gridEditActive
+                    || root.inlineEditBlockId >= 0 || root.panning
+                    || root.rotatingBlock || root.resizingBlock
+                    || root.draggingBlock || root.creatingBlock) {
+                MainWindow.setHoveredBlock(-1)
+                return
+            }
+            const p = point.position
+            const px = (p.x - root.panX) / root.zoom
+            const py = (p.y - root.panY) / root.zoom
+            MainWindow.setHoveredBlock(MainWindow.hitTestBlock(px, py))
+        }
+        onHoveredChanged: {
+            if (!hovered)
+                MainWindow.setHoveredBlock(-1)
+        }
+    }
+
+    // Manual text block creation preview (right-drag in text block mode).
+    Rectangle {
+        id: createBlockPreview
+        objectName: "createBlockPreview"
+        visible: root.creatingBlock
+        x: root.panX + Math.min(root.createStartX, root.createEndX) * root.zoom
+        y: root.panY + Math.min(root.createStartY, root.createEndY) * root.zoom
+        width: Math.abs(root.createEndX - root.createStartX) * root.zoom
+        height: Math.abs(root.createEndY - root.createStartY) * root.zoom
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.accent
+        z: 15
+    }
+
+    // Canvas scrollbars: replace upstream QGraphicsView scroll bars, mapped to
+    // panX/panY including the 30% overflow-mode scene margin.
+    Rectangle {
+        id: hScrollBar
+        objectName: "canvasHScrollBar"
+        visible: root.hScrollVisible
+        z: 30
+        x: Theme.space1
+        y: root.height - Theme.space1 - root.scrollBarSize
+        width: root.hBarWidth
+        height: root.scrollBarSize
+        radius: height / 2
+        color: Theme.withAlpha(Theme.textMuted, 0.12)
+
+        Rectangle {
+            id: hScrollThumb
+            objectName: "canvasHScrollThumb"
+            x: root.hThumbX
+            width: root.hThumbW
+            height: parent.height
+            radius: height / 2
+            color: hThumbMouse.pressed
+                   ? Theme.accent : Theme.withAlpha(Theme.textMuted, 0.55)
+
+            MouseArea {
+                id: hThumbMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPressed: function(mouse) {
+                    root.scrollDragPan = root.panX
+                    root.scrollDragStart = mouse.x
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    const travel = Math.max(1, root.hBarWidth - root.hThumbW)
+                    const denom = root.sceneContentW - root.width
+                    root.panX = root.scrollDragPan
+                            - (mouse.x - root.scrollDragStart) * denom / travel
+                    root.clampPan()
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: vScrollBar
+        objectName: "canvasVScrollBar"
+        visible: root.vScrollVisible
+        z: 30
+        x: root.width - Theme.space1 - root.scrollBarSize
+        y: Theme.space1
+        width: root.scrollBarSize
+        height: root.vBarHeight
+        radius: width / 2
+        color: Theme.withAlpha(Theme.textMuted, 0.12)
+
+        Rectangle {
+            id: vScrollThumb
+            objectName: "canvasVScrollThumb"
+            y: root.vThumbY
+            width: parent.width
+            height: root.vThumbH
+            radius: width / 2
+            color: vThumbMouse.pressed
+                   ? Theme.accent : Theme.withAlpha(Theme.textMuted, 0.55)
+
+            MouseArea {
+                id: vThumbMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPressed: function(mouse) {
+                    root.scrollDragPan = root.panY
+                    root.scrollDragStart = mouse.y
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    const travel = Math.max(1, root.vBarHeight - root.vThumbH)
+                    const denom = root.sceneContentH - root.height
+                    root.panY = root.scrollDragPan
+                            - (mouse.y - root.scrollDragStart) * denom / travel
+                    root.clampPan()
+                }
+            }
+        }
+    }
+
+    // Live pen stroke / shape-fill preview (committed on release).
+    Canvas {
+        id: drawingPreviewCanvas
+        objectName: "drawingPreviewCanvas"
+        anchors.fill: parent
+        visible: root.penDrawing || root.shapeDragging
+        antialiasing: true
+
+        Connections {
+            target: root
+            function onPenDrawingChanged() { drawingPreviewCanvas.requestPaint() }
+            function onPenPointsChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeDraggingChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeStartXChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeStartYChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeEndXChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeEndYChanged() { drawingPreviewCanvas.requestPaint() }
+            function onPenColorChanged() { drawingPreviewCanvas.requestPaint() }
+            function onPenAlphaChanged() { drawingPreviewCanvas.requestPaint() }
+            function onPenSizeChanged() { drawingPreviewCanvas.requestPaint() }
+            function onPenShapeChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeFillColorChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeFillAlphaChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeFillShapeChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeBorderEnabledChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeBorderWidthChanged() { drawingPreviewCanvas.requestPaint() }
+            function onShapeBorderColorChanged() { drawingPreviewCanvas.requestPaint() }
+        }
+
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            if (root.penDrawing && root.penPoints.length > 0) {
+                const pts = root.penPoints
+                const lw = Math.max(1.0, root.penSize * root.zoom)
+                ctx.save()
+                ctx.globalAlpha = root.penErase
+                                ? 0.45
+                                : Math.max(0.05, root.penAlpha / 255.0)
+                ctx.fillStyle = root.penErase ? "#e1583e" : root.penColor
+                ctx.strokeStyle = root.penErase ? "#e1583e" : root.penColor
+                const toScreen = function(pt) {
+                    return [
+                        root.panX + pt[0] * root.zoom,
+                        root.panY + pt[1] * root.zoom
+                    ]
+                }
+                if (root.penShape === "rect") {
+                    for (let i = 0; i < pts.length; ++i) {
+                        const s = toScreen(pts[i])
+                        ctx.fillRect(s[0] - lw / 2, s[1] - lw / 2, lw, lw)
+                    }
+                } else if (pts.length === 1) {
+                    const s = toScreen(pts[0])
+                    ctx.beginPath()
+                    ctx.arc(s[0], s[1], lw / 2, 0, Math.PI * 2)
+                    ctx.fill()
+                } else {
+                    ctx.lineWidth = lw
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    const first = toScreen(pts[0])
+                    ctx.moveTo(first[0], first[1])
+                    for (let i = 1; i < pts.length; ++i) {
+                        const s = toScreen(pts[i])
+                        ctx.lineTo(s[0], s[1])
+                    }
+                    ctx.stroke()
+                }
+                ctx.restore()
+            }
+            if (root.shapeDragging) {
+                const x1 = Math.min(root.shapeStartX, root.shapeEndX)
+                const y1 = Math.min(root.shapeStartY, root.shapeEndY)
+                const w = Math.abs(root.shapeEndX - root.shapeStartX)
+                const h = Math.abs(root.shapeEndY - root.shapeStartY)
+                const sx = root.panX + x1 * root.zoom
+                const sy = root.panY + y1 * root.zoom
+                const sw = w * root.zoom
+                const sh = h * root.zoom
+                ctx.save()
+                ctx.beginPath()
+                if (root.shapeFillShape === "ellipse")
+                    ctx.ellipse(sx, sy, sw / 2, sh / 2, 0, 0, Math.PI * 2)
+                else
+                    ctx.rect(sx, sy, sw, sh)
+                if (root.shapeErase) {
+                    ctx.globalAlpha = 0.35
+                    ctx.fillStyle = "#e1583e"
+                    ctx.fill()
+                } else {
+                    ctx.globalAlpha = Math.max(
+                        0.05, root.shapeFillAlpha / 255.0
+                    )
+                    ctx.fillStyle = root.shapeFillColor
+                    ctx.fill()
+                    if (root.shapeBorderEnabled
+                            && root.shapeBorderWidth > 0) {
+                        ctx.globalAlpha = 1.0
+                        ctx.lineWidth = Math.max(
+                            1.0, root.shapeBorderWidth * root.zoom
+                        )
+                        ctx.strokeStyle = root.shapeBorderColor
+                        ctx.stroke()
+                    }
+                }
+                ctx.restore()
+            }
+        }
     }
 
     // Live paint preview (stroke / rectangle / brush cursor outline).
@@ -269,7 +709,9 @@ Rectangle {
         id: maskPreviewCanvas
         objectName: "maskPreviewCanvas"
         anchors.fill: parent
-        visible: root.maskPreviewActive || (root.strokeTool && root.maskHover && !root.panning)
+        visible: root.maskPreviewActive || root.adjustingBrush
+                 || ((root.strokeTool || root.penTool)
+                     && root.maskHover && !root.panning)
         antialiasing: true
 
         onPaint: {
@@ -293,7 +735,7 @@ Rectangle {
                     )
                 } else if (root.maskPreviewPoints.length > 0) {
                     var pts = root.maskPreviewPoints
-                    var lw = Math.max(1.0, root.brushSize * root.zoom)
+                    var lw = Math.max(1.0, root.activeBrushSize * root.zoom)
                     ctx.lineWidth = lw
                     ctx.lineCap = root.brushShape === "rect" ? "square" : "round"
                     ctx.lineJoin = root.brushShape === "rect" ? "miter" : "round"
@@ -323,14 +765,19 @@ Rectangle {
                     }
                 }
             }
-            if ((root.strokeTool || (root.drawingActive && root.drawingTool === "rect"))
+            if ((root.strokeTool || (root.drawingActive && root.drawingTool === "rect")
+                    || root.adjustingBrush || root.penTool)
                     && root.maskHover && !root.panning) {
-                var radius = Math.max(2.0, root.brushSize * root.zoom / 2.0)
+                var cursorSize = root.penTool ? root.penSize : root.activeBrushSize
+                var radius = Math.max(2.0, cursorSize * root.zoom / 2.0)
+                var rectShape = root.penTool
+                    ? root.penShape === "rect"
+                    : (root.brushShape === "rect" && root.drawingTool !== "rect")
                 ctx.globalAlpha = 0.9
-                ctx.strokeStyle = root.maskColor
+                ctx.strokeStyle = root.penTool ? root.penColor : root.maskColor
                 ctx.lineWidth = 1.0
                 ctx.beginPath()
-                if (root.brushShape === "rect" && root.drawingTool !== "rect") {
+                if (rectShape) {
                     ctx.rect(root.maskHoverX - radius, root.maskHoverY - radius, radius * 2.0, radius * 2.0)
                 } else {
                     ctx.arc(root.maskHoverX, root.maskHoverY, radius, 0, Math.PI * 2.0)
@@ -551,17 +998,260 @@ Rectangle {
     MouseArea {
         id: canvasMouse
         anchors.fill: parent
+        focus: true
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         cursorShape: root.panning ? Qt.ClosedHandCursor
+                   : root.rotatingBlock ? Qt.ClosedHandCursor
+                   : root.resizingBlock ? root.handleCursor(root.resizeHandle)
+                   : root.hoverHandle >= 0 ? root.handleCursor(root.hoverHandle)
+                   : (root.projectiveModalActive || root.moveModalActive)
+                     ? Qt.ClosedHandCursor
+                   : (root.projectiveEditActive && root.projectiveHoverAxis !== "")
+                     ? Qt.OpenHandCursor
                    : (root.alignModeActive || root.drawingActive || root.redetectMode)
                      ? Qt.CrossCursor
                    : Qt.ArrowCursor
+
+        Keys.onPressed: function(event) {
+            const alt = (event.modifiers & Qt.AltModifier) !== 0
+            const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+            const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            if (event.key === Qt.Key_Escape) {
+                if (root.moveModalActive) {
+                    root.finishMoveModal(false)
+                    event.accepted = true
+                    return
+                }
+                if (root.gridModalActive) {
+                    root.finishGridModal(false)
+                    event.accepted = true
+                    return
+                }
+                if (root.projectiveModalActive) {
+                    root.finishProjectiveModal(false)
+                    event.accepted = true
+                    return
+                }
+                if (root.gridEditActive) {
+                    if (root.gridDragIndex >= 0)
+                        root.finishGridDrag(false)
+                    else
+                        MainWindow.selectTransform(-1)
+                    event.accepted = true
+                    return
+                }
+                if (root.rotatingBlock) {
+                    root.rotatingBlock = false
+                    root.rotateBlockId = -1
+                    root.rotatePreviewActive = false
+                    event.accepted = true
+                    return
+                }
+                if (root.resizingBlock) {
+                    root.resizingBlock = false
+                    root.resizePreviewActive = false
+                    root.resizeHandle = -1
+                    event.accepted = true
+                    return
+                }
+                if (root.creatingBlock) {
+                    root.creatingBlock = false
+                    root.contextMenuPressHandled = false
+                    event.accepted = true
+                    return
+                }
+                if (root.adjustingBrush) {
+                    root.adjustingBrush = false
+                    maskPreviewCanvas.requestPaint()
+                    event.accepted = true
+                    return
+                }
+                if (root.penDrawing || root.shapeDragging) {
+                    root.clearDrawingGesture()
+                    event.accepted = true
+                    return
+                }
+                if (root.maskPreviewActive || root.redetectDragActive
+                        || root.panning || root.rubberBandActive) {
+                    root.maskPreviewActive = false
+                    root.redetectDragActive = false
+                    root.panning = false
+                    root.rubberBandActive = false
+                    root.maskLineAnchor = null
+                    root.clearMaskPreview()
+                    event.accepted = true
+                    return
+                }
+                if (root.inlineEditBlockId >= 0) {
+                    root.endInlineEdit()
+                    event.accepted = true
+                }
+                return
+            }
+            if (!MainWindow.textEditMode || root.paintMode)
+                return
+            if (!alt && !ctrl && !shift) {
+                if (root.gridModalActive) {
+                    if (event.key === Qt.Key_X || event.key === Qt.Key_Y) {
+                        root.constrainGridModalAxis(
+                            event.key === Qt.Key_X ? "x" : "y"
+                        )
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_G || event.key === Qt.Key_R
+                            || event.key === Qt.Key_S) {
+                        root.startGridModal(
+                            event.key === Qt.Key_G ? "translate"
+                            : (event.key === Qt.Key_R ? "rotate" : "scale")
+                        )
+                        event.accepted = true
+                        return
+                    }
+                } else if (root.gridEditActive) {
+                    if (event.key === Qt.Key_G || event.key === Qt.Key_R
+                            || event.key === Qt.Key_S) {
+                        root.startGridModal(
+                            event.key === Qt.Key_G ? "translate"
+                            : (event.key === Qt.Key_R ? "rotate" : "scale")
+                        )
+                        event.accepted = true
+                        return
+                    }
+                }
+                if (root.projectiveModalActive) {
+                    if (event.key === Qt.Key_X || event.key === Qt.Key_Y
+                            || event.key === Qt.Key_Z) {
+                        root.constrainProjectiveAxis(
+                            event.key === Qt.Key_X ? "x"
+                            : (event.key === Qt.Key_Y ? "y" : "z")
+                        )
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_R || event.key === Qt.Key_S) {
+                        root.startProjectiveModal(
+                            event.key === Qt.Key_R ? "rotate" : "scale", ""
+                        )
+                        event.accepted = true
+                        return
+                    }
+                } else if (root.projectiveEditActive) {
+                    if (event.key === Qt.Key_R || event.key === Qt.Key_S) {
+                        root.startProjectiveModal(
+                            event.key === Qt.Key_R ? "rotate" : "scale", ""
+                        )
+                        event.accepted = true
+                        return
+                    }
+                }
+                if (root.moveModalActive) {
+                    if (event.key === Qt.Key_Return
+                            || event.key === Qt.Key_Enter) {
+                        root.finishMoveModal(true)
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_X || event.key === Qt.Key_Y) {
+                        root.moveModalAxis = event.key === Qt.Key_X ? "x" : "y"
+                        root.updateMoveModal()
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_R || event.key === Qt.Key_S) {
+                        root.finishMoveModal(false)
+                        event.accepted = true
+                        return
+                    }
+                } else if (!root.gridEditActive && !root.gridModalActive
+                        && MainWindow.selectedBlockCount > 0
+                        && event.key === Qt.Key_G) {
+                    root.startMoveModal()
+                    event.accepted = true
+                    return
+                }
+            }
+            if (ctrl && !alt && (event.key === Qt.Key_C || event.key === Qt.Key_V)) {
+                const cmd = event.key === Qt.Key_C
+                          ? (shift ? "copy_src" : "copy")
+                          : (shift ? "paste_src" : "paste")
+                MainWindow.runContextMenuCommand(cmd)
+                event.accepted = true
+                return
+            }
+            if (alt && !ctrl && (event.key === Qt.Key_W || event.key === Qt.Key_A
+                    || event.key === Qt.Key_Left || event.key === Qt.Key_Up)) {
+                MainWindow.switchSelectedBlock(-1)
+                event.accepted = true
+                return
+            }
+            if (alt && !ctrl && (event.key === Qt.Key_S || event.key === Qt.Key_D
+                    || event.key === Qt.Key_Right || event.key === Qt.Key_Down)) {
+                MainWindow.switchSelectedBlock(1)
+                event.accepted = true
+                return
+            }
+            if (!alt && !ctrl && !shift) {
+                let dx = 0
+                let dy = 0
+                if (event.key === Qt.Key_Left) dx = -1
+                else if (event.key === Qt.Key_Right) dx = 1
+                else if (event.key === Qt.Key_Up) dy = -1
+                else if (event.key === Qt.Key_Down) dy = 1
+                if (dx !== 0 || dy !== 0) {
+                    if (MainWindow.moveSelectedBlocksByKey(dx, dy))
+                        event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_O) {
+                    const nextOpacity = MainWindow.textLayerOpacity === 0 ? 100 : 0
+                    MainWindow.setTextLayerOpacity(nextOpacity)
+                    MainWindow.setOriginalCompare(100 - nextOpacity)
+                    event.accepted = true
+                    return
+                }
+                if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) {
+                    const digit = event.key - Qt.Key_0
+                    MainWindow.applyStylePreset((digit - 1 + 10) % 10)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_N) {
+                    MainWindow.runContextMenuCommand("seq_badge")
+                    event.accepted = true
+                    return
+                }
+            }
+        }
 
         onPressed: function(mouse) {
             root.cancelPendingFit()
             if (mouse.button === Qt.RightButton)
                 root.contextMenuPressHandled = false
+            if (root.gridModalActive || root.projectiveModalActive
+                    || root.moveModalActive) {
+                if (mouse.button === Qt.LeftButton) {
+                    if (root.moveModalActive)
+                        root.finishMoveModal(true)
+                    else if (root.gridModalActive)
+                        root.finishGridModal(true)
+                    else
+                        root.finishProjectiveModal(true)
+                    mouse.accepted = true
+                    return
+                }
+                if (mouse.button === Qt.RightButton) {
+                    if (root.moveModalActive)
+                        root.finishMoveModal(false)
+                    else if (root.gridModalActive)
+                        root.finishGridModal(false)
+                    else
+                        root.finishProjectiveModal(false)
+                    mouse.accepted = true
+                    return
+                }
+            }
             if (root.pageWidth > 0 && MainWindow.textEditMode && !root.paintMode) {
                 MainWindow.setCanvasCursorPos(
                     (mouse.x - root.panX) / root.zoom,
@@ -603,6 +1293,19 @@ Rectangle {
             }
             if (root.pageWidth <= 0)
                 return
+            if (mouse.button === Qt.RightButton && MainWindow.textEditMode
+                    && !root.paintMode && MainWindow.textBlockMode
+                    && MainWindow.selectedBlockCount === 0 && !root.redetectMode) {
+                const startPoint = root.clampedPagePoint(mouse.x, mouse.y)
+                root.creatingBlock = true
+                root.createStartX = startPoint[0]
+                root.createStartY = startPoint[1]
+                root.createEndX = startPoint[0]
+                root.createEndY = startPoint[1]
+                root.contextMenuPressHandled = true
+                mouse.accepted = true
+                return
+            }
             if (mouse.button === Qt.LeftButton && MainWindow.colorSampleMode) {
                 const sampleX = (mouse.x - root.panX) / root.zoom
                 const sampleY = (mouse.y - root.panY) / root.zoom
@@ -639,6 +1342,50 @@ Rectangle {
                 }
                 if (!root.drawingActive)
                     return
+                if (root.penTool) {
+                    if ((mouse.button === Qt.LeftButton
+                            || mouse.button === Qt.RightButton)
+                            && root.insideImage(mouse.x, mouse.y)) {
+                        root.beginPenStroke(mouse)
+                        mouse.accepted = true
+                    }
+                    return
+                }
+                if (root.shapeTool) {
+                    if ((mouse.button === Qt.LeftButton
+                            || mouse.button === Qt.RightButton)
+                            && root.insideImage(mouse.x, mouse.y)) {
+                        root.beginShapeDrag(mouse)
+                        mouse.accepted = true
+                    }
+                    return
+                }
+                if (root.wandTool) {
+                    if ((mouse.button === Qt.LeftButton
+                            || mouse.button === Qt.RightButton)
+                            && root.insideImage(mouse.x, mouse.y)) {
+                        const px = (mouse.x - root.panX) / root.zoom
+                        const py = (mouse.y - root.panY) / root.zoom
+                        MainWindow.magicWandClick(
+                            px, py, mouse.button === Qt.RightButton
+                        )
+                        mouse.accepted = true
+                    }
+                    return
+                }
+                if (root.strokeTool && mouse.button === Qt.LeftButton
+                        && (mouse.modifiers & Qt.AltModifier) !== 0) {
+                    root.adjustingBrush = true
+                    root.brushAdjustStartX = mouse.x
+                    root.brushAdjustStartSize = root.brushSize
+                    root.brushAdjustPreviewSize = root.brushSize
+                    root.maskHover = true
+                    root.maskHoverX = mouse.x
+                    root.maskHoverY = mouse.y
+                    maskPreviewCanvas.requestPaint()
+                    mouse.accepted = true
+                    return
+                }
                 if (mouse.button === Qt.LeftButton || mouse.button === Qt.RightButton) {
                     const erase = mouse.button === Qt.RightButton || root.drawingTool === "eraser"
                     if (root.drawingTool === "rect") {
@@ -670,6 +1417,22 @@ Rectangle {
 
             const px = (mouse.x - root.panX) / root.zoom
             const py = (mouse.y - root.panY) / root.zoom
+            if (mouse.button === Qt.LeftButton && root.projectiveEditActive) {
+                const axis = root.projectiveRingAt(mouse.x, mouse.y)
+                if (axis !== "") {
+                    root.pointerPageX = px
+                    root.pointerPageY = py
+                    if (MainWindow.beginProjectiveModal("rotate", px, py, axis)) {
+                        root.projectiveModalMode = "rotate"
+                        root.projectiveModalAxis = axis
+                        root.projectiveModalActive = true
+                        root.projectiveRingDragging = true
+                        projectiveTransformCanvas.requestPaint()
+                        mouse.accepted = true
+                        return
+                    }
+                }
+            }
             if (root.bubbleEditActive && !root.bubbleHitHandle(mouse.x, mouse.y)) {
                 const tolerance = root.bubbleCurveHitTolerance
                     / Math.max(0.0001, root.zoom)
@@ -680,6 +1443,8 @@ Rectangle {
                 }
             }
             const additive = (mouse.modifiers & Qt.ControlModifier) !== 0
+            const rubberAdditive = additive
+                                   || ((mouse.modifiers & Qt.ShiftModifier) !== 0)
 
             root.pressX = mouse.x
             root.pressY = mouse.y
@@ -692,7 +1457,7 @@ Rectangle {
             root.resizingBlock = false
             root.resizePreviewActive = false
 
-            // Resize handles of the single selected block take priority.
+            // Resize/rotate handles of the single selected block take priority.
             const handle = root.handleAt(mouse.x, mouse.y)
             if (handle >= 0) {
                 const id = MainWindow.singleSelectedBlockId
@@ -700,6 +1465,23 @@ Rectangle {
                 if (rect && rect.length >= 4) {
                     if ((mouse.modifiers & Qt.ControlModifier) !== 0) {
                         MainWindow.clickBlock(id, true)
+                        mouse.accepted = true
+                        return
+                    }
+                    if (handle >= 8) {
+                        const cx = rect[0] + rect[2] / 2
+                        const cy = rect[1] + rect[3] / 2
+                        const angle0 = MainWindow.blockAngle(id) || 0
+                        root.rotatingBlock = true
+                        root.rotateBlockId = id
+                        root.rotateCenterX = cx
+                        root.rotateCenterY = cy
+                        root.rotateOriginalAngle = angle0
+                        root.rotatePreviewAngle = angle0
+                        root.rotateStartPointerAngle =
+                            Math.atan2(py - cy, px - cx) * 180 / Math.PI
+                        root.rotatePreviewActive = false
+                        root.pressBlockId = id
                         mouse.accepted = true
                         return
                     }
@@ -726,10 +1508,10 @@ Rectangle {
             if (hit >= 0) {
                 root.draggingBlock = MainWindow.clickBlock(hit, additive)
             } else {
-                if (!additive)
+                if (!rubberAdditive)
                     MainWindow.clearBlockSelection()
                 root.rubberBandActive = true
-                root.rubberAdditive = additive
+                root.rubberAdditive = rubberAdditive
                 root.rubberStartX = px
                 root.rubberStartY = py
                 root.rubberEndX = px
@@ -739,6 +1521,55 @@ Rectangle {
         }
 
         onPositionChanged: function(mouse) {
+            root.pointerScreenX = mouse.x
+            root.pointerScreenY = mouse.y
+            if (root.pageWidth > 0 && root.zoom > 0) {
+                root.pointerPageX = (mouse.x - root.panX) / root.zoom
+                root.pointerPageY = (mouse.y - root.panY) / root.zoom
+            }
+            if (root.wandTool) {
+                if (root.insideImage(mouse.x, mouse.y))
+                    wandPreviewTimer.restart()
+                else {
+                    wandPreviewTimer.stop()
+                    MainWindow.clearMagicWandPreview()
+                }
+            }
+            if (root.moveModalActive) {
+                root.updateMoveModal()
+                return
+            }
+            if (root.gridModalActive) {
+                const norm = root.gridLocalNormalized(mouse.x, mouse.y)
+                if (norm) {
+                    const points = MainWindow.updateGridModal(norm[0], norm[1])
+                    if (points && points.length > 0) {
+                        root.gridModalPoints = points
+                        root.gridRefreshToken++
+                    }
+                }
+                return
+            }
+            if (root.projectiveModalActive) {
+                if (!root.projectiveRingDragging
+                        || (mouse.buttons & Qt.LeftButton)) {
+                    MainWindow.updateProjectiveModal(
+                        root.pointerPageX, root.pointerPageY
+                    )
+                    projectiveTransformCanvas.requestPaint()
+                }
+                return
+            }
+            if (mouse.buttons === Qt.NoButton) {
+                if (root.drawingActive || root.alignModeActive)
+                    root.hoverHandle = -1
+                else
+                    root.hoverHandle = root.handleAt(mouse.x, mouse.y)
+                const hoverAxis = root.projectiveEditActive
+                    ? root.projectiveRingAt(mouse.x, mouse.y) : ""
+                if (hoverAxis !== root.projectiveHoverAxis)
+                    root.projectiveHoverAxis = hoverAxis
+            }
             if (root.alignModeActive) {
                 if (root.alignDragging && (mouse.buttons & Qt.LeftButton)) {
                     const alignX = (mouse.x - root.panX) / root.zoom
@@ -753,9 +1584,35 @@ Rectangle {
                     (mouse.x - root.panX) / root.zoom,
                     (mouse.y - root.panY) / root.zoom)
             }
+            if (root.penDrawing) {
+                const point = root.clampedPagePoint(mouse.x, mouse.y)
+                if (root.penPreviewLine && root.penLineStart !== null) {
+                    const constrain = (mouse.modifiers & Qt.ControlModifier) !== 0
+                    root.penPoints = root.lineMaskPoints(
+                        root.penLineStart, point, constrain, root.penSize
+                    )
+                } else {
+                    const pts = root.penPoints.slice()
+                    const last = pts.length > 0 ? pts[pts.length - 1] : null
+                    const minStep = Math.max(0.5, 1.0 / Math.max(0.01, root.zoom))
+                    if (!last || Math.abs(point[0] - last[0]) >= minStep
+                            || Math.abs(point[1] - last[1]) >= minStep) {
+                        pts.push(point)
+                        root.penPoints = pts
+                    }
+                }
+                return
+            }
+            if (root.shapeDragging) {
+                const point = root.clampedPagePoint(mouse.x, mouse.y)
+                root.shapeEndX = point[0]
+                root.shapeEndY = point[1]
+                return
+            }
             if (root.panning) {
                 root.panX = root.startPanX + (mouse.x - root.pressX)
                 root.panY = root.startPanY + (mouse.y - root.pressY)
+                root.clampPan()
                 return
             }
             if (root.redetectDragActive) {
@@ -766,6 +1623,37 @@ Rectangle {
                 }
                 return
             }
+            if (root.adjustingBrush && (mouse.buttons & Qt.LeftButton)) {
+                const nextSize = root.brushAdjustStartSize
+                                + (mouse.x - root.brushAdjustStartX) / root.zoom
+                root.brushAdjustPreviewSize = Math.max(1.0, Math.min(1000.0, nextSize))
+                root.maskHover = true
+                root.maskHoverX = mouse.x
+                root.maskHoverY = mouse.y
+                maskPreviewCanvas.requestPaint()
+                return
+            }
+            if (root.creatingBlock && (mouse.buttons & Qt.RightButton)) {
+                const endPoint = root.clampedPagePoint(mouse.x, mouse.y)
+                root.createEndX = endPoint[0]
+                root.createEndY = endPoint[1]
+                return
+            }
+            if (root.rotatingBlock && (mouse.buttons & Qt.LeftButton)) {
+                const pageX = (mouse.x - root.panX) / root.zoom
+                const pageY = (mouse.y - root.panY) / root.zoom
+                const pointerAngle = Math.atan2(
+                    pageY - root.rotateCenterY,
+                    pageX - root.rotateCenterX) * 180 / Math.PI
+                let angle = root.rotateOriginalAngle
+                            + (pointerAngle - root.rotateStartPointerAngle)
+                angle = ((angle + 540) % 360) - 180
+                root.rotatePreviewAngle = angle
+                root.rotatePreviewActive = true
+                return
+            }
+            if (root.wandTool)
+                return
             if (root.drawingActive) {
                 root.maskHover = true
                 root.maskHoverX = mouse.x
@@ -775,6 +1663,12 @@ Rectangle {
                         const endPoint = root.clampedPagePoint(mouse.x, mouse.y)
                         root.maskRectEndX = endPoint[0]
                         root.maskRectEndY = endPoint[1]
+                    } else if (root.maskPreviewLine && root.maskLineStart !== null) {
+                        const point = root.clampedPagePoint(mouse.x, mouse.y)
+                        const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                        root.maskPreviewPoints = root.lineMaskPoints(
+                            root.maskLineStart, point, ctrl
+                        )
                     } else {
                         const point = root.clampedPagePoint(mouse.x, mouse.y)
                         const pts = root.maskPreviewPoints.slice()
@@ -796,31 +1690,79 @@ Rectangle {
                 const sdx = mouse.x - root.pressX
                 const sdy = mouse.y - root.pressY
                 const moved = Math.sqrt(sdx * sdx + sdy * sdy) >= root.dragThreshold
-                const dx = sdx / root.zoom
-                const dy = sdy / root.zoom
+                const x0 = root.resizeStartX
+                const y0 = root.resizeStartY
+                const w0 = root.resizeStartW
+                const h0 = root.resizeStartH
+                const cx0 = x0 + w0 / 2
+                const cy0 = y0 + h0 / 2
+                const angle = MainWindow.blockAngle(root.resizeBlockId) || 0
+                const pageX = (mouse.x - root.panX) / root.zoom
+                const pageY = (mouse.y - root.panY) / root.zoom
+                const local = root.rotateCanvasPoint(pageX, pageY, cx0, cy0, -angle)
                 const handle = root.resizeHandle
                 const left = handle === 0 || handle === 6 || handle === 7
                 const right = handle === 2 || handle === 3 || handle === 4
                 const top = handle === 0 || handle === 1 || handle === 2
                 const bottom = handle === 4 || handle === 5 || handle === 6
-                let nx = root.resizeStartX
-                let ny = root.resizeStartY
-                let nw = root.resizeStartW
-                let nh = root.resizeStartH
-                if (left) {
-                    nx = Math.min(root.resizeStartX + dx, root.resizeStartX + root.resizeStartW - root.resizeMinSize)
-                    nw = root.resizeStartX + root.resizeStartW - nx
+                const centerAnchor = (mouse.modifiers & Qt.AltModifier) !== 0
+                const minSize = root.resizeMinSize
+                let leftEdge = x0
+                let topEdge = y0
+                let rightEdge = x0 + w0
+                let bottomEdge = y0 + h0
+                if (centerAnchor) {
+                    if (left) {
+                        leftEdge = Math.min(local[0], cx0 - minSize)
+                        rightEdge = 2 * cx0 - leftEdge
+                    } else if (right) {
+                        rightEdge = Math.max(local[0], cx0 + minSize)
+                        leftEdge = 2 * cx0 - rightEdge
+                    }
+                    if (top) {
+                        topEdge = Math.min(local[1], cy0 - minSize)
+                        bottomEdge = 2 * cy0 - topEdge
+                    } else if (bottom) {
+                        bottomEdge = Math.max(local[1], cy0 + minSize)
+                        topEdge = 2 * cy0 - bottomEdge
+                    }
+                } else {
+                    if (left)
+                        leftEdge = Math.min(local[0], rightEdge - minSize)
+                    else if (right)
+                        rightEdge = Math.max(local[0], leftEdge + minSize)
+                    if (top)
+                        topEdge = Math.min(local[1], bottomEdge - minSize)
+                    else if (bottom)
+                        bottomEdge = Math.max(local[1], topEdge + minSize)
                 }
-                if (right)
-                    nw = Math.max(root.resizeMinSize, root.resizeStartW + dx)
-                if (top) {
-                    ny = Math.min(root.resizeStartY + dy, root.resizeStartY + root.resizeStartH - root.resizeMinSize)
-                    nh = root.resizeStartY + root.resizeStartH - ny
+                const nw = rightEdge - leftEdge
+                const nh = bottomEdge - topEdge
+                const ncx = leftEdge + nw / 2
+                const ncy = topEdge + nh / 2
+                const oppIdx = (handle + 4) % 8
+                let anchorX = cx0
+                let anchorY = cy0
+                if (!centerAnchor) {
+                    const opp = root.blockHandlePoint(
+                        [x0, y0, w0, h0], oppIdx)
+                    const rotatedOpp = root.rotateCanvasPoint(
+                        opp[0], opp[1], cx0, cy0, angle)
+                    anchorX = rotatedOpp[0]
+                    anchorY = rotatedOpp[1]
                 }
-                if (bottom)
-                    nh = Math.max(root.resizeMinSize, root.resizeStartH + dy)
-                root.previewX = nx
-                root.previewY = ny
+                let movedX = ncx
+                let movedY = ncy
+                if (!centerAnchor) {
+                    const oppNew = root.blockHandlePoint(
+                        [leftEdge, topEdge, nw, nh], oppIdx)
+                    const rotatedNew = root.rotateCanvasPoint(
+                        oppNew[0], oppNew[1], ncx, ncy, angle)
+                    movedX = rotatedNew[0]
+                    movedY = rotatedNew[1]
+                }
+                root.previewX = leftEdge + (anchorX - movedX)
+                root.previewY = topEdge + (anchorY - movedY)
                 root.previewW = nw
                 root.previewH = nh
                 root.resizePreviewActive = moved
@@ -850,12 +1792,31 @@ Rectangle {
                     root.alignDragging = false
                 return
             }
+            if (root.projectiveRingDragging && root.projectiveModalActive) {
+                root.finishProjectiveModal(mouse.button === Qt.LeftButton)
+                return
+            }
             if (mouse.button === Qt.MiddleButton) {
                 root.panning = false
                 return
             }
             if (root.panning) {
                 root.panning = false
+                return
+            }
+            if (root.adjustingBrush) {
+                const chosen = root.brushAdjustPreviewSize
+                root.adjustingBrush = false
+                MainWindow.setBrushSize(chosen)
+                maskPreviewCanvas.requestPaint()
+                return
+            }
+            if (root.penDrawing) {
+                root.finishPenDrawing()
+                return
+            }
+            if (root.shapeDragging) {
+                root.finishShapeDrag()
                 return
             }
             if (root.maskPreviewActive) {
@@ -877,6 +1838,20 @@ Rectangle {
                 }
                 return
             }
+            if (root.creatingBlock) {
+                root.creatingBlock = false
+                const cdx = Math.abs(root.createEndX - root.createStartX) * root.zoom
+                const cdy = Math.abs(root.createEndY - root.createStartY) * root.zoom
+                const moved = Math.sqrt(cdx * cdx + cdy * cdy) >= root.dragThreshold
+                if (moved) {
+                    MainWindow.createTextBlockAt(
+                        root.createStartX, root.createStartY,
+                        root.createEndX, root.createEndY)
+                    root.contextMenuPressHandled = true
+                    return
+                }
+                root.contextMenuPressHandled = false
+            }
             if (mouse.button === Qt.RightButton) {
                 if (!root.contextMenuPressHandled && !root.paintMode
                         && !root.redetectMode && !root.alignModeActive
@@ -889,6 +1864,15 @@ Rectangle {
             }
             if (mouse.button !== Qt.LeftButton)
                 return
+            if (root.rotatingBlock) {
+                if (root.rotatePreviewActive)
+                    MainWindow.setBlockAngle(root.rotateBlockId, root.rotatePreviewAngle)
+                root.rotatingBlock = false
+                root.rotateBlockId = -1
+                root.rotatePreviewActive = false
+                root.pressBlockId = -1
+                return
+            }
             if (root.resizingBlock) {
                 if (root.resizePreviewActive) {
                     // Single commit point for resize (undo-stack hook).
@@ -948,6 +1932,9 @@ Rectangle {
 
         onExited: {
             root.maskHover = false
+            root.hoverHandle = -1
+            wandPreviewTimer.stop()
+            MainWindow.clearMagicWandPreview()
             maskPreviewCanvas.requestPaint()
         }
 
@@ -1017,14 +2004,35 @@ Rectangle {
                                : TextEdit.AlignLeft
 
             onTextChanged: {
-                if (root.inlineEditBlockId >= 0
-                        && text !== MainWindow.selectedTranslationText) {
-                    MainWindow.setSelectedTranslationText(text)
-                }
+                if (root.inlineEditBlockId >= 0)
+                    MainWindow.setTextEditValue(root.inlineEditBlockId, 1, text)
             }
             onActiveFocusChanged: {
                 if (!activeFocus && root.inlineEditBlockId >= 0)
                     root.endInlineEdit()
+            }
+            Keys.onPressed: function(event) {
+                const alt = (event.modifiers & Qt.AltModifier) !== 0
+                const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                if (!alt || ctrl)
+                    return
+                if (event.key === Qt.Key_W || event.key === Qt.Key_A
+                        || event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
+                    root.endInlineEdit()
+                    const target = MainWindow.switchSelectedBlock(-1)
+                    if (target >= 0)
+                        root.beginInlineEdit(target)
+                    event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_S || event.key === Qt.Key_D
+                        || event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
+                    root.endInlineEdit()
+                    const target = MainWindow.switchSelectedBlock(1)
+                    if (target >= 0)
+                        root.beginInlineEdit(target)
+                    event.accepted = true
+                }
             }
             Keys.onEscapePressed: function(event) {
                 root.endInlineEdit()
@@ -1122,6 +2130,7 @@ Rectangle {
 
                 MouseArea {
                     anchors.fill: parent
+                    enabled: !root.gridModalActive
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.SizeAllCursor
                     onPressed: function(mouse) {
@@ -1149,6 +2158,107 @@ Rectangle {
                     onCanceled: root.finishGridDrag(false)
                 }
             }
+        }
+    }
+
+    // Selected block projective transform rings (upstream
+    // TextProjectiveTransformControl): fixed 68px device-pixel axis rings.
+    Canvas {
+        id: projectiveTransformCanvas
+        objectName: "projectiveTransformCanvas"
+        anchors.fill: parent
+        z: 6
+        visible: root.projectiveEditActive
+        antialiasing: true
+
+        Connections {
+            target: root
+            function onZoomChanged() { projectiveTransformCanvas.requestPaint() }
+            function onPanXChanged() { projectiveTransformCanvas.requestPaint() }
+            function onPanYChanged() { projectiveTransformCanvas.requestPaint() }
+            function onProjectiveHoverAxisChanged() {
+                projectiveTransformCanvas.requestPaint()
+            }
+            function onProjectiveModalAxisChanged() {
+                projectiveTransformCanvas.requestPaint()
+            }
+            function onProjectiveModalActiveChanged() {
+                projectiveTransformCanvas.requestPaint()
+            }
+            function onGridRefreshTokenChanged() {
+                projectiveTransformCanvas.requestPaint()
+            }
+        }
+        onVisibleChanged: if (visible) requestPaint()
+
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            if (!root.projectiveEditActive)
+                return
+            const center = root.projectiveCenterScreen()
+            const activeAxis = root.projectiveModalActive
+                                ? root.projectiveModalAxis : ""
+            const hoverAxis = root.projectiveHoverAxis
+            const colors = {
+                x: "#dc464b",
+                y: "#5abe46",
+                z: "#417deb"
+            }
+            const axes = ["x", "y", "z"]
+            for (let a = 0; a < axes.length; ++a) {
+                const axis = axes[a]
+                const emphasized = axis === activeAxis || axis === hoverAxis
+                ctx.globalAlpha = (activeAxis !== "" && axis !== activeAxis)
+                    ? 0.27 : (emphasized ? 1.0 : 0.82)
+                ctx.strokeStyle = colors[axis]
+                ctx.lineWidth = emphasized ? 6.0 : 4.0
+                ctx.beginPath()
+                const steps = 48
+                for (let i = 0; i <= steps; ++i) {
+                    const t = i / steps * Math.PI * 2.0
+                    const offset = root.projectiveRingOffset(axis, t)
+                    const sx = center[0] + offset[0]
+                    const sy = center[1] + offset[1]
+                    if (i === 0)
+                        ctx.moveTo(sx, sy)
+                    else
+                        ctx.lineTo(sx, sy)
+                }
+                ctx.stroke()
+            }
+            if (root.projectiveModalActive) {
+                ctx.globalAlpha = 1.0
+                ctx.lineWidth = 1.25
+                ctx.setLineDash([5, 4])
+                if (root.projectiveModalMode === "scale"
+                        && root.projectiveModalAxis === "x") {
+                    ctx.strokeStyle = colors.x
+                    ctx.beginPath()
+                    ctx.moveTo(0, center[1])
+                    ctx.lineTo(width, center[1])
+                    ctx.stroke()
+                } else if (root.projectiveModalMode === "scale"
+                        && root.projectiveModalAxis === "y") {
+                    ctx.strokeStyle = colors.y
+                    ctx.beginPath()
+                    ctx.moveTo(center[0], 0)
+                    ctx.lineTo(center[0], height)
+                    ctx.stroke()
+                } else {
+                    ctx.strokeStyle = "rgba(245,245,245,0.95)"
+                    ctx.beginPath()
+                    ctx.moveTo(center[0], center[1])
+                    ctx.lineTo(root.pointerScreenX, root.pointerScreenY)
+                    ctx.stroke()
+                }
+                ctx.setLineDash([])
+                ctx.fillStyle = "#e68723"
+                ctx.beginPath()
+                ctx.arc(center[0], center[1], 2.5, 0, Math.PI * 2.0)
+                ctx.fill()
+            }
+            ctx.globalAlpha = 1.0
         }
     }
 
@@ -1635,92 +2745,54 @@ Rectangle {
         }
     }
 
-    // Right-click canvas menu (legacy ui/context_menu_config.py).  Items are
-    // declared once and re-ordered from pcfg.context_menu_order on each open;
-    // separators are reused in order.
+    // Right-click canvas menu (legacy ui/context_menu_config.py). Items are
+    // created fresh from pcfg.context_menu_order on each open because
+    // Menu.removeItem() drops the declarative item's ownership.
     ShellMenu {
         id: canvasContextMenu
         objectName: "canvasContextMenu"
+    }
 
+    property var ctxDynamicItems: []
+    property var ctxDynamicMenus: []
+
+    Component {
+        id: ctxActionItemComponent
         ShellMenuItem {
-            id: ctxCopy
-            objectName: "canvasCtx_copy"
-            text: qsTranslate("Canvas", "Copy")
-            shortcut: "Ctrl+C"
-            enabled: MainWindow.selectedBlockCount > 0
-            onTriggered: MainWindow.runContextMenuCommand("copy")
+            property string cmdId: ""
+            property bool needSelection: false
+            property bool needMulti: false
+            property bool needIdle: false
+            enabled: (!needSelection || MainWindow.selectedBlockCount > 0)
+                     && (!needMulti || MainWindow.selectedBlockCount >= 2)
+                     && (!needIdle || !Pipeline.isRunning)
+            onTriggered: MainWindow.runContextMenuCommand(cmdId)
         }
+    }
+
+    Component {
+        id: ctxCheckItemComponent
         ShellMenuItem {
-            id: ctxPaste
-            objectName: "canvasCtx_paste"
-            text: qsTranslate("Canvas", "Paste")
-            shortcut: "Ctrl+V"
-            onTriggered: MainWindow.runContextMenuCommand("paste")
+            property string cmdId: "behavior"
+            checkable: true
+            checked: MainWindow.contextMenuChecked("behavior")
+            onTriggered: MainWindow.runContextMenuCommand(cmdId)
         }
-        ShellMenuItem {
-            id: ctxDelete
-            objectName: "canvasCtx_delete"
-            text: qsTranslate("Canvas", "Delete")
-            shortcut: "Ctrl+D"
-            enabled: MainWindow.selectedBlockCount > 0
-            onTriggered: MainWindow.runContextMenuCommand("delete")
+    }
+
+    Component {
+        id: ctxSeparatorComponent
+        MenuSeparator {
+            contentItem: Rectangle {
+                implicitHeight: 1
+                color: Theme.border
+            }
         }
-        ShellMenuItem {
-            id: ctxDeleteMask
-            objectName: "canvasCtx_delete_mask"
-            text: qsTranslate("Canvas", "Delete mask")
-            enabled: MainWindow.selectedBlockCount > 0
-            onTriggered: MainWindow.runContextMenuCommand("delete_mask")
-        }
-        ShellMenuItem {
-            id: ctxCopySrc
-            objectName: "canvasCtx_copy_src"
-            text: qsTranslate("Canvas", "Copy source text")
-            shortcut: "Ctrl+Shift+C"
-            onTriggered: MainWindow.runContextMenuCommand("copy_src")
-        }
-        ShellMenuItem {
-            id: ctxPasteSrc
-            objectName: "canvasCtx_paste_src"
-            text: qsTranslate("Canvas", "Paste source text")
-            shortcut: "Ctrl+Shift+V"
-            onTriggered: MainWindow.runContextMenuCommand("paste_src")
-        }
-        ShellMenuItem {
-            id: ctxResetAngle
-            objectName: "canvasCtx_reset_angle"
-            text: qsTranslate("Canvas", "Reset Angle")
-            enabled: MainWindow.selectedBlockCount > 0
-            onTriggered: MainWindow.runContextMenuCommand("reset_angle")
-        }
-        ShellMenuItem {
-            id: ctxSqueeze
-            objectName: "canvasCtx_squeeze"
-            text: qsTranslate("Canvas", "Squeeze")
-            enabled: MainWindow.selectedBlockCount > 0
-            onTriggered: MainWindow.runContextMenuCommand("squeeze")
-        }
-        ShellMenuItem {
-            id: ctxAutoLayout
-            objectName: "canvasCtx_auto_layout"
-            text: qsTranslate("Canvas", "Auto layout")
-            enabled: MainWindow.selectedBlockCount > 0
-            onTriggered: MainWindow.runContextMenuCommand("auto_layout")
-        }
-        ShellMenuItem {
-            id: ctxNormalizeBreaks
-            objectName: "canvasCtx_normalize_breaks"
-            text: qsTranslate("TitleBar", "Normalize Breaks…")
-            onTriggered: MainWindow.runContextMenuCommand("normalize_breaks")
-        }
-        ShellMenuItem {
-            id: ctxReorder
-            objectName: "canvasCtx_reorder"
-            text: qsTranslate("TitleBar", "Path Reorder…")
-            onTriggered: MainWindow.runContextMenuCommand("reorder")
-        }
+    }
+
+    Component {
+        id: ctxAlignMenuComponent
         ShellMenu {
-            id: ctxAlign
             objectName: "canvasCtx_align"
             title: qsTranslate("Canvas", "Align")
             enabled: MainWindow.selectedBlockCount >= 2
@@ -1779,63 +2851,6 @@ Rectangle {
                 onTriggered: MainWindow.runContextMenuCommand("dist_v")
             }
         }
-        ShellMenuItem {
-            id: ctxMerge
-            objectName: "canvasCtx_merge"
-            text: qsTranslate("Canvas", "Merge")
-            enabled: MainWindow.selectedBlockCount >= 2
-            onTriggered: MainWindow.runContextMenuCommand("merge")
-        }
-        ShellMenuItem {
-            id: ctxBehavior
-            objectName: "canvasCtx_behavior"
-            text: qsTranslate("Canvas", "Snap Alignment")
-            checkable: true
-            onTriggered: MainWindow.runContextMenuCommand("behavior")
-        }
-        ShellMenuItem {
-            id: ctxTranslate
-            objectName: "canvasCtx_translate"
-            text: qsTranslate("Canvas", "translate")
-            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
-            onTriggered: MainWindow.runContextMenuCommand("translate")
-        }
-        ShellMenuItem {
-            id: ctxOcr
-            objectName: "canvasCtx_ocr"
-            text: qsTranslate("Canvas", "OCR")
-            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
-            onTriggered: MainWindow.runContextMenuCommand("ocr")
-        }
-        ShellMenuItem {
-            id: ctxOcrTranslate
-            objectName: "canvasCtx_ocr_translate"
-            text: qsTranslate("Canvas", "OCR and translate")
-            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
-            onTriggered: MainWindow.runContextMenuCommand("ocr_translate")
-        }
-        ShellMenuItem {
-            id: ctxOcrTranslateInpaint
-            objectName: "canvasCtx_ocr_translate_inpaint"
-            text: qsTranslate("Canvas", "OCR, translate and inpaint")
-            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
-            onTriggered: MainWindow.runContextMenuCommand("ocr_translate_inpaint")
-        }
-        ShellMenuItem {
-            id: ctxInpaint
-            objectName: "canvasCtx_inpaint"
-            text: qsTranslate("Canvas", "Inpaint only")
-            enabled: MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning
-            onTriggered: MainWindow.runContextMenuCommand("inpaint")
-        }
-        MenuSeparator { id: ctxSep0; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep1; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep2; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep3; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep4; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep5; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep6; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
-        MenuSeparator { id: ctxSep7; contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
     }
 
     Menu {
@@ -1894,6 +2909,7 @@ Rectangle {
         root.inlineEditBlockW = rect[2]
         root.inlineEditBlockH = rect[3]
         root.inlineEditText = MainWindow.selectedTranslationText
+        MainWindow.beginTextEdit(blockId, 1)
         root.inlineEditBlockId = blockId
         inlineEditor.forceActiveFocus()
         inlineEditor.cursorPosition = inlineEditor.text.length
@@ -1902,10 +2918,10 @@ Rectangle {
     function endInlineEdit() {
         if (root.inlineEditBlockId < 0)
             return
-        if (inlineEditor.text !== MainWindow.selectedTranslationText)
-            MainWindow.setSelectedTranslationText(inlineEditor.text)
+        const blockId = root.inlineEditBlockId
         root.inlineEditBlockId = -1
         root.inlineEditText = ""
+        MainWindow.endTextEdit(blockId, 1)
     }
 
     // ── view helpers ──────────────────────────────────────────
@@ -1916,6 +2932,24 @@ Rectangle {
         const dx = px - cx
         const dy = py - cy
         return [cx + dx * cosine - dy * sine, cy + dx * sine + dy * cosine]
+    }
+
+    function blockHandlePoint(rect, idx) {
+        const x = rect[0]
+        const y = rect[1]
+        const w = rect[2]
+        const h = rect[3]
+        switch (idx) {
+        case 0: return [x, y]
+        case 1: return [x + w / 2, y]
+        case 2: return [x + w, y]
+        case 3: return [x + w, y + h / 2]
+        case 4: return [x + w, y + h]
+        case 5: return [x + w / 2, y + h]
+        case 6: return [x, y + h]
+        case 7: return [x, y + h / 2]
+        }
+        return [x, y]
     }
 
     function selectedBlockGeometry() {
@@ -2352,79 +3386,179 @@ Rectangle {
         bubbleContextMenu.popup(root, screenX, screenY)
     }
 
-    readonly property var ctxSeparators: [
-        ctxSep0, ctxSep1, ctxSep2, ctxSep3, ctxSep4, ctxSep5, ctxSep6, ctxSep7
-    ]
-
-    function contextMenuNode(cmdId) {
+    function contextMenuSpec(cmdId) {
         switch (cmdId) {
-        case "copy": return ctxCopy
-        case "paste": return ctxPaste
-        case "delete": return ctxDelete
-        case "delete_mask": return ctxDeleteMask
-        case "copy_src": return ctxCopySrc
-        case "paste_src": return ctxPasteSrc
-        case "reset_angle": return ctxResetAngle
-        case "squeeze": return ctxSqueeze
-        case "auto_layout": return ctxAutoLayout
-        case "normalize_breaks": return ctxNormalizeBreaks
-        case "reorder": return ctxReorder
-        case "align": return ctxAlign
-        case "merge": return ctxMerge
-        case "behavior": return ctxBehavior
-        case "translate": return ctxTranslate
-        case "ocr": return ctxOcr
-        case "ocr_translate": return ctxOcrTranslate
-        case "ocr_translate_inpaint": return ctxOcrTranslateInpaint
-        case "inpaint": return ctxInpaint
+        case "copy": return {
+            objectName: "canvasCtx_copy",
+            text: qsTranslate("Canvas", "Copy"),
+            shortcut: "Ctrl+C", needSelection: true
+        }
+        case "paste": return {
+            objectName: "canvasCtx_paste",
+            text: qsTranslate("Canvas", "Paste"),
+            shortcut: "Ctrl+V"
+        }
+        case "delete": return {
+            objectName: "canvasCtx_delete",
+            text: qsTranslate("Canvas", "Delete"),
+            shortcut: "Ctrl+D", needSelection: true
+        }
+        case "delete_mask": return {
+            objectName: "canvasCtx_delete_mask",
+            text: qsTranslate("Canvas", "Delete mask"),
+            needSelection: true
+        }
+        case "delete_recover": return {
+            objectName: "canvasCtx_delete_recover",
+            text: qsTranslate("Canvas", "Delete and Recover removed text"),
+            shortcut: "Ctrl+Shift+D", needSelection: true
+        }
+        case "copy_src": return {
+            objectName: "canvasCtx_copy_src",
+            text: qsTranslate("Canvas", "Copy source text"),
+            shortcut: "Ctrl+Shift+C"
+        }
+        case "paste_src": return {
+            objectName: "canvasCtx_paste_src",
+            text: qsTranslate("Canvas", "Paste source text"),
+            shortcut: "Ctrl+Shift+V"
+        }
+        case "apply_fontformat": return {
+            objectName: "canvasCtx_apply_fontformat",
+            text: qsTranslate("Canvas", "Apply font formatting"),
+            needSelection: true
+        }
+        case "reset_angle": return {
+            objectName: "canvasCtx_reset_angle",
+            text: qsTranslate("Canvas", "Reset Angle"),
+            needSelection: true
+        }
+        case "squeeze": return {
+            objectName: "canvasCtx_squeeze",
+            text: qsTranslate("Canvas", "Squeeze"),
+            needSelection: true
+        }
+        case "auto_layout": return {
+            objectName: "canvasCtx_auto_layout",
+            text: qsTranslate("Canvas", "Auto layout"),
+            needSelection: true
+        }
+        case "normalize_breaks": return {
+            objectName: "canvasCtx_normalize_breaks",
+            text: qsTranslate("TitleBar", "Normalize Breaks…")
+        }
+        case "reorder": return {
+            objectName: "canvasCtx_reorder",
+            text: qsTranslate("TitleBar", "Path Reorder…")
+        }
+        case "merge": return {
+            objectName: "canvasCtx_merge",
+            text: qsTranslate("Canvas", "Merge"),
+            needMulti: true
+        }
+        case "translate": return {
+            objectName: "canvasCtx_translate",
+            text: qsTranslate("Canvas", "translate"),
+            needSelection: true, needIdle: true
+        }
+        case "ocr": return {
+            objectName: "canvasCtx_ocr",
+            text: qsTranslate("Canvas", "OCR"),
+            needSelection: true, needIdle: true
+        }
+        case "ocr_translate": return {
+            objectName: "canvasCtx_ocr_translate",
+            text: qsTranslate("Canvas", "OCR and translate"),
+            needSelection: true, needIdle: true
+        }
+        case "ocr_translate_inpaint": return {
+            objectName: "canvasCtx_ocr_translate_inpaint",
+            text: qsTranslate("Canvas", "OCR, translate and inpaint"),
+            needSelection: true, needIdle: true
+        }
+        case "inpaint": return {
+            objectName: "canvasCtx_inpaint",
+            text: qsTranslate("Canvas", "Inpaint only"),
+            needSelection: true, needIdle: true
+        }
         }
         return null
     }
 
-    function openCanvasContextMenu(screenX, screenY) {
-        const order = MainWindow.contextMenuOrder()
-        const nodes = [
-            ["copy", ctxCopy], ["paste", ctxPaste], ["delete", ctxDelete],
-            ["delete_mask", ctxDeleteMask], ["copy_src", ctxCopySrc],
-            ["paste_src", ctxPasteSrc], ["reset_angle", ctxResetAngle],
-            ["squeeze", ctxSqueeze], ["auto_layout", ctxAutoLayout],
-            ["normalize_breaks", ctxNormalizeBreaks], ["reorder", ctxReorder],
-            ["align", ctxAlign], ["merge", ctxMerge], ["behavior", ctxBehavior],
-            ["translate", ctxTranslate], ["ocr", ctxOcr],
-            ["ocr_translate", ctxOcrTranslate],
-            ["ocr_translate_inpaint", ctxOcrTranslateInpaint],
-            ["inpaint", ctxInpaint]
-        ]
-        for (var n = 0; n < nodes.length; ++n) {
-            if (nodes[n][0] === "align")
-                canvasContextMenu.removeMenu(nodes[n][1])
-            else
-                canvasContextMenu.removeItem(nodes[n][1])
+    function destroyDynamicContextMenu() {
+        for (var i = 0; i < root.ctxDynamicItems.length; ++i) {
+            const old = root.ctxDynamicItems[i]
+            if (old) {
+                try { canvasContextMenu.removeItem(old) } catch (e) {}
+                try { old.destroy() } catch (e) {}
+            }
         }
-        for (var s = 0; s < root.ctxSeparators.length; ++s)
-            canvasContextMenu.removeItem(root.ctxSeparators[s])
+        root.ctxDynamicItems = []
+        for (var j = 0; j < root.ctxDynamicMenus.length; ++j) {
+            const oldMenu = root.ctxDynamicMenus[j]
+            if (oldMenu) {
+                try { canvasContextMenu.removeMenu(oldMenu) } catch (e) {}
+                try { oldMenu.destroy() } catch (e) {}
+            }
+        }
+        root.ctxDynamicMenus = []
+    }
 
-        var separatorIndex = 0
+    function openCanvasContextMenu(screenX, screenY) {
+        root.destroyDynamicContextMenu()
+        const order = MainWindow.contextMenuOrder()
         for (var i = 0; i < order.length; ++i) {
             const id = String(order[i])
             if (id === "---") {
-                if (separatorIndex < root.ctxSeparators.length) {
-                    canvasContextMenu.insertItem(
-                        canvasContextMenu.count,
-                        root.ctxSeparators[separatorIndex])
-                    separatorIndex += 1
+                const sep = ctxSeparatorComponent.createObject(canvasContextMenu.contentItem)
+                if (sep) {
+                    canvasContextMenu.insertItem(canvasContextMenu.count, sep)
+                    root.ctxDynamicItems.push(sep)
                 }
                 continue
             }
-            const node = root.contextMenuNode(id)
-            if (!node)
+            if (id === "align") {
+                const alignMenu = ctxAlignMenuComponent.createObject(
+                    canvasContextMenu.contentItem
+                )
+                if (alignMenu) {
+                    canvasContextMenu.insertMenu(canvasContextMenu.count, alignMenu)
+                    root.ctxDynamicMenus.push(alignMenu)
+                }
                 continue
-            if (id === "align")
-                canvasContextMenu.insertMenu(canvasContextMenu.count, node)
-            else
-                canvasContextMenu.insertItem(canvasContextMenu.count, node)
+            }
+            if (id === "behavior") {
+                const behavior = ctxCheckItemComponent.createObject(
+                    canvasContextMenu.contentItem, {
+                        cmdId: id,
+                        objectName: "canvasCtx_behavior"
+                    }
+                )
+                if (behavior) {
+                    canvasContextMenu.insertItem(canvasContextMenu.count, behavior)
+                    root.ctxDynamicItems.push(behavior)
+                }
+                continue
+            }
+            const spec = root.contextMenuSpec(id)
+            if (!spec)
+                continue
+            const item = ctxActionItemComponent.createObject(
+                canvasContextMenu.contentItem, {
+                    cmdId: id,
+                    objectName: spec.objectName,
+                    text: spec.text,
+                    shortcut: spec.shortcut || "",
+                    needSelection: Boolean(spec.needSelection),
+                    needMulti: Boolean(spec.needMulti),
+                    needIdle: Boolean(spec.needIdle)
+                }
+            )
+            if (item) {
+                canvasContextMenu.insertItem(canvasContextMenu.count, item)
+                root.ctxDynamicItems.push(item)
+            }
         }
-        ctxBehavior.checked = MainWindow.contextMenuChecked("behavior")
         canvasContextMenu.popup(root, screenX, screenY)
     }
 
@@ -2495,6 +3629,193 @@ Rectangle {
             MainWindow.setSelectedGridControlPoints(points)
     }
 
+    function startGridModal(mode) {
+        if (!root.gridEditActive)
+            return false
+        let norm = root.gridLocalNormalized(
+            root.pointerScreenX, root.pointerScreenY
+        )
+        if (!norm)
+            norm = [0.5, 0.5]
+        if (!MainWindow.beginGridModal(mode, norm[0], norm[1]))
+            return false
+        const points = MainWindow.selectedGridControlPoints
+        root.gridModalPoints = points ? points.map(function(p) {
+            return [Number(p[0]), Number(p[1])]
+        }) : []
+        root.gridModalMode = mode
+        root.gridModalActive = true
+        root.gridRefreshToken++
+        return true
+    }
+
+    function constrainGridModalAxis(axis) {
+        if (!root.gridModalActive)
+            return
+        if (root.gridModalMode === "rotate")
+            return
+        const points = MainWindow.constrainGridModal(axis)
+        if (points && points.length > 0) {
+            root.gridModalPoints = points
+            root.gridRefreshToken++
+        }
+    }
+
+    function finishGridModal(commit) {
+        if (!root.gridModalActive)
+            return
+        root.gridModalActive = false
+        root.gridModalMode = ""
+        root.gridModalPoints = []
+        MainWindow.finishGridModal(commit)
+        root.gridRefreshToken++
+    }
+
+    function projectiveCenterScreen() {
+        const geo = root.selectedBlockGeometry()
+        if (!geo)
+            return [root.width / 2.0, root.height / 2.0]
+        const cx = geo.x + geo.w / 2.0
+        const cy = geo.y + geo.h / 2.0
+        return [root.panX + cx * root.zoom, root.panY + cy * root.zoom]
+    }
+
+    function projectiveDisplayRotate(point) {
+        const ax = -12.0 * Math.PI / 180.0
+        const ay = 12.0 * Math.PI / 180.0
+        const cx = Math.cos(ax), sx = Math.sin(ax)
+        const cy = Math.cos(ay), sy = Math.sin(ay)
+        let x = Number(point[0])
+        let y = Number(point[1])
+        let z = Number(point[2])
+        const y2 = cx * y - sx * z
+        const z2 = sx * y + cx * z
+        const x2 = cy * x + sy * z2
+        const z3 = -sy * x + cy * z2
+        return [x2, y2, z3]
+    }
+
+    function projectiveRingOffset(axis, t) {
+        const bases = {
+            x: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            y: [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            z: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        }
+        const pair = bases[axis]
+        const first = root.projectiveDisplayRotate(pair[0])
+        const second = root.projectiveDisplayRotate(pair[1])
+        const radius = 68.0
+        const c = Math.cos(t)
+        const s = Math.sin(t)
+        return [
+            radius * (c * first[0] + s * second[0]),
+            radius * (c * first[1] + s * second[1])
+        ]
+    }
+
+    function projectiveRingAt(screenX, screenY) {
+        if (!root.projectiveEditActive)
+            return ""
+        const center = root.projectiveCenterScreen()
+        const dx = screenX - center[0]
+        const dy = screenY - center[1]
+        if (Math.hypot(dx, dy) > 90.0)
+            return ""
+        const axes = ["x", "y", "z"]
+        let bestAxis = ""
+        let bestDist = 14.0
+        for (let a = 0; a < axes.length; ++a) {
+            const axis = axes[a]
+            for (let i = 0; i < 64; ++i) {
+                const t = i / 64.0 * Math.PI * 2.0
+                const offset = root.projectiveRingOffset(axis, t)
+                const dist = Math.hypot(dx - offset[0], dy - offset[1])
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestAxis = axis
+                }
+            }
+        }
+        return bestAxis
+    }
+
+    function startMoveModal() {
+        if (root.moveModalActive || root.inlineEditBlockId >= 0
+                || MainWindow.selectedBlockCount <= 0)
+            return false
+        root.moveModalActive = true
+        root.moveModalAxis = ""
+        root.moveModalStartX = root.pointerPageX
+        root.moveModalStartY = root.pointerPageY
+        root.dragDx = 0.0
+        root.dragDy = 0.0
+        return true
+    }
+
+    function updateMoveModal() {
+        if (!root.moveModalActive)
+            return
+        let dx = root.pointerPageX - root.moveModalStartX
+        let dy = root.pointerPageY - root.moveModalStartY
+        if (root.moveModalAxis === "x")
+            dy = 0.0
+        else if (root.moveModalAxis === "y")
+            dx = 0.0
+        root.dragDx = dx
+        root.dragDy = dy
+    }
+
+    function finishMoveModal(commit) {
+        if (!root.moveModalActive)
+            return
+        const dx = root.dragDx
+        const dy = root.dragDy
+        root.moveModalActive = false
+        root.moveModalAxis = ""
+        root.dragDx = 0.0
+        root.dragDy = 0.0
+        if (commit && (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6))
+            MainWindow.commitBlockMove(dx, dy)
+    }
+
+    function startProjectiveModal(mode, axis) {
+        if (!root.projectiveEditActive)
+            return false
+        const started = MainWindow.beginProjectiveModal(
+            mode, root.pointerPageX, root.pointerPageY, axis || ""
+        )
+        if (!started)
+            return false
+        root.projectiveModalMode = mode
+        root.projectiveModalAxis = axis || (mode === "rotate" ? "z" : "")
+        root.projectiveModalActive = true
+        projectiveTransformCanvas.requestPaint()
+        return true
+    }
+
+    function constrainProjectiveAxis(axis) {
+        if (!root.projectiveModalActive)
+            return
+        if (!MainWindow.constrainProjectiveModal(axis))
+            return
+        root.projectiveModalAxis = axis
+        projectiveTransformCanvas.requestPaint()
+    }
+
+    function finishProjectiveModal(commit) {
+        if (!root.projectiveModalActive)
+            return
+        const wasRing = root.projectiveRingDragging
+        root.projectiveRingDragging = false
+        root.projectiveModalActive = false
+        root.projectiveModalMode = ""
+        root.projectiveModalAxis = ""
+        MainWindow.finishProjectiveModal(commit)
+        projectiveTransformCanvas.requestPaint()
+        if (wasRing)
+            root.gridRefreshToken++
+    }
+
     function insideImage(sceneX, sceneY) {
         if (root.pageWidth <= 0 || root.pageHeight <= 0 || root.zoom <= 0)
             return false
@@ -2512,13 +3833,130 @@ Rectangle {
         ]
     }
 
+    function beginPenStroke(mouse) {
+        const point = root.clampedPagePoint(mouse.x, mouse.y)
+        const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+        const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+        root.penErase = mouse.button === Qt.RightButton
+        if (shift && root.penLineAnchor !== null) {
+            root.penPreviewLine = true
+            root.penLineStart = [
+                root.penLineAnchor[0], root.penLineAnchor[1]
+            ]
+            root.penPoints = root.lineMaskPoints(
+                root.penLineStart, point, ctrl, root.penSize
+            )
+        } else {
+            root.penPreviewLine = false
+            root.penLineStart = null
+            root.penPoints = [point]
+        }
+        root.penDrawing = true
+        drawingPreviewCanvas.requestPaint()
+    }
+
+    function finishPenDrawing() {
+        if (!root.penDrawing)
+            return
+        const pts = root.penPoints.slice()
+        const erase = root.penErase
+        root.penDrawing = false
+        root.penErase = false
+        root.penPreviewLine = false
+        root.penLineStart = null
+        root.penPoints = []
+        drawingPreviewCanvas.requestPaint()
+        if (pts.length > 0) {
+            MainWindow.paintDrawingStroke(
+                pts, root.penSize, root.penColor,
+                root.penAlpha, erase, root.penShape
+            )
+            root.penLineAnchor = pts[pts.length - 1]
+        }
+    }
+
+    function beginShapeDrag(mouse) {
+        const point = root.clampedPagePoint(mouse.x, mouse.y)
+        root.shapeErase = mouse.button === Qt.RightButton
+        root.shapeStartX = point[0]
+        root.shapeStartY = point[1]
+        root.shapeEndX = point[0]
+        root.shapeEndY = point[1]
+        root.shapeDragging = true
+        drawingPreviewCanvas.requestPaint()
+    }
+
+    function finishShapeDrag() {
+        if (!root.shapeDragging)
+            return
+        const x1 = root.shapeStartX
+        const y1 = root.shapeStartY
+        const x2 = root.shapeEndX
+        const y2 = root.shapeEndY
+        const erase = root.shapeErase
+        root.shapeDragging = false
+        root.shapeErase = false
+        drawingPreviewCanvas.requestPaint()
+        if (Math.abs(x2 - x1) >= 1 && Math.abs(y2 - y1) >= 1)
+            MainWindow.fillDrawingShape(x1, y1, x2, y2, erase)
+    }
+
+    function clearDrawingGesture() {
+        root.penDrawing = false
+        root.penErase = false
+        root.penPreviewLine = false
+        root.penLineStart = null
+        root.penLineAnchor = null
+        root.penPoints = []
+        root.shapeDragging = false
+        root.shapeErase = false
+        drawingPreviewCanvas.requestPaint()
+    }
+
+    function lineMaskPoints(anchor, point, constrainAxis, brushWidth) {
+        let end = [Number(point[0]), Number(point[1])]
+        const start = [Number(anchor[0]), Number(anchor[1])]
+        if (constrainAxis) {
+            if (Math.abs(end[0] - start[0]) >= Math.abs(end[1] - start[1]))
+                end[1] = start[1]
+            else
+                end[0] = start[0]
+        }
+        const dx = end[0] - start[0]
+        const dy = end[1] - start[1]
+        const dist = Math.sqrt(dx * dx + dy * dy)
+        const width = brushWidth === undefined ? root.brushSize : brushWidth
+        const step = Math.max(0.5, width * 0.25)
+        const count = Math.max(1, Math.min(2048, Math.ceil(dist / step)))
+        const points = []
+        for (let i = 0; i <= count; ++i) {
+            const t = i / count
+            points.push([start[0] + dx * t, start[1] + dy * t])
+        }
+        return points
+    }
+
     function beginMaskStroke(mouse, erase) {
         if (!root.insideImage(mouse.x, mouse.y))
             return
         const point = root.clampedPagePoint(mouse.x, mouse.y)
-        root.maskPreviewPoints = [point]
+        const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+        const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+        if (shift && root.maskLineAnchor !== null) {
+            root.maskPreviewLine = true
+            root.maskLineStart = [root.maskLineAnchor[0], root.maskLineAnchor[1]]
+            root.maskPreviewPoints = root.lineMaskPoints(
+                root.maskLineStart, point, ctrl
+            )
+        } else {
+            root.maskPreviewLine = false
+            root.maskLineStart = null
+            root.maskPreviewPoints = [point]
+        }
         root.maskPreviewRect = false
         root.maskPreviewErase = erase
+        root.maskPreviewRight = mouse.button === Qt.RightButton
+        root.maskPreviewHold = ctrl
         root.maskPreviewActive = true
         maskPreviewCanvas.requestPaint()
     }
@@ -2534,6 +3972,8 @@ Rectangle {
         root.maskPreviewPoints = []
         root.maskPreviewRect = true
         root.maskPreviewErase = erase
+        root.maskPreviewRight = mouse.button === Qt.RightButton
+        root.maskPreviewHold = (mouse.modifiers & Qt.ControlModifier) !== 0
         root.maskPreviewActive = true
         maskPreviewCanvas.requestPaint()
     }
@@ -2542,6 +3982,10 @@ Rectangle {
         root.maskPreviewActive = false
         root.maskPreviewRect = false
         root.maskPreviewErase = false
+        root.maskPreviewRight = false
+        root.maskPreviewHold = false
+        root.maskPreviewLine = false
+        root.maskLineStart = null
         root.maskPreviewPoints = []
         maskPreviewCanvas.requestPaint()
     }
@@ -2551,68 +3995,178 @@ Rectangle {
             return
         const erase = root.maskPreviewErase
         const wasRect = root.maskPreviewRect
+        const rightButton = root.maskPreviewRight
+        const hold = root.maskPreviewHold
         if (wasRect) {
-            MainWindow.paintMaskRect(
-                root.maskRectStartX,
-                root.maskRectStartY,
-                root.maskRectEndX,
-                root.maskRectEndY,
-                erase
-            )
+            if (MainWindow.drawingTool === "rect") {
+                if (rightButton)
+                    MainWindow.restoreMaskRect(
+                        root.maskRectStartX,
+                        root.maskRectStartY,
+                        root.maskRectEndX,
+                        root.maskRectEndY
+                    )
+                else
+                    MainWindow.performRectTool(
+                        root.maskRectStartX,
+                        root.maskRectStartY,
+                        root.maskRectEndX,
+                        root.maskRectEndY,
+                        false
+                    )
+            } else {
+                MainWindow.paintMaskRect(
+                    root.maskRectStartX,
+                    root.maskRectStartY,
+                    root.maskRectEndX,
+                    root.maskRectEndY,
+                    erase
+                )
+            }
         } else {
             const pts = root.maskPreviewPoints.slice()
-            if (pts.length > 0)
-                MainWindow.paintMaskStroke(pts, root.brushSize, erase, root.brushShape)
+            if (pts.length > 0) {
+                if (rightButton
+                        && (MainWindow.drawingTool === "inpaint"
+                            || MainWindow.drawingTool === "ai"))
+                    MainWindow.restoreMaskStroke(pts, root.brushSize, root.brushShape)
+                else
+                    MainWindow.paintMaskStroke(pts, root.brushSize, erase, root.brushShape)
+                root.maskLineAnchor = pts[pts.length - 1]
+            }
         }
         root.clearMaskPreview()
-        // Interactive repair hook: brush/auto-rect/AI tools dispatch the
-        // selected inpaint engine after the mask commit; eraser/old auto-off
-        // rectangle simply keep the mask.
-        MainWindow.finishMaskPaint(erase, wasRect)
+        // Interactive repair hook: rect tool dispatches inside performRectTool;
+        // brush/AI tools dispatch after the mask commit.
+        if (!wasRect || MainWindow.drawingTool !== "rect")
+            MainWindow.finishMaskPaint(erase, wasRect, hold)
     }
 
     // 0 TL, 1 T, 2 TR, 3 R, 4 BR, 5 B, 6 BL, 7 L (matches BlockOverlay handles).
+    // 0..7 = resize handles, 8..15 = rotate ring of handle (i - 8).
+    function handleCursor(handle) {
+        if (handle < 0)
+            return Qt.ArrowCursor
+        if (handle >= 8)
+            return Qt.OpenHandCursor
+        const id = MainWindow.singleSelectedBlockId
+        const angle = id >= 0 ? (MainWindow.blockAngle(id) || 0) : 0
+        const idx = Math.floor(
+            (((angle + 45 * handle + 22.5) % 360) + 360) % 360 / 45
+        )
+        switch (idx % 4) {
+        case 0: return Qt.SizeFDiagCursor
+        case 1: return Qt.SizeVerCursor
+        case 2: return Qt.SizeBDiagCursor
+        default: return Qt.SizeHorCursor
+        }
+    }
+
     function handleAt(mouseX, mouseY) {
         if (!MainWindow.textEditMode || root.pageWidth <= 0)
             return -1
-        if (root.bubbleEditActive)
+        if (root.bubbleEditActive || root.inlineEditBlockId >= 0)
             return -1
         if (MainWindow.selectedBlockCount !== 1)
             return -1
         const id = MainWindow.singleSelectedBlockId
         if (id < 0)
             return -1
-        if (Math.abs(MainWindow.blockAngle(id)) > 0.5)
-            return -1
         const rect = MainWindow.blockRect(id)
         if (!rect || rect.length < 4)
             return -1
-        const sx = rect[0] * root.zoom + root.panX
-        const sy = rect[1] * root.zoom + root.panY
-        const sw = rect[2] * root.zoom
-        const sh = rect[3] * root.zoom
-        const pts = [
-            [sx, sy], [sx + sw / 2, sy], [sx + sw, sy],
-            [sx + sw, sy + sh / 2], [sx + sw, sy + sh],
-            [sx + sw / 2, sy + sh], [sx, sy + sh], [sx, sy + sh / 2]
-        ]
-        const radius = Theme.space2
-        for (let i = 0; i < pts.length; ++i) {
-            const dx = mouseX - pts[i][0]
-            const dy = mouseY - pts[i][1]
-            if (dx * dx + dy * dy <= radius * radius)
-                return i
+        const angle = MainWindow.blockAngle(id) || 0
+        const cx = rect[0] + rect[2] / 2
+        const cy = rect[1] + rect[3] / 2
+        const inner = Theme.space2
+        const outer = Theme.space4
+        let best = -1
+        let bestDist = outer + 1
+        for (let i = 0; i < 8; ++i) {
+            const local = root.blockHandlePoint(rect, i)
+            const rotated = root.rotateCanvasPoint(local[0], local[1], cx, cy, angle)
+            const sx = rotated[0] * root.zoom + root.panX
+            const sy = rotated[1] * root.zoom + root.panY
+            const dx = mouseX - sx
+            const dy = mouseY - sy
+            const dist = Math.sqrt(dx * dx + dy * dy)
+            if (dist <= outer && dist < bestDist) {
+                bestDist = dist
+                best = i + (dist > inner ? 8 : 0)
+            }
         }
-        return -1
+        return best
     }
 
     function clampZoom(value) {
         return Math.max(root.minZoom, Math.min(root.maxZoom, value))
     }
 
+    // Keep the page inside the viewport. Overflow mode allows 30% of the page
+    // to leave the viewport on each side (legacy OVERFLOW_MARGIN_RATIO).
+    function ensureBlockVisible(bid) {
+        const rect = MainWindow.blockRect(bid)
+        if (!rect || rect.length < 4)
+            return
+        const angle = MainWindow.blockAngle(bid) || 0
+        const cx = rect[0] + rect[2] / 2
+        const cy = rect[1] + rect[3] / 2
+        const corners = [
+            [rect[0], rect[1]], [rect[0] + rect[2], rect[1]],
+            [rect[0] + rect[2], rect[1] + rect[3]], [rect[0], rect[1] + rect[3]]
+        ]
+        let minX = Infinity
+        let maxX = -Infinity
+        let minY = Infinity
+        let maxY = -Infinity
+        for (let i = 0; i < corners.length; ++i) {
+            const rotated = root.rotateCanvasPoint(
+                corners[i][0], corners[i][1], cx, cy, angle
+            )
+            const sx = root.panX + rotated[0] * root.zoom
+            const sy = root.panY + rotated[1] * root.zoom
+            minX = Math.min(minX, sx)
+            maxX = Math.max(maxX, sx)
+            minY = Math.min(minY, sy)
+            maxY = Math.max(maxY, sy)
+        }
+        const margin = 50
+        if (minX < margin)
+            root.panX += margin - minX
+        else if (maxX > root.width - margin)
+            root.panX -= maxX - (root.width - margin)
+        if (minY < margin)
+            root.panY += margin - minY
+        else if (maxY > root.height - margin)
+            root.panY -= maxY - (root.height - margin)
+        root.clampPan()
+    }
+
+    function clampPan() {
+        if (root.pageWidth <= 0 || root.pageHeight <= 0
+                || root.width <= 0 || root.height <= 0)
+            return
+        const scaledW = root.pageWidth * root.zoom
+        const scaledH = root.pageHeight * root.zoom
+        const margin = MainWindow.overflowMode ? 0.3 : 0.0
+        const marginX = scaledW * margin
+        const marginY = scaledH * margin
+        if (scaledW + 2 * marginX <= root.width)
+            root.panX = (root.width - scaledW) / 2
+        else
+            root.panX = Math.max(root.width - scaledW - marginX,
+                                 Math.min(marginX, root.panX))
+        if (scaledH + 2 * marginY <= root.height)
+            root.panY = (root.height - scaledH) / 2
+        else
+            root.panY = Math.max(root.height - scaledH - marginY,
+                                 Math.min(marginY, root.panY))
+    }
+
     function centerImage() {
         root.panX = (root.width - root.pageWidth * root.zoom) / 2
         root.panY = (root.height - root.pageHeight * root.zoom) / 2
+        root.clampPan()
     }
 
     function flushLayout() {
@@ -2684,6 +4238,7 @@ Rectangle {
         root.zoom = newZoom
         root.panX = cx - px * newZoom
         root.panY = cy - py * newZoom
+        root.clampPan()
     }
 
     function handleWheel(wheel) {
@@ -2691,21 +4246,25 @@ Rectangle {
         if (root.pageWidth <= 0 || wheel.angleDelta.y === 0) {
             if (root.pageWidth > 0 && wheel.angleDelta.x !== 0) {
                 root.panX += wheel.angleDelta.x * 0.5
+                root.clampPan()
                 wheel.accepted = true
             }
             return
         }
         if ((wheel.modifiers & Qt.ControlModifier) !== 0) {
+            // Upstream scaleImage anchors zoom at the viewport center
+            // (adjustScrollBar uses pageStep()/2), not the cursor.
             const factor = wheel.angleDelta.y > 0 ? 1.1 : 0.9
             const newZoom = root.clampZoom(root.zoom * factor)
             if (newZoom !== root.zoom) {
-                const mx = wheel.x
-                const my = wheel.y
-                const pageX = (mx - root.panX) / root.zoom
-                const pageY = (my - root.panY) / root.zoom
+                const cx = root.width / 2
+                const cy = root.height / 2
+                const pageX = (cx - root.panX) / root.zoom
+                const pageY = (cy - root.panY) / root.zoom
                 root.zoom = newZoom
-                root.panX = mx - pageX * newZoom
-                root.panY = my - pageY * newZoom
+                root.panX = cx - pageX * newZoom
+                root.panY = cy - pageY * newZoom
+                root.clampPan()
             }
         } else {
             const shift = (wheel.modifiers & Qt.ShiftModifier) !== 0
@@ -2713,6 +4272,7 @@ Rectangle {
                 root.panX += wheel.angleDelta.y * 0.5
             else
                 root.panY += wheel.angleDelta.y * 0.5
+            root.clampPan()
         }
         wheel.accepted = true
     }
@@ -2725,17 +4285,32 @@ Rectangle {
         root.needInitialView = false
         root.flushLayout()
         const firstOfProject = !root.viewInitialized
-        if (Settings.fitWindow && (firstOfProject || Settings.fitWindowOnPageSwitch))
+        if (firstOfProject) {
+            if (Settings.fitWindow)
+                root.fitToWindow()
+            else
+                root.resetToActualSize()
+        } else if (Settings.fitWindow && Settings.fitWindowOnPageSwitch) {
             root.fitToWindow()
-        else
-            root.resetToActualSize()
+        } else {
+            // Upstream keeps the current scale/scroll across page switches;
+            // only clamp so the new page cannot land off-screen.
+            root.clampPan()
+        }
         root.viewInitialized = true
     }
 
     function handlePageChanged() {
-        root.zoom = 1.0
-        root.panX = 0
-        root.panY = 0
+        if (root.inlineEditBlockId >= 0)
+            root.endInlineEdit()
+        if (root.moveModalActive)
+            root.finishMoveModal(false)
+        wandPreviewTimer.stop()
+        MainWindow.clearMagicWandPreview()
+        if (root.gridModalActive)
+            root.finishGridModal(false)
+        if (root.projectiveModalActive)
+            root.finishProjectiveModal(false)
         root.dragDx = 0
         root.dragDy = 0
         root.panning = false
@@ -2747,7 +4322,13 @@ Rectangle {
         root.resizingBlock = false
         root.resizePreviewActive = false
         root.resizeHandle = -1
+        root.adjustingBrush = false
+        root.rotatingBlock = false
+        root.rotateBlockId = -1
+        root.rotatePreviewActive = false
+        root.creatingBlock = false
         root.maskHover = false
+        root.maskLineAnchor = null
         root.clearMaskPreview()
         if (MainWindow.projectPath !== root.lastProjectPath) {
             root.lastProjectPath = MainWindow.projectPath
@@ -2768,22 +4349,63 @@ Rectangle {
         root.tryApplyInitialView()
         if (root.fitPending)
             root.refitOnLayoutChange()
+        else
+            root.clampPan()
     }
     onHeightChanged: {
         root.tryApplyInitialView()
         if (root.fitPending)
             root.refitOnLayoutChange()
+        else
+            root.clampPan()
     }
-    onPageWidthChanged: root.tryApplyInitialView()
-    onPageHeightChanged: root.tryApplyInitialView()
+    onPageWidthChanged: {
+        root.tryApplyInitialView()
+        root.clampPan()
+    }
+    onPageHeightChanged: {
+        root.tryApplyInitialView()
+        root.clampPan()
+    }
+    Connections {
+        target: MainWindow
+        function onOverflowModeChanged() { root.clampPan() }
+        function onBlockVisibilityRequested(blockId) {
+            root.ensureBlockVisible(blockId)
+        }
+        function onContextMenuRequested(windowX, windowY) {
+            const win = root.Window.window
+            if (!win)
+                return
+            const p = win.contentItem.mapToItem(root, windowX, windowY)
+            root.openCanvasContextMenu(p.x, p.y)
+        }
+        function onDrawingStateChanged() {
+            if (root.wandTool) {
+                if (root.insideImage(root.pointerScreenX, root.pointerScreenY))
+                    wandPreviewTimer.restart()
+            } else {
+                wandPreviewTimer.stop()
+                MainWindow.clearMagicWandPreview()
+            }
+        }
+    }
     onPaintModeChanged: {
         root.maskHover = false
-        if (!root.paintMode)
+        if (!root.paintMode) {
             root.clearMaskPreview()
+            root.clearDrawingGesture()
+            wandPreviewTimer.stop()
+            MainWindow.clearMagicWandPreview()
+        }
         maskPreviewCanvas.requestPaint()
     }
     onDrawingToolChanged: {
+        root.maskLineAnchor = null
         root.clearMaskPreview()
+        root.clearDrawingGesture()
+        wandPreviewTimer.stop()
+        MainWindow.clearMagicWandPreview()
         maskPreviewCanvas.requestPaint()
     }
     onBrushSizeChanged: maskPreviewCanvas.requestPaint()
@@ -2806,13 +4428,26 @@ Rectangle {
         function onSelectionChanged() {
             root.gridRefreshToken++
             root.finishGridDrag(false)
+            if (root.gridModalActive)
+                root.finishGridModal(false)
+            if (root.projectiveModalActive)
+                root.finishProjectiveModal(false)
+            if (root.moveModalActive)
+                root.finishMoveModal(false)
             if (root.inlineEditBlockId >= 0
                     && MainWindow.selectedBlockId !== root.inlineEditBlockId)
                 root.endInlineEdit()
         }
         function onTextEditModeChanged() {
-            if (!MainWindow.textEditMode)
+            if (!MainWindow.textEditMode) {
                 root.endInlineEdit()
+                if (root.moveModalActive)
+                    root.finishMoveModal(false)
+                if (root.gridModalActive)
+                    root.finishGridModal(false)
+                if (root.projectiveModalActive)
+                    root.finishProjectiveModal(false)
+            }
         }
         function onPaintModeChanged() {
             if (MainWindow.paintMode)

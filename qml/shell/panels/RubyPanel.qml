@@ -161,41 +161,53 @@ Item {
             wrapMode: Text.Wrap
         }
 
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            spacing: Theme.space2
+            spacing: Theme.space1
 
-            Text {
-                text: qsTranslate("RubyFuriganaGroup", "Type")
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.textSecondary
-            }
-            Shared.AppComboBox {
-                id: typeCombo
-            objectName: "rubyTypeCombo"
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.controlHeightSm
-                model: [
-                    qsTranslate("RubyFuriganaGroup", "Group"),
-                    qsTranslate("RubyFuriganaGroup", "Mono")
-                ]
+                spacing: Theme.space2
+
+                Text {
+                    Layout.preferredWidth: Theme.space10 + Theme.space4
+                    text: qsTranslate("RubyFuriganaGroup", "Type")
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.textSecondary
+                }
+                Shared.AppComboBox {
+                    id: typeCombo
+                    objectName: "rubyTypeCombo"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Theme.controlHeightSm
+                    model: [
+                        qsTranslate("RubyFuriganaGroup", "Group"),
+                        qsTranslate("RubyFuriganaGroup", "Mono")
+                    ]
+                }
             }
-            Text {
-                text: qsTranslate("RubyFuriganaGroup", "Position")
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.textSecondary
-            }
-            Shared.AppComboBox {
-                id: positionCombo
-            objectName: "rubyPositionCombo"
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.controlHeightSm
-                model: [
-                    qsTranslate("RubyFuriganaGroup", "Over / Right"),
-                    qsTranslate("RubyFuriganaGroup", "Under / Left")
-                ]
+                spacing: Theme.space2
+
+                Text {
+                    Layout.preferredWidth: Theme.space10 + Theme.space4
+                    text: qsTranslate("RubyFuriganaGroup", "Position")
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.textSecondary
+                }
+                Shared.AppComboBox {
+                    id: positionCombo
+                    objectName: "rubyPositionCombo"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Theme.controlHeightSm
+                    model: [
+                        qsTranslate("RubyFuriganaGroup", "Over / Right"),
+                        qsTranslate("RubyFuriganaGroup", "Under / Left")
+                    ]
+                }
             }
         }
 

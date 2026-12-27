@@ -2028,13 +2028,10 @@ def main(argv: list[str] | None = None) -> int:
     ctx.controller.setAnimationMode(3)
     _wait(120)
 
-    for label, family, dark in (
-        ("antheia-light", 0, False),
-        ("antheia-dark", 0, True),
-        ("eva-light", 1, False),
-        ("eva-dark", 1, True),
+    for label, dark in (
+        ("eva-light", False),
+        ("eva-dark", True),
     ):
-        ctx.controller.setThemeFamily(family)
         ctx.controller.setDarkMode(dark)
         _wait(250)
         image = window.grabWindow()
@@ -2064,11 +2061,10 @@ def main(argv: list[str] | None = None) -> int:
         if not bool(page_obj.property("visible")):
             print(f"page {key}: {object_name} is not visible", file=sys.stderr)
             return 1
-        for theme_label, family, dark in (
-            ("light", 0, False),
-            ("dark", 0, True),
+        for theme_label, dark in (
+            ("light", False),
+            ("dark", True),
         ):
-            ctx.controller.setThemeFamily(family)
             ctx.controller.setDarkMode(dark)
             _wait(120)
             image = window.grabWindow()
@@ -2082,7 +2078,6 @@ def main(argv: list[str] | None = None) -> int:
         results.append(f"page {key}: rendered light+dark")
 
     ctx.controller.setAnimationMode(old_anim_mode)
-    ctx.controller.setThemeFamily(0)
     ctx.controller.setDarkMode(False)
 
     if ctx.warnings:

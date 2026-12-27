@@ -154,6 +154,43 @@ Rectangle {
         ToolTip.delay: 400
     }
 
+    component SearchIconButton: Item {
+        id: iconButton
+        property string source: ""
+        property string tip: ""
+        signal clicked()
+
+        implicitWidth: 24
+        implicitHeight: 24
+        opacity: enabled ? 1.0 : 0.35
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusSm
+            color: iconMouse.containsMouse && iconButton.enabled
+                   ? Qt.rgba(0.5, 0.5, 0.5, 0.2) : "transparent"
+        }
+        Image {
+            anchors.centerIn: parent
+            width: 18
+            height: 18
+            source: iconButton.source
+            sourceSize.width: 18
+            sourceSize.height: 18
+            smooth: true
+        }
+        MouseArea {
+            id: iconMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: iconButton.clicked()
+        }
+        ToolTip.visible: iconButton.tip.length > 0 && iconMouse.containsMouse
+        ToolTip.text: iconButton.tip
+        ToolTip.delay: 400
+    }
+
     // Legacy FormatToggleBtn (QToolButton with 3px 8px padding, no fill).
     component FormatToggleButton: Item {
         id: formatToggle
@@ -235,6 +272,17 @@ Rectangle {
                     if (text !== MainWindow.searchQuery)
                         MainWindow.setSearchQuery(text)
                 }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Escape) {
+                        MainWindow.setSearchPanelVisible(false)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Return
+                               || event.key === Qt.Key_Enter) {
+                        const step = (event.modifiers & Qt.ShiftModifier) !== 0 ? -1 : 1
+                        MainWindow.stepSearchResult(step)
+                        event.accepted = true
+                    }
+                }
             }
 
             RowLayout {
@@ -264,6 +312,12 @@ Rectangle {
                     activeSource: "../../icons/regex_activate.svg"
                     tip: qsTranslate("GlobalSearchWidget", "Use Regular Expression")
                     onClicked: MainWindow.setSearchRegex(!MainWindow.searchRegex)
+                }
+                SearchIconButton {
+                    objectName: "searchCloseButton"
+                    source: "../assets/icons/close.svg"
+                    tip: qsTranslate("PageSearchWidget", "Close (Escape)")
+                    onClicked: MainWindow.setSearchPanelVisible(false)
                 }
             }
         }
@@ -301,6 +355,31 @@ Rectangle {
                     if (text !== MainWindow.searchReplace)
                         MainWindow.setSearchReplace(text)
                 }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Escape) {
+                        MainWindow.setSearchPanelVisible(false)
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_Return
+                               || event.key === Qt.Key_Enter) {
+                        MainWindow.replaceCurrentSearch()
+                        event.accepted = true
+                    }
+                }
+            }
+
+            SearchIconButton {
+                objectName: "searchPrevButton"
+                source: "../../icons/arrow-small-left.svg"
+                tip: qsTranslate("PageSearchWidget", "Previous Match (Shift+Enter)")
+                enabled: MainWindow.searchResultCount > 0 && !MainWindow.searchInvalidRegex
+                onClicked: MainWindow.stepSearchResult(-1)
+            }
+            SearchIconButton {
+                objectName: "searchNextButton"
+                source: "../../icons/arrow-small-right.svg"
+                tip: qsTranslate("PageSearchWidget", "Next Match (Enter)")
+                enabled: MainWindow.searchResultCount > 0 && !MainWindow.searchInvalidRegex
+                onClicked: MainWindow.stepSearchResult(1)
             }
 
             Text {
@@ -375,11 +454,17 @@ Rectangle {
             verticalAlignment: Text.AlignVCenter
             text: {
                 MainWindow.searchRevision
+                MainWindow.searchCurrentMatch
                 if (MainWindow.searchInvalidRegex)
                     return qsTranslate("GlobalSearchWidget", "Invalid regular expression.")
-                if (MainWindow.searchResultCount > 0)
-                    return qsTranslate("GlobalSearchWidget", "Found results: ")
-                           + String(MainWindow.searchResultCount)
+                if (MainWindow.searchResultCount > 0) {
+                    var base = qsTranslate("GlobalSearchWidget", "Found results: ")
+                            + String(MainWindow.searchResultCount)
+                    if (MainWindow.searchCurrentMatch > 0)
+                        base += " (" + String(MainWindow.searchCurrentMatch)
+                                + "/" + String(MainWindow.searchResultCount) + ")"
+                    return base
+                }
                 return qsTranslate("GlobalSearchWidget", "No results found. ")
             }
             font.family: Theme.fontFamily
@@ -527,6 +612,18 @@ Rectangle {
                     onClicked: rollbackConfirm.open()
                 }
             }
+        }
+
+        AppButton {
+            id: replaceOneButton
+            objectName: "replaceOneButton"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 32
+            enabled: MainWindow.searchResultCount > 0
+                     && !MainWindow.searchInvalidRegex
+            text: qsTranslate("GlobalSearchWidget", "Replace")
+            variant: "secondary"
+            onClicked: MainWindow.replaceCurrentSearch()
         }
 
         AppButton {

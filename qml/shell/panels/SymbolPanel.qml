@@ -170,6 +170,8 @@ Item {
             Shared.AppButton {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Theme.controlHeightSm
+                leftPadding: Theme.space2
+                rightPadding: Theme.space2
                 text: qsTranslate("QuickSymbolPanel", "Symbols")
                 variant: "ghost"
                 selected: root.page === "symbols"
@@ -178,6 +180,8 @@ Item {
             Shared.AppButton {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Theme.controlHeightSm
+                leftPadding: Theme.space2
+                rightPadding: Theme.space2
                 text: qsTranslate("QuickSymbolPanel", "Kana")
                 variant: "ghost"
                 selected: root.page === "kana"
@@ -185,12 +189,13 @@ Item {
             }
             Shared.AppButton {
                 Layout.preferredHeight: Theme.controlHeightSm
+                leftPadding: Theme.space2
+                rightPadding: Theme.space2
                 text: qsTranslate("QuickSymbolPanel", "Full-width space")
                 variant: "secondary"
                 enabled: MainWindow.selectedBlockCount > 0
                 onClicked: root.insertRequested("　", root.targetMode, root.insertMode)
             }
-            Item { Layout.fillWidth: true }
             PanelKey {
                 objectName: "symbolBackspaceKey"
                 Layout.preferredWidth: Theme.controlHeightSm * 2

@@ -913,7 +913,6 @@ class MainWindow(mainwindow_cls):
 
         self.configPanel.setupConfig()
         self.configPanel.save_config.connect(self.save_config)
-        self.configPanel.theme_changed.connect(self.on_theme_changed)
         self.configPanel.font_exclusion_changed.connect(
             self.refresh_font_list_exclusion
         )
@@ -4486,11 +4485,6 @@ class MainWindow(mainwindow_cls):
 
     def on_darkmode_triggered(self):
         pcfg.darkmode = self.titleBar.darkModeAction.isChecked()
-        self.resetStyleSheet(reverse_icon=True)
-        self.save_config()
-
-    def on_theme_changed(self):
-        """设置面板切换内置主题对（中性灰 / 蓝灰）：立即换肤并落盘。"""
         self.resetStyleSheet(reverse_icon=True)
         self.save_config()
 

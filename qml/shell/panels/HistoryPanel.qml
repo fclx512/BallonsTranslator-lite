@@ -89,7 +89,7 @@ Item {
         Text {
             Layout.fillWidth: true
             visible: historyList.count === 0
-            text: "No history"
+            text: qsTranslate("TextPanel", "No history")
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
             color: Theme.textMuted

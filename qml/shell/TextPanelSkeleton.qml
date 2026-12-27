@@ -26,9 +26,9 @@ Item {
             root.maybeCloseSymbolKeyboard()
     }
 
-    // Local display / unsupported controls remain view-only.
-    property bool showSource: true
-    property bool showTranslation: true
+    // Local display controls backed by pcfg.show_source_text/show_trans_text.
+    property bool showSource: MainWindow.showSourceText
+    property bool showTranslation: MainWindow.showTranslationText
     property bool showStylePresets: true
 
     // Currently focused row editor (ListView delegates are created per block).
@@ -109,10 +109,13 @@ Item {
             root.pendingFocusBlockId = -1
             return
         }
-        if (root.pendingFocusField === "source")
-            root.showSource = true
-        else
-            root.showTranslation = true
+        if (root.pendingFocusField === "source") {
+            if (!MainWindow.showSourceText)
+                MainWindow.setShowSourceText(true)
+        } else {
+            if (!MainWindow.showTranslationText)
+                MainWindow.setShowTranslationText(true)
+        }
         blockListView.positionViewAtIndex(row, ListView.Contain)
         blockListView.forceLayout()
         var editorName = root.pendingFocusField === "source"
@@ -148,6 +151,15 @@ Item {
         root.pendingFocusField = MainWindow.searchResultFocusField
         root.pendingFocusStart = MainWindow.searchResultFocusStart
         root.pendingFocusEnd = MainWindow.searchResultFocusEnd
+        root.pendingFocusAttempts = 0
+        root.applyPendingSearchFocus()
+    }
+
+    function requestEditorFocus(blockId, field) {
+        root.pendingFocusBlockId = blockId
+        root.pendingFocusField = field
+        root.pendingFocusStart = 0
+        root.pendingFocusEnd = 0
         root.pendingFocusAttempts = 0
         root.applyPendingSearchFocus()
     }
@@ -1392,7 +1404,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.showSource = !root.showSource
+                            onClicked: MainWindow.setShowSourceText(!root.showSource)
                         }
                     }
                     Item {
@@ -1418,7 +1430,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.showTranslation = !root.showTranslation
+                            onClicked: MainWindow.setShowTranslationText(!root.showTranslation)
                         }
                     }
                 }
@@ -1430,6 +1442,9 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
+                    interactive: !blockListView.reordering
+                    property bool reordering: false
+                    property int dropRow: -1
                     model: Blocks
                     spacing: Theme.space2
 
@@ -1447,9 +1462,21 @@ Item {
                         height: cardColumn.implicitHeight + 2 * Theme.spaceHalf
                         radius: Theme.radiusMd
                         color: blockCard.selected || cardMouse.containsMouse
+                               || MainWindow.hoveredBlockId === blockCard.blockId
                                ? Theme.accentSelected : Theme.bgCard
                         border.width: 1
-                        border.color: blockCard.selected ? Theme.accent : Theme.border
+                        border.color: blockCard.selected
+                                      || MainWindow.hoveredBlockId === blockCard.blockId
+                                      ? Theme.accent : Theme.border
+
+                        HoverHandler {
+                            onHoveredChanged: {
+                                if (hovered)
+                                    MainWindow.setHoveredBlock(blockCard.blockId)
+                                else if (MainWindow.hoveredBlockId === blockCard.blockId)
+                                    MainWindow.setHoveredBlock(-1)
+                            }
+                        }
 
                         Behavior on color {
                             enabled: Theme.animationEnabled
@@ -1462,8 +1489,32 @@ Item {
                             id: cardMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: MainWindow.clickBlock(blockCard.blockId, false)
+                            onClicked: function(mouse) {
+                                if (mouse.button !== Qt.LeftButton)
+                                    return
+                                const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                                const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                                if (shift)
+                                    MainWindow.selectBlockRange(blockCard.blockId, ctrl)
+                                else
+                                    MainWindow.clickBlock(blockCard.blockId, ctrl)
+                            }
+                            onPressed: function(mouse) {
+                                if (mouse.button !== Qt.RightButton)
+                                    return
+                                const win = blockCard.Window.window
+                                if (!win) {
+                                    mouse.accepted = true
+                                    return
+                                }
+                                const p = blockCard.mapToItem(
+                                    win.contentItem, mouse.x, mouse.y
+                                )
+                                MainWindow.requestContextMenuAt(p.x, p.y)
+                                mouse.accepted = true
+                            }
                         }
 
                         Rectangle {
@@ -1477,8 +1528,22 @@ Item {
                             color: Theme.accent
                         }
 
+                        Rectangle {
+                            objectName: "blockDropIndicator"
+                            visible: blockListView.reordering
+                                     && blockListView.dropRow === blockCard.index
+                            z: 3
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.topMargin: -Theme.space1
+                            height: 2
+                            color: Theme.accent
+                        }
+
                         Item {
                             id: dragArea
+                            objectName: "blockDragArea"
                             anchors.left: parent.left
                             anchors.leftMargin: Theme.space1
                             anchors.verticalCenter: parent.verticalCenter
@@ -1492,6 +1557,62 @@ Item {
                                 font.pixelSize: 13
                                 font.weight: Font.Bold
                                 color: Theme.textPrimary
+                            }
+
+                            MouseArea {
+                                id: dragMouse
+                                anchors.fill: parent
+                                enabled: MainWindow.selectedBlockCount >= 2
+                                         && MainWindow.selectedBlockCount
+                                            < blockListView.count
+                                acceptedButtons: Qt.LeftButton
+                                cursorShape: blockListView.reordering
+                                             ? Qt.ClosedHandCursor
+                                             : Qt.SizeAllCursor
+
+                                function rowAt(mouse) {
+                                    const p = dragMouse.mapToItem(
+                                        blockListView, mouse.x, mouse.y
+                                    )
+                                    return blockListView.indexAt(
+                                        p.x, p.y + blockListView.contentY
+                                    )
+                                }
+
+                                onPressed: function(mouse) {
+                                    mouse.accepted = true
+                                    blockListView.reordering = true
+                                    blockListView.dropRow = blockCard.index
+                                }
+                                onPositionChanged: function(mouse) {
+                                    if (!blockListView.reordering)
+                                        return
+                                    const idx = rowAt(mouse)
+                                    if (idx >= 0)
+                                        blockListView.dropRow = idx
+                                    const p = dragMouse.mapToItem(
+                                        blockListView, mouse.x, mouse.y
+                                    )
+                                    if (p.y < Theme.space8)
+                                        blockListView.contentY = Math.max(
+                                            0, blockListView.contentY - Theme.space4
+                                        )
+                                    else if (p.y > blockListView.height - Theme.space8)
+                                        blockListView.contentY += Theme.space4
+                                }
+                                onReleased: function(mouse) {
+                                    if (!blockListView.reordering)
+                                        return
+                                    const target = blockListView.dropRow
+                                    blockListView.reordering = false
+                                    blockListView.dropRow = -1
+                                    if (target >= 0)
+                                        MainWindow.reorderSelectedBlocksBefore(target)
+                                }
+                                onCanceled: {
+                                    blockListView.reordering = false
+                                    blockListView.dropRow = -1
+                                }
                             }
                         }
 
@@ -1543,8 +1664,18 @@ Item {
                                         root.sourceEditor = sourceArea
                                         root.lastFocusedTarget = "source"
                                         MainWindow.clickBlock(blockCard.blockId, false)
+                                        MainWindow.beginTextEdit(blockCard.blockId, 0)
+                                        MainWindow.requestBlockVisible(blockCard.blockId)
                                         root.captureEditorSelection()
                                         root.syncSoftKeyboardFor("source")
+                                    } else {
+                                        MainWindow.endTextEdit(blockCard.blockId, 0)
+                                    }
+                                }
+                                Keys.onPressed: function(event) {
+                                    if (MainWindow.handlePanelEditorNavigationKey(
+                                            event.key, event.modifiers)) {
+                                        event.accepted = true
                                     }
                                 }
                                 TapHandler {
@@ -1553,6 +1684,20 @@ Item {
                                         root.lastFocusedTarget = "source"
                                         root.captureEditorSelection()
                                         root.syncSoftKeyboardFor("source")
+                                    }
+                                }
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: function(eventPoint) {
+                                        const win = blockCard.Window.window
+                                        if (!win)
+                                            return
+                                        const p = sourceArea.mapToItem(
+                                            win.contentItem,
+                                            eventPoint.position.x,
+                                            eventPoint.position.y
+                                        )
+                                        MainWindow.requestContextMenuAt(p.x, p.y)
                                     }
                                 }
                                 onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
@@ -1564,8 +1709,8 @@ Item {
                                         var nextText = text
                                         if (root.symbolConvertEnabled && sourceArea.activeFocus)
                                             nextText = panelOps.convertSymbols(nextText)
-                                        MainWindow.setBlockSourceText(
-                                            blockCard.blockId, nextText
+                                        MainWindow.setTextEditValue(
+                                            blockCard.blockId, 0, nextText
                                         )
                                     }
                                 }
@@ -1609,8 +1754,18 @@ Item {
                                         root.translationEditor = translationArea
                                         root.lastFocusedTarget = "translation"
                                         MainWindow.clickBlock(blockCard.blockId, false)
+                                        MainWindow.beginTextEdit(blockCard.blockId, 1)
+                                        MainWindow.requestBlockVisible(blockCard.blockId)
                                         root.captureEditorSelection()
                                         root.syncSoftKeyboardFor("translation")
+                                    } else {
+                                        MainWindow.endTextEdit(blockCard.blockId, 1)
+                                    }
+                                }
+                                Keys.onPressed: function(event) {
+                                    if (MainWindow.handlePanelEditorNavigationKey(
+                                            event.key, event.modifiers)) {
+                                        event.accepted = true
                                     }
                                 }
                                 TapHandler {
@@ -1619,6 +1774,20 @@ Item {
                                         root.lastFocusedTarget = "translation"
                                         root.captureEditorSelection()
                                         root.syncSoftKeyboardFor("translation")
+                                    }
+                                }
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: function(eventPoint) {
+                                        const win = blockCard.Window.window
+                                        if (!win)
+                                            return
+                                        const p = translationArea.mapToItem(
+                                            win.contentItem,
+                                            eventPoint.position.x,
+                                            eventPoint.position.y
+                                        )
+                                        MainWindow.requestContextMenuAt(p.x, p.y)
                                     }
                                 }
                                 onCursorPositionChanged: if (activeFocus) root.captureEditorSelection()
@@ -1630,8 +1799,8 @@ Item {
                                         var nextText = text
                                         if (root.symbolConvertEnabled && translationArea.activeFocus)
                                             nextText = panelOps.convertSymbols(nextText)
-                                        MainWindow.setBlockTranslationText(
-                                            blockCard.blockId, nextText
+                                        MainWindow.setTextEditValue(
+                                            blockCard.blockId, 1, nextText
                                         )
                                     }
                                 }
@@ -1670,9 +1839,17 @@ Item {
         target: MainWindow
         function onSelectionChanged() {
             root.resetStoredSelection()
+            if (MainWindow.selectedBlockCount === 1) {
+                var row = MainWindow.currentBlockRow(MainWindow.singleSelectedBlockId)
+                if (row >= 0)
+                    blockListView.positionViewAtIndex(row, ListView.Contain)
+            }
         }
         function onSearchResultFocusChanged() {
             root.requestSearchResultFocus()
+        }
+        function onPanelEditorFocusRequested(blockId, field) {
+            root.requestEditorFocus(blockId, field)
         }
         function onSoftKeyboardChanged() {
             if (!MainWindow.softKeyboardEnabled) {

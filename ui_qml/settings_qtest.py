@@ -239,31 +239,32 @@ def main() -> int:
         return 1
     results.append("typesetting text field: type -> pcfg -> UI OK")
 
-    # ── 3. Interface combo: open popup, pick EVA -> pcfg -> UI ──
+    # ── 3. Interface combo: open popup, pick 60 FPS -> pcfg -> UI ──
     window.setProperty("currentPage", "interface")
     _wait(150)
     _settle_layout(window)
-    theme_combo = _find_item(window, "themeCombo")
-    if theme_combo is None:
-        print("themeCombo not found", file=sys.stderr)
+    anim_combo = _find_item(window, "animationCombo")
+    if anim_combo is None:
+        print("animationCombo not found", file=sys.stderr)
         return 1
-    old_family = ctx.controller.themeFamily
-    target_family = 1 if old_family == 0 else 0
-    target_label = "EVA" if target_family == 1 else "Antheia"
-    _click(window, theme_combo)
+    old_mode = ctx.controller.animationMode
+    target_mode = 2 if old_mode == 1 else 1
+    target_label = "60 FPS" if target_mode == 1 else "30 FPS"
+    target_fps = 60 if target_mode == 1 else 30
+    _click(window, anim_combo)
     item = _find_visible_text(window, target_label)
     if item is None:
         print(f"popup item containing {target_label!r} not found", file=sys.stderr)
         return 1
     _click(window, item)
     _wait(150)
-    if ctx.controller.themeFamily != target_family:
-        print(f"theme combo selection did not update pcfg: {ctx.controller.themeFamily}", file=sys.stderr)
+    if int(pcfg.animation_fps) != target_fps:
+        print(f"animation combo selection did not update pcfg: {pcfg.animation_fps}", file=sys.stderr)
         return 1
-    ctx.controller.setThemeFamily(old_family)
+    ctx.controller.setAnimationMode(old_mode)
     _wait(150)
-    if int(theme_combo.property("currentIndex")) != old_family:
-        print(f"theme combo did not follow controller: {theme_combo.property('currentIndex')} != {old_family}", file=sys.stderr)
+    if int(anim_combo.property("currentIndex")) != old_mode:
+        print(f"animation combo did not follow controller: {anim_combo.property('currentIndex')} != {old_mode}", file=sys.stderr)
         return 1
     results.append("interface combo: popup click -> pcfg -> UI OK")
 

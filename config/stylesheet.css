@@ -735,7 +735,7 @@ ConfigFlatContainer {
     spacing: @space2;
 }
 
-/* 导航条是独立表面（Antheia 式侧栏）：白底 + 右细线，与右侧凹陷页面分开。
+/* 导航条是独立表面：卡片底色 + 右细线，与右侧凹陷页面分开。
    滚动区 / 视口 / 内容体都要显式给底色；漏了会落到全局 QWidget 规则上。 */
 #ConfigNavScroll,
 #ConfigNavScroll > QWidget > QWidget,
@@ -1877,7 +1877,7 @@ PanelGroupBox {
     background-color: @widgetBackgroundColor;
 }
 
-/* 页面级卡（cfgPage）：整页大标题，Antheia 式 16px 中性标题 */
+/* 页面级卡（cfgPage）：整页大标题，16px 标题 */
 PanelGroupBox[cfgPage="true"] QLabel#CardTitle {
     font-size: 16px;
     font-weight: 600;

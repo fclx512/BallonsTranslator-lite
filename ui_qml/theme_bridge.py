@@ -124,10 +124,9 @@ class ThemeBridge(QObject):
     changed = Signal()
     animationChanged = Signal()
 
-    def __init__(self, family: int = 0, is_dark: bool = False, parent: QObject | None = None):
+    def __init__(self, is_dark: bool = False, parent: QObject | None = None):
         super().__init__(parent)
         self._themes = _load_themes()
-        self._family = 1 if int(family) == 1 else 0
         self._is_dark = bool(is_dark)
         self._animation_enabled = True
         self._palette: dict = {}
@@ -137,13 +136,12 @@ class ThemeBridge(QObject):
 
     @property
     def theme_name(self) -> str:
-        prefix = "eva" if self._family == 1 else "antheia"
-        return f"{prefix}-{'dark' if self._is_dark else 'light'}"
+        return "eva-dark" if self._is_dark else "eva-light"
 
     def _refresh(self) -> None:
         raw = self._themes.get(self.theme_name)
         if not isinstance(raw, dict):
-            raw = self._themes.get("antheia-dark" if self._is_dark else "antheia-light", {})
+            raw = self._themes.get("eva-dark" if self._is_dark else "eva-light", {})
         self._palette = dict(raw)
 
     def _raw(self, key: str) -> object:
@@ -152,13 +150,11 @@ class ThemeBridge(QObject):
     def _color(self, key: str, fallback: str = "#000000") -> QColor:
         return parse_css_color(self._raw(key), fallback)
 
-    @Slot(int, bool)
-    def apply_theme(self, family: int, is_dark: bool) -> None:
-        family = 1 if int(family) == 1 else 0
+    @Slot(bool)
+    def apply_theme(self, is_dark: bool) -> None:
         is_dark = bool(is_dark)
-        if family == self._family and is_dark == self._is_dark:
+        if is_dark == self._is_dark:
             return
-        self._family = family
         self._is_dark = is_dark
         self._refresh()
         self.changed.emit()
@@ -176,10 +172,6 @@ class ThemeBridge(QObject):
     def isDark(self) -> bool:
         return self._is_dark
 
-    @Property(int, notify=changed)
-    def themeFamily(self) -> int:
-        return self._family
-
     @Property(str, notify=changed)
     def themeName(self) -> str:
         return self.theme_name
@@ -192,11 +184,11 @@ class ThemeBridge(QObject):
 
     @Property(QColor, notify=changed)
     def bgWindow(self) -> QColor:
-        return self._color("@qwidgetBackgroundColor", "#fafafa")
+        return self._color("@qwidgetBackgroundColor", "#ebeef5")
 
     @Property(QColor, notify=changed)
     def bgSidebar(self) -> QColor:
-        return self._color("@cardBackgroundColor", "#ffffff")
+        return self._color("@cardBackgroundColor", "#ebeef5")
 
     @Property(QColor, notify=changed)
     def bgCard(self) -> QColor:
@@ -204,41 +196,41 @@ class ThemeBridge(QObject):
 
     @Property(QColor, notify=changed)
     def bgInput(self) -> QColor:
-        return self._color("@inputBackgroundColor", "#ffffff")
+        return self._color("@inputBackgroundColor", "#d8dbe2")
 
     @Property(QColor, notify=changed)
     def bgButton(self) -> QColor:
-        return self._color("@pushBtnBackgroundColor", "#f5f5f5")
+        return self._color("@pushBtnBackgroundColor", "rgba(198, 201, 207, 50%)")
 
     @Property(QColor, notify=changed)
     def bgHover(self) -> QColor:
-        return self._color("@hoverBackgroundColor", "#f0f0f0")
+        return self._color("@hoverBackgroundColor", "#cad7ed")
 
     @Property(QColor, notify=changed)
     def bgPressed(self) -> QColor:
-        return self._color("@dragActiveBgColor", "#ececec")
+        return self._color("@dragActiveBgColor", "#cfdcf0")
 
     @Property(QColor, notify=changed)
     def bgRecessed(self) -> QColor:
-        return self._color("@emptyContentBackgroundColor", "#f2f2f2")
+        return self._color("@emptyContentBackgroundColor", "#e1e4eb")
 
     @Property(QColor, notify=changed)
     def border(self) -> QColor:
-        return self._color("@borderColor", "#e6e6e6")
+        return self._color("@borderColor", "#b3b6bf")
 
     # ── text & accents ────────────────────────────────────────
 
     @Property(QColor, notify=changed)
     def textPrimary(self) -> QColor:
-        return self._color("@textColor", "#1a1a1a")
+        return self._color("@textColor", "#5d5d5f")
 
     @Property(QColor, notify=changed)
     def textSecondary(self) -> QColor:
-        return self._color("_iconFill", "#8a8a8a")
+        return self._color("_iconFill", "#b3b6bf")
 
     @Property(QColor, notify=changed)
     def textMuted(self) -> QColor:
-        return self._color("@disabledForegroundColor", "#a3a3a3")
+        return self._color("@disabledForegroundColor", "#9d9d9f")
 
     @Property(QColor, notify=changed)
     def textDisabled(self) -> QColor:
@@ -246,7 +238,7 @@ class ThemeBridge(QObject):
 
     @Property(QColor, notify=changed)
     def accent(self) -> QColor:
-        return self._color("@accentPrimary", "#1f1f1f")
+        return self._color("@accentPrimary", "#1e93e5")
 
     @Property(QColor, notify=changed)
     def inverseText(self) -> QColor:
@@ -270,7 +262,7 @@ class ThemeBridge(QObject):
 
     @Property(QColor, notify=changed)
     def accentSoft(self) -> QColor:
-        return parse_css_color(self._raw("@accentPrimary20"), "#1f1f1f")
+        return parse_css_color(self._raw("@accentPrimary20"), "rgba(30, 147, 229, 20%)")
 
     @Property(QColor, notify=changed)
     def accentSelected(self) -> QColor:
@@ -281,27 +273,27 @@ class ThemeBridge(QObject):
 
     @Property(QColor, notify=changed)
     def danger(self) -> QColor:
-        return self._color("@dangerColor", "#c94a43")
+        return self._color("@dangerColor", "#e74c3c")
 
     @Property(QColor, notify=changed)
     def success(self) -> QColor:
-        return self._color("@successColor", "#2e7d4f")
+        return self._color("@successColor", "#27ae60")
 
     @Property(QColor, notify=changed)
     def warning(self) -> QColor:
-        return self._color("@warningColor", "#b7791f")
+        return self._color("@warningColor", "#f39c12")
 
     @Property(QColor, notify=changed)
     def iconActive(self) -> QColor:
-        return QColor(self._raw("_iconFillActive") if isinstance(self._raw("_iconFillActive"), str) else "#1f1f1f")
+        return QColor(self._raw("_iconFillActive") if isinstance(self._raw("_iconFillActive"), str) else "#96a4cd")
 
     @Property(QColor, notify=changed)
     def iconNormal(self) -> QColor:
-        return QColor(self._raw("_iconFill") if isinstance(self._raw("_iconFill"), str) else "#8a8a8a")
+        return QColor(self._raw("_iconFill") if isinstance(self._raw("_iconFill"), str) else "#697186")
 
     @Property(QColor, notify=changed)
     def sliderHandle(self) -> QColor:
-        return self._color("@sliderHandleColor", "#6b6b6b")
+        return self._color("@sliderHandleColor", "#555560")
 
     # ── spacing scale ─────────────────────────────────────────
 
