@@ -449,6 +449,12 @@
             "allowed_mentions": [
                 "docs/技术实现/模型说明卡片_实现说明.md"
             ]
+        },
+        "qml/typing_prototype/AppearancePanel.qml": {
+            "note": "2026-12-27：排字原型右栏改为分区浮窗后，旧 AppearancePanel 容器不再被任何 QML 加载，删除。",
+            "allowed_mentions": [
+                "ui_qml/typing_prototype_qtest.py"
+            ]
         }
     },
     "dormant_symbols": {
