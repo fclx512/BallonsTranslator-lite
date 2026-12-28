@@ -1580,10 +1580,7 @@ class StyleDetail(QScrollArea):
         ret = QMessageBox.question(
             self,
             self.tr("Delete Base Style"),
-            self.tr(
-                "Delete base style “{name}”?\n"
-                "No block parameters change; its blocks move to Ungrouped."
-            ).format(name=base.name),
+            self.tr("Delete base style “{name}”?\nNo block parameters change; its blocks move to Ungrouped.").format(name=base.name),
         )
         if ret != QMessageBox.StandardButton.Yes:
             return
@@ -1821,10 +1818,7 @@ class FontStyleManager(QWidget):
         ret = QMessageBox.question(
             self,
             self.tr("Clean Unused Styles"),
-            self.tr(
-                "Delete {n} unused project style(s)?\n"
-                "No block parameters change; the styles just leave the list."
-            ).format(n=len(unused)),
+            self.tr("Delete {n} unused project style(s)?\nNo block parameters change; the styles just leave the list.").format(n=len(unused)),
         )
         if ret != QMessageBox.StandardButton.Yes:
             return

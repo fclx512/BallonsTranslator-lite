@@ -92,26 +92,22 @@ def extract_tr_calls(content: str):
     )
 
     def _unquote(s):
-        s = s[1:-1]  # strip surrounding quotes
-        s = s.replace('\\"', '"').replace("\\'", "'")
-        s = s.replace("\\\\", "\\")
-        s = s.replace("\\n", "\n").replace("\\t", "\t")
-        return s
+        """Decode a Python string literal (including \\n / \\uXXXX escapes)."""
+        try:
+            value = ast.literal_eval(s)
+        except (SyntaxError, ValueError):
+            value = s[1:-1]
+        return value if isinstance(value, str) else s[1:-1]
 
     for tr_regex in (tr_re, tr_sq_re):
         for m in tr_regex.finditer(content):
             s = _unquote(m.group(1))
-            # Skip format strings containing placeholders
-            if "{" in s:
-                continue
             yield (_context_for(m.start()), s)
 
     for qt_regex in (qt_translate_re, qt_translate_sq_re):
         for m in qt_regex.finditer(content):
             ctx = _unquote(m.group(1))
             s = _unquote(m.group(2))
-            if "{" in s:
-                continue
             yield (ctx, s)
 
 
@@ -156,8 +152,6 @@ def extract_param_descriptions(content: str, fpath: Path):
         if not (isinstance(val, ast.Constant) and isinstance(val.value, str)):
             continue
         desc = val.value
-        if "{" in desc:
-            continue
         yield ("ParamWidget", desc)
 
 

@@ -17,26 +17,39 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from ui.model_intros import INTRO_TEXTS, intro_for  # noqa: E402
 
 
+def missing_intro_keys(stage_keys, intro_texts=INTRO_TEXTS):
+    """注册表里的引擎 → 缺少说明文案的 ``stage:key`` 列表。"""
+    return sorted(
+        f"{stage}:{key}"
+        for stage, keys in stage_keys.items()
+        for key in keys
+        if not intro_texts.get(f"{stage}:{key}")
+    )
+
+
 class ModelIntroTextTest(unittest.TestCase):
     def test_every_registered_engine_has_copy(self):
         """设置页会展示每个引擎的说明；漏写文案会显示空说明。"""
-        for key in (
-            "textdetector:ysgyolo",
-            "textdetector:ysg_ctd",
-            "textdetector:ppocrv6_onnx",
-            "textdetector:koharu",
-            "textdetector:none",
-            "ocr:paddleocr_v6_onnx",
-            "ocr:paddleocr_vl_1_8",
-            "ocr:llm_ocr",
-            "ocr:none_ocr",
-            "inpainter:patchmatch",
-            "inpainter:lama_large_512px",
-            "inpainter:none",
-            "translator:LLM_Agent_Translator",
-            "translator:LLM_API_Translator",
-        ):
-            self.assertTrue(INTRO_TEXTS.get(key), key)
+        import modules
+
+        modules.init_module_registries()
+        stage_keys = {
+            "textdetector": list(modules.TEXTDETECTORS.module_dict),
+            "ocr": list(modules.OCR.module_dict),
+            "inpainter": list(modules.INPAINTERS.module_dict),
+            "translator": list(modules.TRANSLATORS.module_dict),
+        }
+        self.assertEqual(missing_intro_keys(stage_keys), [])
+
+    def test_missing_intro_key_is_detected(self):
+        self.assertEqual(
+            missing_intro_keys({"ocr": ["present"]}, {"ocr:present": "copy"}),
+            [],
+        )
+        self.assertEqual(
+            missing_intro_keys({"ocr": ["absent"]}, {"ocr:present": "copy"}),
+            ["ocr:absent"],
+        )
 
     def test_unknown_module_and_stage_mismatch_return_empty(self):
         self.assertEqual(intro_for("textdetector", "unknown"), "")

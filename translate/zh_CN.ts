@@ -1534,6 +1534,10 @@ Settings → App → Photoshop Path</source>
 设置 → 应用 → Photoshop 路径
 配置 Photoshop 启动路径。</translation>
         </message>
+        <message>
+            <source>{0}%</source>
+            <translation>{0}%</translation>
+        </message>
     </context>
     <context>
         <name>FontExcludeDialog</name>
@@ -1580,8 +1584,12 @@ Settings → App → Photoshop Path</source>
             <translation>系统中未检测到额外的老旧字体。</translation>
         </message>
         <message>
-            <source>Added {count} legacy font(s) to the hidden list:\n\n{fonts}</source>
-            <translation>已将 {count} 个老旧字体添加到隐藏列表：\n\n{fonts}</translation>
+            <source>Added {count} legacy font(s) to the hidden list:
+
+{fonts}</source>
+            <translation>已将 {count} 个老旧字体添加到隐藏列表：
+
+{fonts}</translation>
         </message>
         <message>
             <source>Legacy</source>
@@ -2526,11 +2534,6 @@ No block parameters change; the styles just leave the list.</source>
         </message>
         <message>
             <location filename="..\ui\mainwindow.py" />
-            <source>{n} text blocks reordered successfully</source>
-            <translation>{n} 个文本块已重新排序</translation>
-        </message>
-        <message>
-            <location filename="..\ui\mainwindow.py" />
             <source>Path Reorder</source>
             <translation>路径重排</translation>
         </message>
@@ -2623,29 +2626,6 @@ No block parameters change; the styles just leave the list.</source>
         <message>
             <source>Vision profile is not ready. Configure it in Model Management.</source>
             <translation>视觉接口尚未就绪，请先在模型管理里配置好。</translation>
-        </message>
-        <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Previously extracted {} terms.</source>
-            <translation>上次已提取 {} 条术语。</translation>
-        </message>
-        <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Failed to save glossary:
-{}</source>
-            <translation>保存术语表失败：
-{}</translation>
-        </message>
-        <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Glossary saved to:
-{}
-
-Set this file as the active glossary now?</source>
-            <translation>术语表已保存至：
-{}
-
-立即将此文件设为活动术语表？</translation>
         </message>
         <message>
             <source>Also injected</source>
@@ -2781,18 +2761,9 @@ What to expect next:
             <source>Failed to load from %s</source>
             <translation type="unfinished" />
         </message>
-    </context>
-    <context>
-        <name>_ExtractWorker</name>
         <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Error: profile '{}' not found.</source>
-            <translation>错误：找不到配置「{}」。</translation>
-        </message>
-        <message>
-            <location filename="..\ui\glossary_extractor_dialog.py" />
-            <source>Error: {}</source>
-            <translation>错误：{}</translation>
+            <source>Other blocks on this page, earlier pages and the story synopsis (assembled by the translator).</source>
+            <translation>此页其他块、前几页和剧情概要（由翻译器组装）。</translation>
         </message>
     </context>
     <context>
@@ -2884,6 +2855,30 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Checking dependencies for {module}...</source>
+            <translation>正在检查 {module} 的依赖...</translation>
+        </message>
+        <message>
+            <source>Downloading files for {module}...</source>
+            <translation>正在下载 {module} 的文件...</translation>
+        </message>
+        <message>
+            <source>Importing {module}...</source>
+            <translation>正在导入 {module}...</translation>
+        </message>
+        <message>
+            <source>Installing packages for {module}...</source>
+            <translation>正在为 {module} 安装依赖包...</translation>
+        </message>
+        <message>
+            <source>Loading model for {module}...</source>
+            <translation>正在加载 {module} 的模型...</translation>
+        </message>
+        <message>
+            <source>Preparing module: {module}...</source>
+            <translation>正在准备模块：{module}...</translation>
         </message>
     </context>
     <context>
@@ -3343,10 +3338,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>OCR 目标语言</translation>
         </message>
         <message>
-            <source>The main prompt for the OCR task. Use {language} placeholder.</source>
-            <translation>OCR 任务的主提示词。使用 {language} 作为占位符</translation>
-        </message>
-        <message>
             <source>Return existing translation</source>
             <translation>返回已有翻译（不翻译）</translation>
         </message>
@@ -3645,11 +3636,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>使用此样式的文本框</translation>
         </message>
         <message>
-            <location filename="..\ui\fontstyle_manager.py" line="580" />
-            <source>Line: {ls}  Letter: {lsp}</source>
-            <translation>行距：{ls}  字距：{lsp}</translation>
-        </message>
-        <message>
             <location filename="..\ui\fontstyle_manager.py" line="586" />
             <source>Shadow</source>
             <translation>阴影</translation>
@@ -3663,11 +3649,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\fontstyle_manager.py" line="590" />
             <source>Opacity: {o}</source>
             <translation>不透明度：{o}</translation>
-        </message>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="681" />
-            <source>Block #{n}:  "{t}"</source>
-            <translation>文本框 #{n}："{t}"</translation>
         </message>
         <message>
             <location filename="..\ui\fontstyle_manager.py" line="757" />
@@ -3733,13 +3714,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\fontstyle_manager.py" line="0" />
             <source>A base style with this font and orientation already exists.</source>
             <translation>已存在相同字体与方向的基础样式。</translation>
-        </message>
-        <message>
-            <location filename="..\ui\fontstyle_manager.py" line="0" />
-            <source>Delete base style “{name}”?
-No block parameters change; its blocks move to Ungrouped.</source>
-            <translation>删除基础样式“{name}”？
-文本框参数不会改变；其文本框将移入未分组。</translation>
         </message>
         <message>
             <source>Reset to Base</source>
@@ -3868,6 +3842,12 @@ Overwrite its parameters with the library style?</source>
         <message>
             <source>Vertical</source>
             <translation>竖排</translation>
+        </message>
+        <message>
+            <source>Delete base style “{name}”?
+No block parameters change; its blocks move to Ungrouped.</source>
+            <translation>删除基础样式“{name}”？
+文本框参数不会改变；其文本框将移入未分组。</translation>
         </message>
     </context>
     <context>
@@ -4219,21 +4199,6 @@ Please download the latest version from GitHub.</source>
 {err}</source>
             <translation>应用更新失败。
 {err}</translation>
-        </message>
-    </context>
-    <context>
-        <name>_InstallDialog</name>
-        <message>
-            <location filename="..\ui\module_manager.py" line="995" />
-            <source>Module "{name}" needs extra dependencies:</source>
-            <translation>模块 "{name}" 需要额外依赖：</translation>
-        </message>
-        <message>
-            <location filename="..\ui\module_manager.py" line="1205" />
-            <source>Failed to install Python package "{pkg}".
-Check the log above for details.</source>
-            <translation>安装 Python 包 "{pkg}" 失败。
-查看上方日志了解详情。</translation>
         </message>
     </context>
     <context>
@@ -4804,6 +4769,14 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <translation>Koharu Layout HighRes 分割检测器
 一次检测对话、拟声词和气泡。每个气泡再交给所选的常规矩形检测器（默认 ysgyolo）拉出行框，供现有 OCR 管线使用；描出的气泡轮廓会保存为文本流约束。
 训练数据为日文漫画；模型文件约 178 MB；建议使用 GPU。</translation>
+        </message>
+        <message>
+            <source>Online LLM inpainting: uses an image-capable LLM profile to clean masked regions. Runs only when triggered manually, never in the automatic pipeline; speed and cost depend on the provider.</source>
+            <translation>在线 LLM 图像修复：使用支持图像输入的 LLM 配置清理蒙版区域。仅在手动触发时运行，不会进入自动管线；速度与费用取决于服务商。</translation>
+        </message>
+        <message>
+            <source>Skips translation: existing translations stay unchanged.</source>
+            <translation>跳过翻译：已有译文保持不变。</translation>
         </message>
     </context>
     <context>
@@ -5636,6 +5609,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Text Effects</source>
             <translation>文字效果</translation>
+        </message>
+        <message>
+            <source>● {n} modified</source>
+            <translation>● {n} 项已修改</translation>
         </message>
     </context>
     <context>
@@ -6541,6 +6518,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Stroke</source>
             <translation>描边</translation>
         </message>
+        <message>
+            <source>Blends with earlier output in the text-effect stack, not the page image or backdrop.</source>
+            <translation>与文字效果栈中更早的输出混合，而不是页面图像或背景。</translation>
+        </message>
     </context>
     <context>
         <name>TextFillEffectCard</name>
@@ -6934,6 +6915,28 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <source>Edit model list</source>
             <translation>编辑模型清单</translation>
         </message>
+        <message>
+            <source>Could not connect to {host}.
+Please check the URL and your network.</source>
+            <translation>无法连接到 {host}。
+请检查 URL 和网络。</translation>
+        </message>
+        <message>
+            <source>Error: {err}</source>
+            <translation>错误：{err}</translation>
+        </message>
+        <message>
+            <source>Failed to fetch model list: {err}</source>
+            <translation>获取模型列表失败：{err}</translation>
+        </message>
+        <message>
+            <source>HTTP {code}: {text}</source>
+            <translation>HTTP {code}：{text}</translation>
+        </message>
+        <message>
+            <source>Missing: {fields}</source>
+            <translation>缺少：{fields}</translation>
+        </message>
     </context>
     <context>
         <name>LLMProfileListWidget</name>
@@ -6972,6 +6975,18 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Rename Profile</source>
             <translation>重命名配置文件</translation>
+        </message>
+        <message>
+            <source>A profile named "{name}" already exists.</source>
+            <translation>名为“{name}”的配置已存在。</translation>
+        </message>
+        <message>
+            <source>Delete profile "{name}"?</source>
+            <translation>删除配置“{name}”？</translation>
+        </message>
+        <message>
+            <source>Restored {n} built-in profile(s).</source>
+            <translation>已恢复 {n} 个内置配置。</translation>
         </message>
     </context>
     <context>
@@ -8641,6 +8656,30 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Make smooth</source>
             <translation>改为平滑</translation>
+        </message>
+        <message>
+            <source>Drag anchors or handles. Shift: constrain / select more anchors.
+Alt-drag an anchor: pull handles. Alt-drag a handle: move it independently.
+Double-click the curve to add an anchor; double-click an anchor to switch smooth/corner.
+Delete: remove selected anchors. Escape: cancel the current drag.</source>
+            <translation>拖动锚点或控制柄。Shift：约束 / 多选锚点。
+Alt 拖动锚点：拉出控制柄。Alt 拖动控制柄：单独移动它。
+双击曲线添加锚点；双击锚点切换平滑/尖角。
+Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
+        </message>
+    </context>
+    <context>
+        <name>FilterEffectCard</name>
+        <message>
+            <source>Missing Filter: {id}</source>
+            <translation>缺少滤镜：{id}</translation>
+        </message>
+    </context>
+    <context>
+        <name>misc</name>
+        <message>
+            <source>Model files not found: {files}. Selecting this module offers to download them.</source>
+            <translation>未找到模型文件：{files}。选中此模块后会提示下载。</translation>
         </message>
     </context>
 </TS>

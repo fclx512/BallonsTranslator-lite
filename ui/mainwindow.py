@@ -1024,10 +1024,7 @@ class MainWindow(mainwindow_cls):
         items.append(
             (
                 self.tr("Also injected"),
-                self.tr(
-                    "Other blocks on this page, earlier pages and the story "
-                    "synopsis (assembled by the translator)."
-                ),
+                self.tr("Other blocks on this page, earlier pages and the story synopsis (assembled by the translator)."),
             )
         )
         return items

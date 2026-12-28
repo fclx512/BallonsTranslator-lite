@@ -584,8 +584,7 @@ def _blend_control(
     selector = BlendModeSelector(accessible_name, parent)
     tooltip = QCoreApplication.translate(
         'TextEffectPanel',
-        'Blends with earlier output in the text-effect stack, not the page '
-        'image or backdrop.',
+        'Blends with earlier output in the text-effect stack, not the page image or backdrop.',
     )
     selector.setToolTip(tooltip)
     selector.setAccessibleDescription(tooltip)

@@ -114,10 +114,7 @@ class BubbleShapeControl(QGraphicsPathItem):
         self.links.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.links.setData(CONTROL_ITEM_DATA_KEY, True)
         self.setToolTip(QCoreApplication.translate('BubbleShapeControl',
-            'Drag anchors or handles. Shift: constrain / select more anchors.\n'
-            'Alt-drag an anchor: pull handles. Alt-drag a handle: move it independently.\n'
-            'Double-click the curve to add an anchor; double-click an anchor to switch smooth/corner.\n'
-            'Delete: remove selected anchors. Escape: cancel the current drag.'))
+            'Drag anchors or handles. Shift: constrain / select more anchors.\nAlt-drag an anchor: pull handles. Alt-drag a handle: move it independently.\nDouble-click the curve to add an anchor; double-click an anchor to switch smooth/corner.\nDelete: remove selected anchors. Escape: cancel the current drag.'))
         self.hide()
 
     @property

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """校验文档里的文件路径 / 符号引用是否仍指向真实位置。
 
-扫描 `AGENTS.md` 与 `docs/` 下「活文档」的反引号引用，识别两类可校验形式：
+扫描 `AGENTS.md`、`docs/` 与 `scripts/README.md`、`scripts/probes/README.md` 的
+反引号引用，识别两类可校验形式：
 
 1. 仓库相对路径：`ui/configpanel.py`、`utils/config.py`
 2. 符号引用：`ui/configpanel.py::DEFAULT_SHORTCUTS`（文件存在 + 符号可定位）
@@ -34,8 +35,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# 活文档扫描根：AGENTS.md + docs/（排除下列归档/跨库文档）
-SCAN_ROOTS = [ROOT / "AGENTS.md", ROOT / "docs"]
 SKIP_DOCS = {
     "docs/基础速查/经验教训.md",
     "docs/基础速查/上游参考.md",
@@ -63,6 +62,8 @@ ROOT_FILES = {
 
 # 跨仓库（上游 BallonsTranslator）路径前缀 —— 本仓库不存在，跳过
 UPSTREAM_PREFIXES = ("ballontranslator/", "BallonsTranslator/", "resources/")
+# 运行时产物目录（不入库），文档可描述其输出文件而不要求仓库里存在
+RUNTIME_PREFIXES = ("tmp/",)
 
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -95,15 +96,22 @@ def _real_translate_files():
     }
 
 
-def symbol_in_file(symbol, text):
-    """符号是否存在：非字母数字下划线边界上的独立标识符。"""
+def _identifier_in_file(identifier, text):
     return (
         re.search(
-            r"(?<![A-Za-z0-9_])" + re.escape(symbol) + r"(?![A-Za-z0-9_])",
+            r"(?<![A-Za-z0-9_])" + re.escape(identifier) + r"(?![A-Za-z0-9_])",
             text,
         )
         is not None
     )
+
+
+def symbol_in_file(symbol, text):
+    """符号是否存在：独立标识符，或点分形式的各段标识符均在文件中。"""
+    if _identifier_in_file(symbol, text):
+        return True
+    parts = [part for part in symbol.split(".") if part]
+    return len(parts) > 1 and all(_identifier_in_file(part, text) for part in parts)
 
 
 def resolve_path(token, real_translate):
@@ -114,6 +122,8 @@ def resolve_path(token, real_translate):
         return None  # 模板语言文件（示例）
     if token.startswith(UPSTREAM_PREFIXES):
         return None  # 跨仓库上游路径
+    if token.startswith(RUNTIME_PREFIXES):
+        return None  # 运行时产物
     if "/" in token:
         return ROOT / token
     if token in ROOT_FILES:
@@ -127,8 +137,18 @@ def _skip_doc(rel):
     return False
 
 
+def _scan_roots():
+    """活文档扫描根：AGENTS.md + docs/ + 开发脚本说明。"""
+    return [
+        ROOT / "AGENTS.md",
+        ROOT / "docs",
+        ROOT / "scripts" / "README.md",
+        ROOT / "scripts" / "probes" / "README.md",
+    ]
+
+
 def iter_md_files():
-    for root in SCAN_ROOTS:
+    for root in _scan_roots():
         if root.is_file():
             yield root
         elif root.is_dir():
