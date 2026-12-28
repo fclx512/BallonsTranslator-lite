@@ -93,6 +93,7 @@ Rectangle {
             objectName: "textLayerSlider"
             caption: qsTranslate("BottomBar", "Editing layer opacity")
             value: MainWindow.textLayerOpacity
+            onCommitted: MainWindow.flushPendingConfigSave()
             onMoved: MainWindow.setTextLayerOpacity(Math.round(value))
         }
 
@@ -101,6 +102,7 @@ Rectangle {
             objectName: "originalSlider"
             caption: qsTranslate("BottomBar", "Original Compare")
             value: MainWindow.originalCompare
+            onCommitted: MainWindow.flushPendingConfigSave()
             onMoved: MainWindow.setOriginalCompare(Math.round(value))
         }
 

@@ -8,21 +8,26 @@ Rectangle {
     id: root
 
     objectName: "rightPanel"
-    color: Theme.bgCard
+
+    property var hostWindow: null
+    readonly property var formatGroupItem: typingPanel ? typingPanel.formatGroupItem : null
+    readonly property var textListPanel: typingPanel ? typingPanel.textListPanel : null
+    readonly property bool fixedControlsPopupOpen: typingPanel
+        ? typingPanel.fixedControlsPopupOpen : false
+
+    // Both panels paint their own cards over the window background.
+    color: "transparent"
     radius: Theme.radiusMd
 
-    Behavior on color {
-        enabled: Theme.animationEnabled
-        ColorAnimation { duration: Theme.motionNormal }
-    }
-
-    DrawingPanelSkeleton {
+    RepairPanel {
         anchors.fill: parent
         visible: MainWindow.rightPanelIndex === 0
     }
 
-    TextPanelSkeleton {
+    TypingPanel {
+        id: typingPanel
         anchors.fill: parent
         visible: MainWindow.rightPanelIndex !== 0
+        hostWindow: root.hostWindow
     }
 }

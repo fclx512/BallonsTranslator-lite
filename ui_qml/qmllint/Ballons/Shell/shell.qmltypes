@@ -54,6 +54,11 @@ Module {
         Property { name: "detectorName"; type: "QString"; isReadonly: true; notify: "modulesChanged" }
         Property { name: "ocrName"; type: "QString"; isReadonly: true; notify: "modulesChanged" }
         Property { name: "inpaintName"; type: "QString"; isReadonly: true; notify: "modulesChanged" }
+        Property { name: "repairModel"; type: "QString"; isReadonly: true; notify: "modulesChanged" }
+        Property { name: "repairAutoAvailable"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "repairAutoEnabled"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "repairHasSelection"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
+        Property { name: "repairSelectionMode"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "translatorName"; type: "QString"; isReadonly: true; notify: "modulesChanged" }
         Property { name: "statusMessage"; type: "QString"; isReadonly: true; notify: "statusChanged" }
         Property { name: "lastAction"; type: "QString"; isReadonly: true; notify: "statusChanged" }
@@ -67,6 +72,7 @@ Module {
         Property { name: "transformsCountLabel"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "stylePresets"; type: "QVariantList"; isReadonly: true; notify: "stylePresetsChanged" }
         Property { name: "activeStyleIndex"; type: "int"; isReadonly: true; notify: "stylePresetsChanged" }
+        Property { name: "interactiveEditActive"; type: "bool"; isReadonly: true; notify: "undoStateChanged" }
         Property { name: "selectedSourceText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedTranslationText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedRichText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
@@ -75,6 +81,7 @@ Module {
         Property { name: "fontFamilyOptionsRevision"; type: "int"; isReadonly: true; notify: "fontFamilyOptionsChanged" }
         Property { name: "selectedFontSize"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBold"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedFontWeight"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedItalic"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedUnderline"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedStrikeout"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
@@ -165,6 +172,13 @@ Module {
         Property { name: "shapeBorderWidth"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "shapeBorderColor"; type: "QString"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "inpaintBusy"; type: "bool"; isReadonly: true; notify: "inpaintStateChanged" }
+        Property { name: "inpaintStage"; type: "QString"; isReadonly: true; notify: "inpaintStateChanged" }
+        Property { name: "inpaintElapsedSeconds"; type: "int"; isReadonly: true; notify: "inpaintProgressChanged" }
+        Property { name: "inpaintConfirmPending"; type: "bool"; isReadonly: true; notify: "inpaintConfirmChanged" }
+        Property { name: "inpaintConfirmModel"; type: "QString"; isReadonly: true; notify: "inpaintConfirmChanged" }
+        Property { name: "inpaintConfirmAreaPercent"; type: "double"; isReadonly: true; notify: "inpaintConfirmChanged" }
+        Property { name: "inpaintConfirmEstimateSeconds"; type: "int"; isReadonly: true; notify: "inpaintConfirmChanged" }
+        Property { name: "inpaintConfirmReason"; type: "QString"; isReadonly: true; notify: "inpaintConfirmChanged" }
         Property { name: "rectDilate"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "rectMethod"; type: "int"; isReadonly: true; notify: "drawingStateChanged" }
         Property { name: "rectAutoInpaint"; type: "bool"; isReadonly: true; notify: "drawingStateChanged" }
@@ -313,6 +327,8 @@ Module {
         Signal { name: "redetectStateChanged" }
         Signal { name: "inpaintHistoryChanged" }
         Signal { name: "inpaintStateChanged" }
+        Signal { name: "inpaintProgressChanged" }
+        Signal { name: "inpaintConfirmChanged" }
         Signal { name: "stylePresetsChanged" }
         Signal { name: "shortcutsChanged" }
         Signal { name: "pieMenuChanged" }
@@ -378,6 +394,10 @@ Module {
         }
         Method {
             name: "cancelStagedRect"
+            type: "bool"
+        }
+        Method {
+            name: "clearRepairSelection"
             type: "bool"
         }
         Method {
@@ -596,6 +616,22 @@ Module {
             Parameter { name: "arg0"; type: "bool" }
         }
         Method {
+            name: "repairModelOptions"
+            type: "QVariantList"
+        }
+        Method {
+            name: "setRepairModel"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "setRepairAutoEnabled"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setRepairSelection"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
             name: "moduleOptions"
             type: "QVariantList"
             Parameter { name: "arg0"; type: "QString" }
@@ -646,6 +682,10 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
+        Method {
             name: "triggerAction"
             Parameter { name: "arg0"; type: "QString" }
         }
@@ -684,6 +724,10 @@ Module {
             name: "applyStylePreset"
             Parameter { name: "arg0"; type: "int" }
         }
+        Method {
+            name: "updateStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
         Method { name: "resetGlobalFormat" }
         Method { name: "beginFormatSpacingDrag" }
         Method {
@@ -692,6 +736,9 @@ Module {
             Parameter { name: "arg1"; type: "double" }
         }
         Method { name: "commitSelectedSpacing" }
+        Method { name: "beginInteractiveEdit" }
+        Method { name: "commitInteractiveEdit" }
+        Method { name: "cancelInteractiveEdit" }
         Method {
             name: "applyGlobalFontFormat"
             type: "bool"
@@ -699,6 +746,25 @@ Module {
         Method {
             name: "applyAutoTateChuYoko"
             type: "int"
+        }
+        Method {
+            name: "blockInlineEditData"
+            type: "QVariantMap"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "blockEditCells"
+            type: "QVariantList"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setBlockEditPreview"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "clearBlockEditPreview"
+            Parameter { name: "arg0"; type: "int" }
         }
         Method {
             name: "beginTextEdit"
@@ -763,6 +829,14 @@ Module {
         Method {
             name: "setSelectedBold"
             Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedFontWeight"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "fontWeightOptions"
+            type: "QVariantList"
         }
         Method {
             name: "setSelectedItalic"
@@ -1082,6 +1156,15 @@ Module {
             Parameter { name: "arg4"; type: "double" }
         }
         Method {
+            name: "createSelectedBubbleOutline"
+            type: "bool"
+        }
+        Method {
+            name: "setSelectedBubbleConstraint"
+            type: "bool"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
             name: "setSelectedBubbleLayout"
             type: "bool"
             Parameter { name: "arg0"; type: "bool" }
@@ -1272,6 +1355,18 @@ Module {
         }
         Method {
             name: "commitDrawingLayers"
+            type: "bool"
+        }
+        Method {
+            name: "confirmInpaint"
+            type: "bool"
+        }
+        Method {
+            name: "cancelInpaintConfirm"
+            type: "bool"
+        }
+        Method {
+            name: "cancelInpaint"
             type: "bool"
         }
         Method {
@@ -1509,6 +1604,10 @@ Module {
             Parameter { name: "arg1"; type: "double" }
         }
         Method {
+            name: "hasClipboardText"
+            type: "bool"
+        }
+        Method {
             name: "switchBlockFromPanelEditor"
             type: "bool"
             Parameter { name: "arg0"; type: "int" }
@@ -1563,6 +1662,19 @@ Module {
             type: "bool"
             Parameter { name: "arg0"; type: "double" }
             Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "cancelResizePreview"
+            type: "bool"
+        }
+        Method {
+            name: "previewResizeBlock"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "double" }
+            Parameter { name: "arg2"; type: "double" }
+            Parameter { name: "arg3"; type: "double" }
+            Parameter { name: "arg4"; type: "double" }
         }
         Method {
             name: "resizeBlock"
@@ -1896,7 +2008,12 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
             Parameter { name: "arg1"; type: "int" }
         }
+        Method {
+            name: "_on_inpaint_bridge_stage"
+            Parameter { name: "arg0"; type: "QString" }
+        }
         Method { name: "_poll_accumulated_ctrl" }
+        Method { name: "_on_inpaint_progress_tick" }
     }
     Component {
         file: "ui_qml/main_window_controller.py"

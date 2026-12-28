@@ -47,6 +47,7 @@ class InpaintBridge(QObject):
     """Run one interactive inpaint job at a time in a bundled-Python subprocess."""
 
     started = Signal(str)  # page name
+    stageChanged = Signal(str)
     finished = Signal(object)  # {"ok": bool, "result": dict, "error": str}
     runningChanged = Signal(bool)
     logMessage = Signal(str)
@@ -87,6 +88,7 @@ class InpaintBridge(QObject):
         self._timeout_timer = QTimer(self)
         self._timeout_timer.setSingleShot(True)
         self._timeout_timer.timeout.connect(self._on_timeout)
+        self._cancel_requested = False
 
     # ── introspection ───────────────────────────────────────
 
@@ -201,6 +203,7 @@ class InpaintBridge(QObject):
         self._launch_error = ""
         self._timed_out = False
         self._terminal_emitted = False
+        self._cancel_requested = False
         self._page_name = str(payload.get("page_name") or "")
 
         process.readyReadStandardOutput.connect(self._on_stdout)
@@ -255,10 +258,25 @@ class InpaintBridge(QObject):
             kind = event.get("type")
             if kind == "done":
                 self._done_event = event
+            elif kind == "stage":
+                self.stageChanged.emit(str(event.get("stage") or ""))
             elif kind == "log":
                 self.logMessage.emit(str(event.get("message") or ""))
         else:
             self.logMessage.emit(line)
+
+    def cancel(self) -> bool:
+        """Stop the running worker; finished emits with ``cancelled=True``."""
+        process = self._process
+        if process is None or self._terminal_emitted:
+            return False
+        self._cancel_requested = True
+        self._timeout_timer.stop()
+        try:
+            process.kill()
+        except Exception as exc:
+            self._last_error = str(exc)
+        return True
 
     @Slot()
     def _on_process_error(self, error) -> None:
@@ -276,6 +294,10 @@ class InpaintBridge(QObject):
         if self._terminal_emitted:
             return
         self._timeout_timer.stop()
+        if self._cancel_requested:
+            self._cancel_requested = False
+            self._emit_terminal(False, {}, "", cancelled=True)
+            return
         if self._timed_out:
             self._emit_terminal(False, {}, "Inpainting timed out")
             return
@@ -310,12 +332,14 @@ class InpaintBridge(QObject):
             1500, lambda: self._emit_terminal(False, {}, self._last_error)
         )
 
-    def _emit_terminal(self, ok: bool, result: dict, error: str) -> None:
+    def _emit_terminal(
+        self, ok: bool, result: dict, error: str, *, cancelled: bool = False
+    ) -> None:
         if self._terminal_emitted:
             return
         self._terminal_emitted = True
         self._timeout_timer.stop()
-        self._last_error = "" if ok else str(error or "Inpainting failed")
+        self._last_error = "" if (ok or cancelled) else str(error or "Inpainting failed")
         process, self._process = self._process, None
         if process is not None:
             try:
@@ -329,6 +353,7 @@ class InpaintBridge(QObject):
                 "ok": bool(ok),
                 "result": dict(result or {}),
                 "error": "" if ok else self._last_error,
+                "cancelled": bool(cancelled),
             }
         )
 

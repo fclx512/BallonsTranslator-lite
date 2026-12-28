@@ -1,4 +1,5 @@
-<?xml version='1.0' encoding='utf-8'?>
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
     <context>
         <name>AboutDialog</name>
@@ -1363,14 +1364,6 @@
             <translation>已向主窗口发送请求，正在等待结果。</translation>
         </message>
         <message>
-            <source>Applied.</source>
-            <translation>已应用。</translation>
-        </message>
-        <message>
-            <source>Apply failed.</source>
-            <translation>应用失败。</translation>
-        </message>
-        <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
@@ -1566,53 +1559,132 @@ Settings → App → Photoshop Path</source>
 配置 Photoshop 启动路径。</translation>
         </message>
         <message>
-            <source>Circle</source>
-            <translation>圆形</translation>
-        </message>
-        <message>
             <source>Clear Mask</source>
             <translation>清除掩膜</translation>
-        </message>
-        <message>
-            <source>Color</source>
-            <translation>颜色</translation>
-        </message>
-        <message>
-            <source>Eraser</source>
-            <translation>橡皮擦</translation>
         </message>
         <message>
             <source>Mask Color</source>
             <translation>掩膜颜色</translation>
         </message>
         <message>
-            <source>Rectangle</source>
-            <translation>矩形</translation>
-        </message>
-        <message>
-            <source>Shape</source>
-            <translation>形状</translation>
-        </message>
-        <message>
-            <source>Thickness</source>
-            <translation>粗细</translation>
-        </message>
-        <message>
             <source>No mask to inpaint</source>
             <translation>没有可修复的蒙版</translation>
-        </message>
-        <message>
-            <location filename="../ui_qml/main_window_controller.py" line="0" />
-            <source>Wait for the current inpaint task to finish.</source>
-            <translation>请等待当前修复任务完成。</translation>
         </message>
         <message>
             <source>Shape Fill</source>
             <translation>形状填充</translation>
         </message>
         <message>
-            <source>Shape Fill: left-drag to fill, right-drag to erase</source>
-            <translation>形状填充：左键拖动填充，右键拖动擦除</translation>
+            <source>A repair is still in progress. Please cancel it first.</source>
+            <translation>正在修复中，请先取消修复。</translation>
+        </message>
+        <message>
+            <source>Auto repair</source>
+            <translation>自动修复</translation>
+        </message>
+        <message>
+            <source>Brush</source>
+            <translation>画笔</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Cancel repair</source>
+            <translation>取消修复</translation>
+        </message>
+        <message>
+            <source>Clear selection</source>
+            <translation>清除选区</translation>
+        </message>
+        <message>
+            <source>Confirm repair</source>
+            <translation>确认修复</translation>
+        </message>
+        <message>
+            <source>Drawing &amp; external</source>
+            <translation>绘制与外部</translation>
+        </message>
+        <message>
+            <source>Estimated time</source>
+            <translation>预计耗时</translation>
+        </message>
+        <message>
+            <source>First run may need to load the model</source>
+            <translation>首次运行可能需要加载模型</translation>
+        </message>
+        <message>
+            <source>Hand</source>
+            <translation>抓手</translation>
+        </message>
+        <message>
+            <source>Inferring</source>
+            <translation>推理中</translation>
+        </message>
+        <message>
+            <source>Loading model</source>
+            <translation>加载模型中</translation>
+        </message>
+        <message>
+            <source>Model</source>
+            <translation>模型</translation>
+        </message>
+        <message>
+            <source>Pen</source>
+            <translation>钢笔</translation>
+        </message>
+        <message>
+            <source>Preparing</source>
+            <translation>准备中</translation>
+        </message>
+        <message>
+            <source>Rect</source>
+            <translation>矩形</translation>
+        </message>
+        <message>
+            <source>Remembered for this low-cost model. Turn off to paint several selections and start manually.</source>
+            <translation>该低成本模型会记住此选择。关闭后可多次涂抹选区再手动开始。</translation>
+        </message>
+        <message>
+            <source>Repair</source>
+            <translation>修复</translation>
+        </message>
+        <message>
+            <source>Repair cancelled</source>
+            <translation>已取消修复</translation>
+        </message>
+        <message>
+            <source>Repairing...</source>
+            <translation>修复中...</translation>
+        </message>
+        <message>
+            <source>Selection area</source>
+            <translation>选区面积</translation>
+        </message>
+        <message>
+            <source>Start repair</source>
+            <translation>开始修复</translation>
+        </message>
+        <message>
+            <source>Wand</source>
+            <translation>魔棒</translation>
+        </message>
+        <message>
+            <source>Writing result</source>
+            <translation>写入结果</translation>
+        </message>
+        <message>
+            <source>Cancelling repair...</source>
+            <translation>正在取消修复...</translation>
+        </message>
+        <message>
+            <source>The selection is large and may take longer.</source>
+            <translation>选区较大，处理可能更耗时。</translation>
+        </message>
+        <message>
+            <source>This model may be slow or use cloud resources.</source>
+            <translation>该模型可能较慢或消耗云端资源。</translation>
         </message>
     </context>
     <context>
@@ -1959,10 +2031,6 @@ Hide them all? You can move them back later.</source>
         <message>
             <source>Top</source>
             <translation>顶部</translation>
-        </message>
-        <message>
-            <source>Vertical Align</source>
-            <translation>垂直对齐</translation>
         </message>
         <message>
             <source>Global Font Format</source>
@@ -3264,22 +3332,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>清除触发键</translation>
         </message>
         <message>
-            <source>Click a sector or panel to choose where new commands are placed.</source>
-            <translation>点击扇区或面板，选择新命令的放置位置。</translation>
-        </message>
-        <message>
-            <source>Delete</source>
-            <translation>删除</translation>
-        </message>
-        <message>
-            <source>None</source>
-            <translation>无</translation>
-        </message>
-        <message>
-            <source>Remove</source>
-            <translation>移除</translation>
-        </message>
-        <message>
             <location filename="../qml/pages/QuickMenusPage.qml" />
             <source>Close Tab</source>
             <translation>关闭页签</translation>
@@ -3927,6 +3979,10 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Rectangle Mask</source>
             <translation>矩形蒙版</translation>
         </message>
+        <message>
+            <source>Method</source>
+            <translation>方式</translation>
+        </message>
     </context>
     <context>
         <name>StatusDot</name>
@@ -4241,10 +4297,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="..\ui\scenetext_manager.py" line="391" />
             <source>Translation</source>
             <translation>译文</translation>
-        </message>
-        <message>
-            <source>Select a text block</source>
-            <translation>选择一个文本块</translation>
         </message>
         <message>
             <source> · Shadow: </source>
@@ -7705,10 +7757,6 @@ Please check the URL and your network.</source>
             <translation>HTTP {code}：{text}</translation>
         </message>
         <message>
-            <source>Missing required fields</source>
-            <translation>缺少必填项</translation>
-        </message>
-        <message>
             <source>OK</source>
             <translation>确定</translation>
         </message>
@@ -9572,35 +9620,10 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         </message>
     </context>
     <context>
-        <name>SearchPanel</name>
-        <message>
-            <source>%1 result(s)</source>
-            <translation>%1 个结果</translation>
-        </message>
-        <message>
-            <source>No matches</source>
-            <translation>无匹配结果</translation>
-        </message>
-    </context>
-    <context>
         <name>misc</name>
         <message>
             <source>Model files not found: {files}. Selecting this module offers to download them.</source>
             <translation>未找到模型文件：{files}。选中该模块即可下载。</translation>
-        </message>
-    </context>
-    <context>
-        <name>QKeySequenceEdit</name>
-        <message>
-            <source>Press shortcut</source>
-            <translation>按下快捷键</translation>
-        </message>
-    </context>
-    <context>
-        <name>CloseButton</name>
-        <message>
-            <source>Close Tab</source>
-            <translation>关闭页签</translation>
         </message>
     </context>
     <context>
@@ -9612,10 +9635,6 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Alpha</source>
             <translation>不透明度</translation>
-        </message>
-        <message>
-            <source>Thickness</source>
-            <translation>粗细</translation>
         </message>
         <message>
             <source>Shape</source>

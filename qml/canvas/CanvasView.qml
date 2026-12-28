@@ -253,6 +253,19 @@ Rectangle {
     property real pointerPageY: 0.0
     property int inlineEditBlockId: -1
     property string inlineEditText: ""
+    property var inlineEditStyle: ({})
+    property real inlineEditAngle: 0.0
+    property bool inlineEditMenuActive: false
+    // Vertical blocks edit in place through the renderer texture: the hidden
+    // TextEdit owns logical input/cursor state while cells map it to the
+    // rendered glyph column positions.
+    property bool inlineEditVertical: false
+    property bool inlineEditRich: false
+    property var inlineEditCells: []
+    property int inlineEditSelAnchor: -1
+    property real inlineVerticalNavY: -1
+    property bool inlineCaretVisible: true
+    property int inlineEditPreeditLen: 0
     property real inlineEditBlockX: 0.0
     property real inlineEditBlockY: 0.0
     property real inlineEditBlockW: 0.0
@@ -417,8 +430,8 @@ Rectangle {
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.topMargin: Theme.space3
-        width: inpaintBusyText.implicitWidth + 2 * Theme.space3
-        height: inpaintBusyText.implicitHeight + 2 * Theme.space1
+        width: inpaintBusyRow.implicitWidth + 2 * Theme.space3
+        height: inpaintBusyRow.implicitHeight + 2 * Theme.space1
         radius: Theme.radiusMd
         color: Theme.bgCard
         border.width: 1
@@ -426,13 +439,56 @@ Rectangle {
         opacity: 0.95
         z: 60
 
-        Text {
-            id: inpaintBusyText
+        RowLayout {
+            id: inpaintBusyRow
             anchors.centerIn: parent
-            text: qsTranslate("DrawingPanel", "Inpainting...")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.textPrimary
+            spacing: Theme.space2
+
+            Text {
+                id: inpaintBusyText
+                text: {
+                    var stage = MainWindow.inpaintStage
+                    var label = qsTranslate("DrawingPanel", "Repairing...")
+                    if (stage === "preparing")
+                        label = qsTranslate("DrawingPanel", "Preparing")
+                    else if (stage === "loading_model")
+                        label = qsTranslate("DrawingPanel", "Loading model")
+                    else if (stage === "inferring")
+                        label = qsTranslate("DrawingPanel", "Inferring")
+                    else if (stage === "writing_result")
+                        label = qsTranslate("DrawingPanel", "Writing result")
+                    return label + " · " + MainWindow.inpaintElapsedSeconds + "s"
+                }
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textPrimary
+            }
+            Rectangle {
+                id: cancelInpaintButton
+                objectName: "canvasCancelInpaintButton"
+                Layout.preferredWidth: cancelInpaintText.implicitWidth
+                                      + 2 * Theme.space2
+                Layout.preferredHeight: Theme.controlHeightSm
+                radius: Theme.radiusSm
+                color: cancelMouse.containsMouse ? Theme.bgHover : Theme.bgInput
+                border.width: 1
+                border.color: Theme.border
+                Text {
+                    id: cancelInpaintText
+                    anchors.centerIn: parent
+                    text: qsTranslate("DrawingPanel", "Cancel repair")
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.textPrimary
+                }
+                MouseArea {
+                    id: cancelMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: MainWindow.cancelInpaint()
+                }
+            }
         }
     }
 
@@ -460,6 +516,7 @@ Rectangle {
                       : (root.resizeBlockId >= 0
                          ? (MainWindow.blockAngle(root.resizeBlockId) || 0) : 0)
         editingBlockId: root.inlineEditBlockId
+        editingVertical: root.inlineEditVertical
         handleBlockId: MainWindow.selectedBlockCount === 1
                        ? MainWindow.singleSelectedBlockId : -1
         bubbleEditBlockId: root.bubbleEditActive ? MainWindow.singleSelectedBlockId : -1
@@ -1485,6 +1542,7 @@ Rectangle {
                         mouse.accepted = true
                         return
                     }
+                    resizeDebounceTimer.stop()
                     root.resizingBlock = true
                     root.resizeBlockId = id
                     root.resizeHandle = handle
@@ -1766,6 +1824,10 @@ Rectangle {
                 root.previewW = nw
                 root.previewH = nh
                 root.resizePreviewActive = moved
+                if (moved)
+                    resizeDebounceTimer.restart()
+                else
+                    resizeDebounceTimer.stop()
                 return
             }
             if (mouse.buttons & Qt.LeftButton) {
@@ -1874,9 +1936,12 @@ Rectangle {
                 return
             }
             if (root.resizingBlock) {
+                resizeDebounceTimer.stop()
                 if (root.resizePreviewActive) {
                     // Single commit point for resize (undo-stack hook).
                     MainWindow.resizeBlock(root.resizeBlockId, root.previewX, root.previewY, root.previewW, root.previewH)
+                } else {
+                    MainWindow.cancelResizePreview()
                 }
                 root.resizingBlock = false
                 root.resizePreviewActive = false
@@ -1921,7 +1986,7 @@ Rectangle {
             }
             const hit = MainWindow.hitTestBlock(px, py)
             if (hit >= 0) {
-                root.beginInlineEdit(hit)
+                root.beginInlineEdit(hit, px, py)
                 mouse.accepted = true
             }
         }
@@ -1946,6 +2011,9 @@ Rectangle {
             root.dragDy = 0
             root.rubberBandActive = false
             root.redetectDragActive = false
+            resizeDebounceTimer.stop()
+            if (root.resizingBlock)
+                MainWindow.cancelResizePreview()
             root.resizingBlock = false
             root.resizePreviewActive = false
             root.resizeHandle = -1
@@ -1964,7 +2032,26 @@ Rectangle {
         return Math.abs(pageX - root.alignTarget) <= tolerance
     }
 
-    // Inline text editing overlay (legacy TextBlkItem double-click editing).
+    // Debounced resize relayout: the preview outline follows the pointer
+    // immediately, while text is re-rendered only after the drag settles.
+    Timer {
+        id: resizeDebounceTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (root.resizingBlock && root.resizePreviewActive) {
+                MainWindow.previewResizeBlock(
+                    root.resizeBlockId,
+                    root.previewX, root.previewY,
+                    root.previewW, root.previewH
+                )
+            }
+        }
+    }
+
+    // Inline text editing overlay (upstream TextBlkItem double-click editing):
+    // edits in place over the block's real font/rotation with no card/background
+    // or geometry change.
     Rectangle {
         id: inlineEditFrame
         objectName: "inlineTextEditFrame"
@@ -1972,73 +2059,258 @@ Rectangle {
         z: 20
         x: root.panX + root.inlineEditBlockX * root.zoom
         y: root.panY + root.inlineEditBlockY * root.zoom
-        width: Math.max(Theme.space10, root.inlineEditBlockW * root.zoom)
-        height: Math.max(Theme.space10, root.inlineEditBlockH * root.zoom)
-        color: Theme.bgCard
-        radius: Theme.radiusSm
-        border.width: 2
-        border.color: Theme.accent
+        width: Math.max(1, root.inlineEditBlockW * root.zoom)
+        height: Math.max(1, root.inlineEditBlockH * root.zoom)
+        color: "transparent"
+        radius: 0
+        border.width: 0
+        transformOrigin: Item.Center
+        rotation: root.inlineEditAngle
 
-        TextEdit {
-            id: inlineEditor
-            objectName: "inlineTextEditor"
-            anchors.fill: parent
-            anchors.margins: Theme.space1
-            visible: root.inlineEditBlockId >= 0
-            text: root.inlineEditText
-            selectByMouse: true
-            persistentSelection: false
-            clip: true
-            wrapMode: TextEdit.Wrap
-            textFormat: TextEdit.PlainText
-            color: Theme.textPrimary
-            selectionColor: Theme.accent
-            selectedTextColor: Theme.inverseText
-            font.family: MainWindow.selectedFontFamily.length > 0
-                         ? MainWindow.selectedFontFamily : Theme.fontFamily
-            font.pixelSize: Math.max(8, Math.round(MainWindow.selectedFontSize * root.zoom))
-            font.bold: MainWindow.selectedBold
-            font.italic: MainWindow.selectedItalic
-            horizontalAlignment: MainWindow.selectedAlignment === 1 ? TextEdit.AlignHCenter
-                               : MainWindow.selectedAlignment === 2 ? TextEdit.AlignRight
-                               : TextEdit.AlignLeft
+        // The editor lives in logical block pixels and the surface scales by
+        // zoom, matching the renderer's layout units for CSS/rich spans.
+        Item {
+            id: inlineEditorSurface
+            x: 0
+            y: 0
+            width: Math.max(1, root.inlineEditBlockW)
+            height: Math.max(1, root.inlineEditBlockH)
+            scale: root.zoom
+            transformOrigin: Item.TopLeft
 
-            onTextChanged: {
-                if (root.inlineEditBlockId >= 0)
-                    MainWindow.setTextEditValue(root.inlineEditBlockId, 1, text)
-            }
-            onActiveFocusChanged: {
-                if (!activeFocus && root.inlineEditBlockId >= 0)
-                    root.endInlineEdit()
-            }
-            Keys.onPressed: function(event) {
-                const alt = (event.modifiers & Qt.AltModifier) !== 0
-                const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-                if (!alt || ctrl)
-                    return
-                if (event.key === Qt.Key_W || event.key === Qt.Key_A
-                        || event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
-                    root.endInlineEdit()
-                    const target = MainWindow.switchSelectedBlock(-1)
-                    if (target >= 0)
-                        root.beginInlineEdit(target)
-                    event.accepted = true
-                    return
+            TextEdit {
+                id: inlineEditor
+                objectName: "inlineTextEditor"
+                width: parent.width
+                height: parent.height
+                x: root.inlineEditVertical ? root.inlineVerticalImeOffset()[0] : 0
+                y: root.inlineEditVertical ? root.inlineVerticalImeOffset()[1] : 0
+                visible: root.inlineEditBlockId >= 0
+                opacity: root.inlineEditVertical ? 0 : 1
+                text: root.inlineEditText
+                selectByMouse: true
+                persistentSelection: false
+                clip: true
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                cursorVisible: !root.inlineEditVertical
+                color: root.inlineEditStyle.color !== undefined
+                       ? root.inlineEditStyle.color : Theme.textPrimary
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.inverseText
+                font.family: root.inlineEditStyle.fontFamily
+                             && String(root.inlineEditStyle.fontFamily).length > 0
+                             ? root.inlineEditStyle.fontFamily : Theme.fontFamily
+                font.pixelSize: Math.max(
+                    4, Number(root.inlineEditStyle.fontSize || 24)
+                )
+                font.weight: Number(root.inlineEditStyle.fontWeight || 400)
+                font.italic: !!root.inlineEditStyle.italic
+                font.underline: !!root.inlineEditStyle.underline
+                font.strikeout: !!root.inlineEditStyle.strikeout
+                font.letterSpacing: Math.max(
+                    0,
+                    (Number(root.inlineEditStyle.letterSpacing || 1) - 1)
+                    * Number(root.inlineEditStyle.fontSize || 24)
+                )
+                horizontalAlignment: Number(root.inlineEditStyle.alignment || 0) === 1
+                                     ? TextEdit.AlignHCenter
+                                     : Number(root.inlineEditStyle.alignment || 0) === 2
+                                     ? TextEdit.AlignRight : TextEdit.AlignLeft
+
+                onTextChanged: {
+                    if (root.inlineEditBlockId >= 0) {
+                        MainWindow.setTextEditValue(
+                            root.inlineEditBlockId, 1,
+                            root.inlineEditorPlainText()
+                        )
+                        root.syncVerticalPreeditEdit()
+                        root.inlineVerticalNavY = -1
+                        root.resetInlineCaretBlink()
+                    }
                 }
-                if (event.key === Qt.Key_S || event.key === Qt.Key_D
-                        || event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
+                onCursorPositionChanged: root.onInlineEditorCursorChanged()
+                onSelectionStartChanged: root.onInlineEditorCursorChanged()
+                onSelectionEndChanged: root.onInlineEditorCursorChanged()
+                onPreeditTextChanged: {
+                    root.onInlineEditorCursorChanged()
+                    root.syncVerticalPreeditEdit()
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        root.resetInlineCaretBlink()
+                    else if (root.inlineEditBlockId >= 0
+                            && !root.inlineEditMenuActive
+                            && !inlineEditorContextMenu.opened)
+                        root.endInlineEdit()
+                }
+                Keys.onPressed: function(event) {
+                    const alt = (event.modifiers & Qt.AltModifier) !== 0
+                    const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                    const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                    if (ctrl && !alt
+                            && (event.key === Qt.Key_Z || event.key === Qt.Key_Y)) {
+                        const redo = event.key === Qt.Key_Y || shift
+                        MainWindow.triggerAction(redo ? "redo" : "undo")
+                        event.accepted = true
+                        return
+                    }
+                    if (root.inlineEditVertical && !alt && !ctrl
+                            && (event.key === Qt.Key_Up
+                                || event.key === Qt.Key_Down
+                                || event.key === Qt.Key_Left
+                                || event.key === Qt.Key_Right)) {
+                        root.handleInlineVerticalArrow(event.key, shift)
+                        event.accepted = true
+                        return
+                    }
+                    if (!alt || ctrl)
+                        return
+                    if (event.key === Qt.Key_W || event.key === Qt.Key_A
+                            || event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
+                        root.endInlineEdit()
+                        const target = MainWindow.switchSelectedBlock(-1)
+                        if (target >= 0)
+                            root.beginInlineEdit(target)
+                        event.accepted = true
+                        return
+                    }
+                    if (event.key === Qt.Key_S || event.key === Qt.Key_D
+                            || event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
+                        root.endInlineEdit()
+                        const target = MainWindow.switchSelectedBlock(1)
+                        if (target >= 0)
+                            root.beginInlineEdit(target)
+                        event.accepted = true
+                    }
+                }
+                Keys.onEscapePressed: function(event) {
                     root.endInlineEdit()
-                    const target = MainWindow.switchSelectedBlock(1)
-                    if (target >= 0)
-                        root.beginInlineEdit(target)
                     event.accepted = true
                 }
-            }
-            Keys.onEscapePressed: function(event) {
-                root.endInlineEdit()
-                event.accepted = true
             }
         }
+
+        // Vertical edit cells: selection highlight + caret are derived from
+        // renderer cell geometry while the hidden TextEdit owns editing state.
+        Repeater {
+            id: inlineVerticalSelection
+            model: root.inlineEditVertical && root.inlineEditBlockId >= 0
+                   ? root.inlineVerticalSelectionRects() : []
+            delegate: Rectangle {
+                required property var modelData
+                x: modelData[0]
+                y: modelData[1]
+                width: Math.max(1, modelData[2])
+                height: Math.max(1, modelData[3])
+                color: Theme.accent
+                opacity: 0.35
+                z: 1
+            }
+        }
+
+        Rectangle {
+            id: inlineVerticalCaret
+            objectName: "inlineVerticalCaret"
+            visible: root.inlineEditVertical && root.inlineEditBlockId >= 0
+                     && root.inlineCaretVisible && inlineEditor.activeFocus
+            readonly property var caretRect: root.inlineEditVertical
+                ? root.inlineVerticalCaretRect() : [0, 0, 0, 0]
+            x: caretRect[0]
+            y: caretRect[1]
+            width: Math.max(1, caretRect[2])
+            height: Math.max(1, caretRect[3])
+            color: root.inlineEditStyle.color !== undefined
+                   ? root.inlineEditStyle.color : Theme.textPrimary
+            z: 2
+        }
+
+        Timer {
+            id: inlineCaretTimer
+            interval: 530
+            repeat: true
+            running: root.inlineEditVertical && root.inlineEditBlockId >= 0
+                     && inlineEditor.activeFocus
+            onRunningChanged: {
+                if (running)
+                    root.inlineCaretVisible = true
+            }
+            onTriggered: root.inlineCaretVisible = !root.inlineCaretVisible
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+                            | (root.inlineEditVertical ? Qt.LeftButton : Qt.NoButton)
+            onPressed: function(mouse) {
+                if (mouse.button === Qt.LeftButton && root.inlineEditVertical) {
+                    const pos = root.inlineVerticalOffsetAt(mouse.x, mouse.y)
+                    if (pos >= 0) {
+                        inlineEditor.forceActiveFocus()
+                        root.inlineEditSelAnchor = -1
+                        inlineEditor.cursorPosition = pos
+                    }
+                    root.inlineVerticalNavY = -1
+                    root.resetInlineCaretBlink()
+                    mouse.accepted = true
+                    return
+                }
+                const pos = root.inlineEditVertical
+                        ? root.inlineVerticalOffsetAt(mouse.x, mouse.y)
+                        : inlineEditor.positionAt(
+                            mouse.x / Math.max(0.0001, root.zoom),
+                            mouse.y / Math.max(0.0001, root.zoom)
+                        )
+                if (pos >= 0)
+                    inlineEditor.cursorPosition = pos
+                root.inlineVerticalNavY = -1
+                root.resetInlineCaretBlink()
+                const p = inlineEditFrame.mapToItem(root, mouse.x, mouse.y)
+                root.inlineEditMenuActive = true
+                inlineEditorContextMenu.openAt(
+                    inlineEditor, root, p.x, p.y
+                )
+                mouse.accepted = true
+            }
+            onPositionChanged: function(mouse) {
+                if (!root.inlineEditVertical
+                        || !(mouse.buttons & Qt.LeftButton))
+                    return
+                const pos = root.inlineVerticalOffsetAt(mouse.x, mouse.y)
+                if (pos < 0)
+                    return
+                if (root.inlineEditSelAnchor < 0) {
+                    root.inlineEditSelAnchor = Math.max(0, Math.min(
+                        inlineEditor.length, inlineEditor.cursorPosition
+                    ))
+                }
+                inlineEditor.select(root.inlineEditSelAnchor, pos)
+                root.resetInlineCaretBlink()
+            }
+            onDoubleClicked: function(mouse) {
+                if (!root.inlineEditVertical
+                        || mouse.button !== Qt.LeftButton)
+                    return
+                const pos = root.inlineVerticalOffsetAt(mouse.x, mouse.y)
+                if (pos < 0)
+                    return
+                const range = root.inlineVerticalWordRange(
+                    String(inlineEditor.text || ""), pos
+                )
+                if (range[1] > range[0]) {
+                    root.inlineEditSelAnchor = range[0]
+                    inlineEditor.select(range[0], range[1])
+                    root.resetInlineCaretBlink()
+                }
+                mouse.accepted = true
+            }
+        }
+    }
+
+    EditorContextMenu {
+        id: inlineEditorContextMenu
+        objectName: "inlineTextEditContextMenu"
+        onClosedWithFocusRestored: root.inlineEditMenuActive = false
     }
 
     // Selected block grid-transform control points (drag commits one undo).
@@ -2888,11 +3160,473 @@ Rectangle {
     }
 
     // ── inline text editing ───────────────────────────────────
-    function beginInlineEdit(blockId) {
+    function inlineVerticalCells() {
+        const cells = root.inlineEditCells
+        return cells && cells.length ? cells : []
+    }
+
+    function inlineVerticalFallbackCaret() {
+        const style = root.inlineEditStyle || {}
+        const size = Math.max(1, Number(style.fontSize || 16))
+        return [Math.max(0, Number(style.w || 0) - size), 0, size, 2]
+    }
+
+    function inlineVerticalCaretLogical(pos) {
+        const cells = root.inlineVerticalCells()
+        if (!cells.length)
+            return root.inlineVerticalFallbackCaret()
+        let previous = null
+        for (let i = 0; i < cells.length; ++i) {
+            const cell = cells[i]
+            if (pos >= cell[0] && pos < cell[1]) {
+                if (cell[1] - cell[0] > 1) {
+                    const frac = (pos - cell[0]) / Math.max(1, cell[1] - cell[0])
+                    return [cell[2] + cell[4] * frac, cell[3], 2, cell[5]]
+                }
+                return [cell[2], cell[3], cell[4], 2]
+            }
+            if (pos >= cell[1]) {
+                previous = cell
+            } else if (cell[0] > pos) {
+                if (previous)
+                    return [previous[2], previous[3] + previous[5],
+                            previous[4], 2]
+                return [cell[2], cell[3], cell[4], 2]
+            }
+        }
+        if (previous)
+            return [previous[2], previous[3] + previous[5], previous[4], 2]
+        const first = cells[0]
+        return [first[2], first[3], first[4], 2]
+    }
+
+    function inlineVerticalLogicalCursor() {
+        let pos = Math.max(0, Number(inlineEditor.cursorPosition || 0))
+        if (root.inlineEditVertical && root.inlineEditPreeditLen > 0) {
+            pos = Math.min(
+                Number(inlineEditor.length || 0),
+                pos + root.inlineEditPreeditLen
+            )
+        }
+        return pos
+    }
+
+    function inlineVerticalCaretRect() {
+        const logical = root.inlineVerticalCaretLogical(
+            root.inlineVerticalLogicalCursor()
+        )
+        const z = root.zoom
+        return [logical[0] * z, logical[1] * z,
+                Math.max(1, logical[2] * z), Math.max(1, logical[3] * z)]
+    }
+
+    function inlineVerticalImeOffset() {
+        if (!root.inlineEditVertical)
+            return [0, 0]
+        const caret = root.inlineVerticalCaretLogical(
+            root.inlineVerticalLogicalCursor()
+        )
+        const rect = inlineEditor.cursorRectangle
+        return [
+            caret[0] - Number(rect.x || 0),
+            caret[1] - (Number(rect.y || 0) + Number(rect.height || 0))
+        ]
+    }
+
+    function inlineEditorPlainText() {
+        if (!root.inlineEditRich)
+            return String(inlineEditor.text || "")
+        const raw = String(
+            inlineEditor.getText(0, inlineEditor.length) || ""
+        )
+        return raw.replace(/\u2028/g, "\n").replace(/\u2029/g, "\n")
+    }
+
+    function inlineVerticalSelectionRects() {
+        if (!root.inlineEditVertical || root.inlineEditPreeditLen > 0)
+            return []
+        const start = Math.min(
+            Number(inlineEditor.selectionStart || 0),
+            Number(inlineEditor.selectionEnd || 0)
+        )
+        const end = Math.max(
+            Number(inlineEditor.selectionStart || 0),
+            Number(inlineEditor.selectionEnd || 0)
+        )
+        if (end <= start)
+            return []
+        const cells = root.inlineVerticalCells()
+        const z = root.zoom
+        const rects = []
+        for (let i = 0; i < cells.length; ++i) {
+            const cell = cells[i]
+            if (cell[1] <= start || cell[0] >= end)
+                continue
+            if (cell[0] >= start && cell[1] <= end) {
+                rects.push([cell[2] * z, cell[3] * z,
+                            cell[4] * z, cell[5] * z])
+            } else {
+                const span = Math.max(1, cell[1] - cell[0])
+                const f0 = Math.max(0, start - cell[0]) / span
+                const f1 = Math.min(span, end - cell[0]) / span
+                rects.push([(cell[2] + cell[4] * f0) * z, cell[3] * z,
+                            Math.max(1, cell[4] * (f1 - f0) * z),
+                            cell[5] * z])
+            }
+        }
+        return rects
+    }
+
+    function inlineVerticalOffsetAt(frameX, frameY) {
+        const cells = root.inlineVerticalCells()
+        if (!cells.length)
+            return -1
+        const z = Math.max(0.0001, root.zoom)
+        const lx = Number(frameX) / z
+        const ly = Number(frameY) / z
+        let bestOffset = -1
+        let bestDistance = Infinity
+        for (let i = 0; i < cells.length; ++i) {
+            const cell = cells[i]
+            const x0 = cell[2]
+            const y0 = cell[3]
+            const x1 = x0 + cell[4]
+            const y1 = y0 + cell[5]
+            if (lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1) {
+                if (cell[1] - cell[0] > 1) {
+                    const frac = Math.max(0, Math.min(
+                        1, (lx - x0) / Math.max(0.0001, cell[4])
+                    ))
+                    return Math.max(cell[0], Math.min(
+                        cell[1], cell[0] + Math.round(frac * (cell[1] - cell[0]))
+                    ))
+                }
+                return ly < (y0 + y1) / 2 ? cell[0] : cell[1]
+            }
+            const dx = lx < x0 ? x0 - lx : (lx > x1 ? lx - x1 : 0)
+            const dy = ly < y0 ? y0 - ly : (ly > y1 ? ly - y1 : 0)
+            const distance = dx * dx + dy * dy
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestOffset = ly < (y0 + y1) / 2 ? cell[0] : cell[1]
+            }
+        }
+        return bestOffset
+    }
+
+    function inlineVerticalCellForOffset(pos) {
+        const cells = root.inlineVerticalCells()
+        if (!cells.length)
+            return null
+        let previous = null
+        for (let i = 0; i < cells.length; ++i) {
+            const cell = cells[i]
+            if (pos >= cell[0] && pos < cell[1])
+                return cell
+            if (pos === cell[1])
+                previous = cell
+        }
+        if (previous)
+            return previous
+        const caret = root.inlineVerticalCaretLogical(pos)
+        const cx = caret[0] + caret[2] / 2
+        const cy = caret[1] + caret[3] / 2
+        let best = null
+        let bestDistance = Infinity
+        for (let i = 0; i < cells.length; ++i) {
+            const cell = cells[i]
+            const dx = (cell[2] + cell[4] / 2) - cx
+            const dy = (cell[3] + cell[5] / 2) - cy
+            const distance = dx * dx + dy * dy
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = cell
+            }
+        }
+        return best
+    }
+
+    function inlineSelectionAnchor() {
+        const cur = Number(inlineEditor.cursorPosition || 0)
+        const s = Number(inlineEditor.selectionStart || 0)
+        const e = Number(inlineEditor.selectionEnd || 0)
+        const tracked = Number(root.inlineEditSelAnchor)
+        if (tracked >= 0 && ((cur === s && tracked === e)
+                || (cur === e && tracked === s)))
+            return tracked
+        if (s === e)
+            return cur
+        return cur === s ? e : s
+    }
+
+    function applyInlineVerticalSelection(target, extend) {
+        const length = Number(inlineEditor.length || 0)
+        const t = Math.max(0, Math.min(length, Number(target)))
+        if (extend) {
+            let anchor = Number(root.inlineEditSelAnchor)
+            if (anchor < 0)
+                anchor = root.inlineSelectionAnchor()
+            root.inlineEditSelAnchor = anchor
+            inlineEditor.select(anchor, t)
+        } else {
+            root.inlineEditSelAnchor = -1
+            inlineEditor.cursorPosition = t
+            inlineEditor.deselect()
+        }
+        root.resetInlineCaretBlink()
+    }
+
+    function inlineNextBoundary(pos, forward, text) {
+        const n = text.length
+        let p = Math.max(0, Math.min(n, Number(pos)))
+        if (forward) {
+            if (p >= n)
+                return n
+            p += 1
+            if (p < n) {
+                const code = text.charCodeAt(p)
+                if (code >= 0xDC00 && code <= 0xDFFF) {
+                    const high = text.charCodeAt(p - 1)
+                    if (high >= 0xD800 && high <= 0xDBFF)
+                        p += 1
+                }
+                while (p < n) {
+                    const c = text.charCodeAt(p)
+                    if ((c >= 0x0300 && c <= 0x036F)
+                            || (c >= 0xFE00 && c <= 0xFE0F)
+                            || c === 0x200D) {
+                        p += 1
+                    } else {
+                        break
+                    }
+                }
+            }
+            return p
+        }
+        if (p <= 0)
+            return 0
+        p -= 1
+        while (p > 0) {
+            const c = text.charCodeAt(p)
+            if ((c >= 0x0300 && c <= 0x036F)
+                    || (c >= 0xFE00 && c <= 0xFE0F)) {
+                p -= 1
+            } else {
+                break
+            }
+        }
+        const low = text.charCodeAt(p)
+        if (low >= 0xDC00 && low <= 0xDFFF && p > 0) {
+            const high = text.charCodeAt(p - 1)
+            if (high >= 0xD800 && high <= 0xDBFF)
+                p -= 1
+        }
+        return p
+    }
+
+    function inlineMoveVerticalFlow(forward, extend) {
+        const text = String(inlineEditor.text || "")
+        const s = Math.min(
+            Number(inlineEditor.selectionStart || 0),
+            Number(inlineEditor.selectionEnd || 0)
+        )
+        const e = Math.max(
+            Number(inlineEditor.selectionStart || 0),
+            Number(inlineEditor.selectionEnd || 0)
+        )
+        let target
+        if (!extend && e > s) {
+            target = forward ? e : s
+        } else {
+            if (extend && root.inlineEditSelAnchor < 0)
+                root.inlineEditSelAnchor = root.inlineSelectionAnchor()
+            target = root.inlineNextBoundary(
+                inlineEditor.cursorPosition, forward, text
+            )
+        }
+        root.applyInlineVerticalSelection(target, extend)
+    }
+
+    function inlineMoveVerticalColumn(direction, extend) {
+        const cells = root.inlineVerticalCells()
+        if (!cells.length)
+            return false
+        const cursor = Number(inlineEditor.cursorPosition || 0)
+        const currentCell = root.inlineVerticalCellForOffset(cursor)
+        if (!currentCell)
+            return false
+        const currentCx = currentCell[2] + currentCell[4] / 2
+        let navY = Number(root.inlineVerticalNavY)
+        if (!(navY >= 0)) {
+            const caret = root.inlineVerticalCaretLogical(cursor)
+            navY = caret[1] + caret[3] / 2
+        }
+        let targetCx = null
+        let bestDistance = Infinity
+        for (let i = 0; i < cells.length; ++i) {
+            const cx = cells[i][2] + cells[i][4] / 2
+            const delta = cx - currentCx
+            if (direction < 0 ? delta < -0.5 : delta > 0.5) {
+                const distance = Math.abs(delta)
+                if (distance < bestDistance - 1e-6) {
+                    bestDistance = distance
+                    targetCx = cx
+                }
+            }
+        }
+        if (targetCx === null)
+            return false
+        let targetCell = null
+        let bestRowDistance = Infinity
+        for (let i = 0; i < cells.length; ++i) {
+            const cell = cells[i]
+            const cx = cell[2] + cell[4] / 2
+            if (Math.abs(cx - targetCx) > 0.75)
+                continue
+            const cy = cell[3] + cell[5] / 2
+            const distance = Math.abs(cy - navY)
+            if (distance < bestRowDistance) {
+                bestRowDistance = distance
+                targetCell = cell
+            }
+        }
+        if (!targetCell)
+            return false
+        const centerY = targetCell[3] + targetCell[5] / 2
+        const target = navY < centerY ? targetCell[0] : targetCell[1]
+        root.inlineVerticalNavY = navY
+        root.applyInlineVerticalSelection(target, extend)
+        return true
+    }
+
+    function handleInlineVerticalArrow(key, shift) {
+        if (key === Qt.Key_Up) {
+            root.inlineVerticalNavY = -1
+            root.inlineMoveVerticalFlow(false, shift)
+            return true
+        }
+        if (key === Qt.Key_Down) {
+            root.inlineVerticalNavY = -1
+            root.inlineMoveVerticalFlow(true, shift)
+            return true
+        }
+        if (key === Qt.Key_Left)
+            return root.inlineMoveVerticalColumn(-1, shift)
+        if (key === Qt.Key_Right)
+            return root.inlineMoveVerticalColumn(1, shift)
+        return false
+    }
+
+    function inlineVerticalWordRange(text, pos) {
+        const length = text.length
+        let p = Math.max(0, Math.min(length, Number(pos)))
+        const isWord = function(ch) {
+            if (!ch)
+                return false
+            const code = ch.charCodeAt(0)
+            return (code >= 48 && code <= 57) || (code >= 65 && code <= 90)
+                || (code >= 97 && code <= 122) || code === 95
+                || (code >= 0x3040 && code <= 0x30FF)
+                || (code >= 0x3400 && code <= 0x9FFF)
+                || (code >= 0xFF66 && code <= 0xFF9F)
+        }
+        if (p === length || !isWord(text.charAt(p))) {
+            if (p > 0 && isWord(text.charAt(p - 1)))
+                p -= 1
+            else
+                return [p, p]
+        }
+        let start = p
+        while (start > 0 && isWord(text.charAt(start - 1)))
+            start -= 1
+        let end = p + 1
+        while (end < length && isWord(text.charAt(end)))
+            end += 1
+        return [start, end]
+    }
+
+    function refreshInlineCells() {
+        if (root.inlineEditBlockId < 0 || !root.inlineEditVertical)
+            return
+        const cells = MainWindow.blockEditCells(root.inlineEditBlockId)
+        root.inlineEditCells = cells && cells.length > 0 ? cells : []
+        root.resetInlineCaretBlink()
+    }
+
+    function syncVerticalPreeditEdit() {
+        if (root.inlineEditBlockId < 0 || !root.inlineEditVertical)
+            return
+        const preedit = String(inlineEditor.preeditText || "")
+        if (!preedit.length) {
+            root.inlineEditPreeditLen = 0
+            MainWindow.clearBlockEditPreview(root.inlineEditBlockId)
+            root.refreshInlineCells()
+            return
+        }
+        const text = String(inlineEditor.text || "")
+        const s = Math.min(
+            Number(inlineEditor.selectionStart || 0),
+            Number(inlineEditor.selectionEnd || 0)
+        )
+        const e = Math.max(
+            Number(inlineEditor.selectionStart || 0),
+            Number(inlineEditor.selectionEnd || 0)
+        )
+        const insertAt = e > s
+            ? s : Math.max(0, Math.min(text.length, Number(inlineEditor.cursorPosition || 0)))
+        const replaceEnd = e > s ? e : insertAt
+        const preview = text.slice(0, insertAt) + preedit + text.slice(replaceEnd)
+        root.inlineEditPreeditLen = preedit.length
+        MainWindow.setBlockEditPreview(root.inlineEditBlockId, preview)
+        root.refreshInlineCells()
+    }
+
+    function resetInlineCaretBlink() {
+        root.inlineCaretVisible = true
+        if (inlineCaretTimer.running)
+            inlineCaretTimer.restart()
+    }
+
+    function onInlineEditorCursorChanged() {
+        if (root.inlineEditVertical)
+            root.resetInlineCaretBlink()
+    }
+
+    function positionInlineCursor(pageX, pageY) {
+        if (pageX === undefined || pageY === undefined)
+            return -1
+        const style = root.inlineEditStyle
+        const cx = Number(style.x || 0) + Number(style.w || 0) / 2
+        const cy = Number(style.y || 0) + Number(style.h || 0) / 2
+        const unrotated = root.rotateCanvasPoint(
+            pageX, pageY, cx, cy, -(Number(style.angle) || 0)
+        )
+        const localX = unrotated[0] - Number(style.x || 0)
+        const localY = unrotated[1] - Number(style.y || 0)
+        if (root.inlineEditVertical)
+            return root.inlineVerticalOffsetAt(
+                localX * root.zoom, localY * root.zoom
+            )
+        if (typeof inlineEditor.positionAt !== "function")
+            return -1
+        return inlineEditor.positionAt(localX, localY)
+    }
+
+    function beginInlineEdit(blockId, pageX, pageY) {
         if (blockId < 0)
             return
         if (root.inlineEditBlockId === blockId) {
             inlineEditor.forceActiveFocus()
+            Qt.callLater(function() {
+                if (root.inlineEditBlockId !== blockId)
+                    return
+                const hitPos = root.positionInlineCursor(pageX, pageY)
+                if (hitPos >= 0) {
+                    root.inlineEditSelAnchor = -1
+                    inlineEditor.cursorPosition = hitPos
+                    root.resetInlineCaretBlink()
+                }
+            })
             return
         }
         if (root.inlineEditBlockId >= 0)
@@ -2904,15 +3638,87 @@ Rectangle {
                 || MainWindow.singleSelectedBlockId !== blockId) {
             MainWindow.selectBlockOnly(blockId)
         }
+        const style = MainWindow.blockInlineEditData(blockId)
+        root.inlineEditStyle = style && typeof style === "object" ? style : ({})
+        root.inlineEditAngle = Number(style.angle || 0)
         root.inlineEditBlockX = rect[0]
         root.inlineEditBlockY = rect[1]
         root.inlineEditBlockW = rect[2]
         root.inlineEditBlockH = rect[3]
-        root.inlineEditText = MainWindow.selectedTranslationText
+        const cells = style && style.vertical
+                ? MainWindow.blockEditCells(blockId) : []
+        const useVertical = !!(style && style.vertical)
+                && cells && cells.length > 0
+        const richDisplay = style && style.richDisplay
+                ? String(style.richDisplay) : ""
+        const useRich = !useVertical && richDisplay.length > 0
+        root.inlineEditVertical = useVertical
+        root.inlineEditRich = useRich
+        root.inlineEditCells = useVertical ? cells : []
+        root.inlineEditSelAnchor = -1
+        root.inlineVerticalNavY = -1
+        root.inlineCaretVisible = true
+        root.inlineEditPreeditLen = 0
+        MainWindow.clearBlockEditPreview(blockId)
+        const initialText = String(MainWindow.selectedTranslationText || "")
+        root.inlineEditText = initialText
+        // Assign explicitly: syncInlineTextFromModel may have replaced the
+        // declarative text binding with an imperative value earlier.
+        inlineEditor.textFormat = useRich
+                ? TextEdit.RichText : TextEdit.PlainText
+        inlineEditor.text = useRich ? richDisplay : initialText
         MainWindow.beginTextEdit(blockId, 1)
         root.inlineEditBlockId = blockId
+        MainWindow.requestBlockVisible(blockId)
         inlineEditor.forceActiveFocus()
-        inlineEditor.cursorPosition = inlineEditor.text.length
+        inlineEditor.cursorPosition = initialText.length
+        root.resetInlineCaretBlink()
+        Qt.callLater(function() {
+            if (root.inlineEditBlockId !== blockId)
+                return
+            const hitPos = root.positionInlineCursor(pageX, pageY)
+            if (hitPos >= 0) {
+                root.inlineEditSelAnchor = -1
+                inlineEditor.cursorPosition = hitPos
+                root.resetInlineCaretBlink()
+            }
+        })
+    }
+
+    function syncInlineTextFromModel() {
+        if (root.inlineEditBlockId < 0)
+            return
+        const next = String(MainWindow.selectedTranslationText || "")
+        if (root.inlineEditRich) {
+            if (root.inlineEditorPlainText() === next) {
+                root.refreshInlineCells()
+                return
+            }
+            const data = MainWindow.blockInlineEditData(root.inlineEditBlockId)
+            const rich = data && data.richDisplay
+                    ? String(data.richDisplay) : ""
+            if (rich.length > 0) {
+                inlineEditor.textFormat = TextEdit.RichText
+                inlineEditor.text = rich
+            } else {
+                root.inlineEditRich = false
+                inlineEditor.textFormat = TextEdit.PlainText
+                inlineEditor.text = next
+            }
+            const cursor = Math.max(
+                0, Math.min(next.length, inlineEditor.cursorPosition)
+            )
+            inlineEditor.cursorPosition = cursor
+            root.refreshInlineCells()
+            return
+        }
+        if (inlineEditor.text === next)
+            return
+        const cursor = Math.max(0, Math.min(next.length, inlineEditor.cursorPosition))
+        inlineEditor.textFormat = TextEdit.PlainText
+        inlineEditor.text = next
+        inlineEditor.cursorPosition = cursor
+        root.refreshInlineCells()
     }
 
     function endInlineEdit() {
@@ -2921,6 +3727,18 @@ Rectangle {
         const blockId = root.inlineEditBlockId
         root.inlineEditBlockId = -1
         root.inlineEditText = ""
+        root.inlineEditStyle = ({})
+        root.inlineEditAngle = 0.0
+        root.inlineEditVertical = false
+        root.inlineEditRich = false
+        root.inlineEditCells = []
+        root.inlineEditSelAnchor = -1
+        root.inlineVerticalNavY = -1
+        root.inlineCaretVisible = true
+        root.inlineEditPreeditLen = 0
+        inlineCaretTimer.stop()
+        inlineEditor.textFormat = TextEdit.PlainText
+        MainWindow.clearBlockEditPreview(blockId)
         MainWindow.endTextEdit(blockId, 1)
     }
 
@@ -4319,6 +5137,9 @@ Rectangle {
         root.rubberBandActive = false
         root.redetectDragActive = false
         root.pressBlockId = -1
+        resizeDebounceTimer.stop()
+        if (root.resizingBlock)
+            MainWindow.cancelResizePreview()
         root.resizingBlock = false
         root.resizePreviewActive = false
         root.resizeHandle = -1
@@ -4379,6 +5200,9 @@ Rectangle {
                 return
             const p = win.contentItem.mapToItem(root, windowX, windowY)
             root.openCanvasContextMenu(p.x, p.y)
+        }
+        function onTextPanelChanged() {
+            root.syncInlineTextFromModel()
         }
         function onDrawingStateChanged() {
             if (root.wandTool) {

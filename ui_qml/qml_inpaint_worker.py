@@ -150,6 +150,7 @@ def _run(job: dict) -> dict:
     _isolate(work_dir, config_path)
     from utils import shared
 
+    emit({"type": "stage", "stage": "preparing"})
     shared.load_cache()
     os.chdir(ROOT)
 
@@ -262,9 +263,17 @@ def _run(job: dict) -> dict:
         options = {}
 
     if isinstance(fake_spec, dict):
+        emit({"type": "stage", "stage": "inferring"})
         inpainted_crop = _fake_repair(img_crop, mask_pad, fake_spec)
     else:
+        emit({"type": "stage", "stage": "loading_model"})
         try:
+            loaded = getattr(engine, "all_model_loaded", None)
+            if callable(loaded) and not loaded():
+                loader = getattr(engine, "load_model", None)
+                if callable(loader):
+                    loader()
+            emit({"type": "stage", "stage": "inferring"})
             inpainted_crop = engine.inpaint(img_crop, mask_pad, **options)
         finally:
             unload = getattr(engine, "unload_model", None)
@@ -286,6 +295,7 @@ def _run(job: dict) -> dict:
     sx2, sy2 = x2 - left, y2 - top
     if sx2 <= sx1 or sy2 <= sy1:
         raise RuntimeError("Selection is outside the inference window")
+    emit({"type": "stage", "stage": "writing_result"})
     selection_crop = inpainted_crop[sy1:sy2, sx1:sx2]
     return {
         "rect": [int(v) for v in rect],

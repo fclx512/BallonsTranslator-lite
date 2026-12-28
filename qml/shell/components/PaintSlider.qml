@@ -13,12 +13,20 @@ Slider {
     property real displayValue: -1
     property bool showPercent: true
 
+    // Emitted when a drag/click finishes so callers can flush coalesced saves.
+    signal committed()
+
     Layout.preferredWidth: valueWidth
     Layout.fillWidth: false
     from: 0
     to: 100
     stepSize: 1
     hoverEnabled: true
+
+    onPressedChanged: {
+        if (!pressed)
+            committed()
+    }
 
     background: Item {
         Rectangle {

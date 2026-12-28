@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import shutil
 import sys
@@ -43,7 +44,14 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QCursor, QFont, QGuiApplication, QMouseEvent, QWheelEvent
+from PySide6.QtGui import (
+    QCursor,
+    QFont,
+    QGuiApplication,
+    QInputMethodEvent,
+    QMouseEvent,
+    QWheelEvent,
+)
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance, qmlRegisterType
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -76,6 +84,7 @@ from .settings_shortcuts import ShortcutsController
 from .settings_typesetting import FontExclusionController, TypesettingController
 from .settings_workbench import WorkbenchController
 from .theme_bridge import ThemeBridge
+from .typing_prototype_controller import TypingPrototypeBridge
 from .window_chrome import enable_window_shadow
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,6 +211,7 @@ def create_main_window_context(
         project_path = DEMO_DIR
     if not controller.load_project(str(project_path)):
         raise RuntimeError(f"Could not load project: {project_path} ({controller.statusMessage})")
+    typing_bridge = TypingPrototypeBridge(controller)
 
     # Page controllers back the QML SettingsWindow when it is opened from the main shell.
     nav_model = NavItemModel()
@@ -258,6 +268,9 @@ def create_main_window_context(
     qmlRegisterSingletonInstance(
         MainWindowController, "Ballons.Shell", 1, 0, "MainWindow", controller
     )
+    qmlRegisterSingletonInstance(
+        TypingPrototypeBridge, "Ballons.Prototype", 1, 0, "Prototype", typing_bridge
+    )
     qmlRegisterSingletonInstance(PageListModel, "Ballons.Shell", 1, 0, "Pages", controller.pages_model)
     qmlRegisterSingletonInstance(TextBlockModel, "Ballons.Shell", 1, 0, "Blocks", controller.blocks_model)
     # QQmlEngine takes ownership of image providers; keep Python wrappers alive
@@ -293,7 +306,7 @@ def create_main_window_context(
         warnings=warnings,
         extra_controllers=[
             nav_model, project, typesetting, fonts, app_settings, workbench,
-            models, settings_pipeline, llm, shortcuts, quick_menus,
+            models, settings_pipeline, llm, shortcuts, quick_menus, typing_bridge,
         ],
         run_pipeline=run_pipeline,
         shortcuts=shortcuts,
@@ -649,6 +662,7 @@ class _InpaintHoldBridge(QObject):
     """Deterministic interactive-inpaint bridge for smoke tests."""
 
     started = Signal(str)
+    stageChanged = Signal(str)
     finished = Signal(object)
     runningChanged = Signal(bool)
     logMessage = Signal(str)
@@ -664,13 +678,14 @@ class _InpaintHoldBridge(QObject):
         self.started.emit(page)
         return True
 
-    def finish(self, ok: bool, result=None, error: str = "") -> None:
+    def finish(self, ok: bool, result=None, error: str = "", cancelled: bool = False) -> None:
         self.runningChanged.emit(False)
         self.finished.emit(
             {
                 "ok": bool(ok),
                 "result": dict(result or {}),
-                "error": str(error or ""),
+                "error": str(error),
+                "cancelled": bool(cancelled),
             }
         )
 
@@ -948,6 +963,42 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _wait(60)
         mid_resize = controller.blockRect(0)
         mid_preview_active = bool(canvas.property("resizePreviewActive"))
+        # During the debounce window the model stays untouched; once the
+        # pointer settles the preview relayout lands without an undo step.
+        _wait(180)
+        debounced_resize = controller.blockRect(0)
+        preview_payload = controller._build_project_payload()
+        preview_blocks = preview_payload.get("pages", {}).get(
+            controller._current_page_name(), []
+        )
+        preview_saved_rect = (
+            [float(v) for v in preview_blocks[0].get("xyxy", [])[:4]]
+            if preview_blocks else []
+        )
+        preview_expected_xyxy = [
+            rect_before[0],
+            rect_before[1],
+            rect_before[0] + rect_before[2],
+            rect_before[1] + rect_before[3],
+        ]
+        preview_json_ok = all(
+            abs(preview_saved_rect[i] - preview_expected_xyxy[i]) < 1e-6
+            for i in range(min(4, len(preview_saved_rect)))
+        ) and len(preview_saved_rect) == 4
+        debounced_ok = (
+            mid_resize == rect_before
+            and mid_preview_active
+            and bool(canvas.property("resizePreviewActive"))
+            and debounced_resize != rect_before
+            and preview_json_ok
+            and resize_commits == []
+        )
+        check(
+            "resize preview relayouts after debounce without history entry",
+            debounced_ok,
+            f"mid={mid_resize} debounced={debounced_resize} "
+            f"payload={preview_saved_rect} commits={resize_commits}",
+        )
         QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(r_end.x()), round(r_end.y())))
         _wait(160)
         rect_after = controller.blockRect(0)
@@ -956,6 +1007,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
         resize_ok = (
             mid_resize == rect_before
             and mid_preview_active
+            and abs(debounced_resize[0] - rect_after[0]) < 1.0
+            and abs(debounced_resize[1] - rect_after[1]) < 1.0
+            and abs(debounced_resize[2] - rect_after[2]) < 1.0
+            and abs(debounced_resize[3] - rect_after[3]) < 1.0
             and abs(rect_after[0] - rect_before[0]) < 1.0
             and abs(rect_after[1] - rect_before[1]) < 1.0
             and abs(rect_after[2] - exp_w) < 2.0
@@ -979,6 +1034,26 @@ def run_smoke(ctx: MainWindowContext) -> int:
             all(abs(resize_undo[i] - rect_before[i]) < 1e-6 for i in range(4))
             and all(abs(resize_redo[i] - rect_after[i]) < 1e-6 for i in range(4)),
             f"undo={resize_undo} redo={resize_redo}",
+        )
+        controller.selectBlockOnly(0)
+        preview_cancel_base = controller.blockRect(0)
+        undo_depth_before_cancel = len(controller._undo_stack)
+        controller.previewResizeBlock(
+            0,
+            preview_cancel_base[0] + 7.0,
+            preview_cancel_base[1] - 5.0,
+            preview_cancel_base[2] + 14.0,
+            preview_cancel_base[3] + 9.0,
+        )
+        preview_cancel_changed = controller.blockRect(0) != preview_cancel_base
+        controller.cancelResizePreview()
+        check(
+            "resize preview cancel restores geometry without history",
+            preview_cancel_changed
+            and controller.blockRect(0) == preview_cancel_base
+            and len(controller._undo_stack) == undo_depth_before_cancel,
+            f"changed={preview_cancel_changed} rect={controller.blockRect(0)} "
+            f"before={preview_cancel_base}",
         )
 
     # 5. middle-button pan when the zoomed page exceeds the viewport
@@ -1141,6 +1216,149 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setStatus(old_lang_status)
         tmp_lang.cleanup()
 
+    # 8c. Continuous slider edits coalesce into one disk write and flush on
+    #     release/close instead of writing config.json on every drag step.
+    import utils.config as config_mod
+    from .config_persistence import config_save_pending, flush_config_save
+
+    flush_config_save()
+    old_original = controller.originalCompare
+    old_mask = controller.maskOpacity
+    old_wand = controller.wandTolerance
+    old_config_path = shared_mod.CONFIG_PATH
+    tmp_persist = tempfile.TemporaryDirectory(prefix="btl_qml_main_persist_")
+    persist_writes: list[bytes] = []
+    real_save = config_mod.save_config
+
+    def _counting_save():
+        ok = real_save()
+        if ok:
+            persist_writes.append(Path(shared_mod.CONFIG_PATH).read_bytes())
+        return ok
+
+    try:
+        shared_mod.CONFIG_PATH = str(Path(tmp_persist.name) / "config.json")
+        config_mod.save_config = _counting_save
+        controller._persist = True
+        for step in range(1, 11):
+            controller.setOriginalCompare(step + 20)
+            controller.setMaskOpacity(step + 30)
+            controller.setWandTolerance(step + 100)
+        controller.setOriginalCompare(42)
+        controller.setMaskOpacity(37)
+        controller.setWandTolerance(128)
+        step_writes = len(persist_writes)
+        _wait(450)
+        saved_path = Path(shared_mod.CONFIG_PATH)
+        saved = (
+            json.loads(saved_path.read_text(encoding="utf-8"))
+            if saved_path.is_file()
+            else {}
+        )
+        check(
+            "continuous slider edits coalesce to one config write",
+            step_writes == 0
+            and len(persist_writes) == 1
+            and abs(float(saved.get("original_transparency", -1)) - 0.42) < 1e-6
+            and abs(float(saved.get("mask_transparency", -1)) - 0.37) < 1e-6
+            and int(saved.get("drawpanel", {}).get("magicwand_tolerance", -1)) == 128,
+            f"writes={len(persist_writes)} saved_orig={saved.get('original_transparency')} "
+            f"saved_mask={saved.get('mask_transparency')}",
+        )
+
+        # Real QML drag: intermediate moves stay in memory, release flushes once.
+        controller.setOriginalCompare(0)
+        flush_config_save()
+        persist_writes.clear()
+        force_frame(window)
+        _wait(80)
+        drag_slider = find_item(window, "originalSlider")
+        drag_ok = False
+        drag_detail = "slider missing"
+        if drag_slider is not None:
+            w = float(drag_slider.property("width"))
+            h = float(drag_slider.property("height"))
+            p0 = drag_slider.mapToScene(QPointF(w * 0.25, h / 2.0))
+            p1 = drag_slider.mapToScene(QPointF(w * 0.45, h / 2.0))
+            p2 = drag_slider.mapToScene(QPointF(w * 0.65, h / 2.0))
+            p3 = drag_slider.mapToScene(QPointF(w * 0.80, h / 2.0))
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(p0.x()), round(p0.y())),
+            )
+            _wait(25)
+            for point in (p1, p2):
+                QCoreApplication.sendEvent(
+                    window,
+                    _mouse_event(
+                        QEvent.Type.MouseMove,
+                        point,
+                        Qt.MouseButton.NoButton,
+                        Qt.MouseButton.LeftButton,
+                    ),
+                )
+                _wait(25)
+            mid_drag_writes = len(persist_writes)
+            mid_drag_value = controller.originalCompare
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(p3.x()), round(p3.y())),
+            )
+            _wait(100)
+            drag_saved_path = Path(shared_mod.CONFIG_PATH)
+            drag_saved = (
+                json.loads(drag_saved_path.read_text(encoding="utf-8"))
+                if drag_saved_path.is_file()
+                else {}
+            )
+            drag_ok = (
+                mid_drag_writes == 0
+                and mid_drag_value > 20
+                and len(persist_writes) == 1
+                and abs(
+                    float(drag_saved.get("original_transparency", -1))
+                    - controller.originalCompare / 100.0
+                )
+                < 1e-6
+            )
+            drag_detail = (
+                f"mid_writes={mid_drag_writes} mid_value={mid_drag_value} "
+                f"writes={len(persist_writes)} saved={drag_saved.get('original_transparency')}"
+            )
+        check("QML slider drag flushes once on release", drag_ok, drag_detail)
+
+        controller.setOriginalCompare(11)
+        pending_before_flush = config_save_pending() and len(persist_writes) == 1
+        flushed = controller.flushPendingConfigSave()
+        flush_saved_path = Path(shared_mod.CONFIG_PATH)
+        flush_saved = (
+            json.loads(flush_saved_path.read_text(encoding="utf-8"))
+            if flush_saved_path.is_file()
+            else {}
+        )
+        check(
+            "immediate close flush persists final slider value",
+            pending_before_flush
+            and flushed
+            and len(persist_writes) == 2
+            and abs(float(flush_saved.get("original_transparency", -1)) - 0.11) < 1e-6,
+            f"pending={pending_before_flush} flushed={flushed} "
+            f"writes={len(persist_writes)} saved={flush_saved.get('original_transparency')}",
+        )
+    finally:
+        config_mod.save_config = real_save
+        controller._persist = old_persist
+        flush_config_save()
+        shared_mod.CONFIG_PATH = old_config_path
+        controller.setOriginalCompare(old_original)
+        controller.setMaskOpacity(old_mask)
+        controller.setWandTolerance(old_wand)
+        tmp_persist.cleanup()
+
     # 9. right panel card click selects block (real QTest click inside list)
     controller.setTextEditMode(True)
     controller.clearBlockSelection()
@@ -1264,10 +1482,14 @@ def run_smoke(ctx: MainWindowContext) -> int:
 
     align_right = find_item(window, "alignRightButton")
     if align_right is not None:
+        alignment_vertical_before = controller.selectedVertical
+        controller.setSelectedVertical(False)
         controller.setSelectedAlignment(0)
         _wait(80)
         _click_item(window, align_right)
         check("alignment button writes selected block", controller.selectedAlignment == 2, f"align={controller.selectedAlignment}")
+        controller.setSelectedVertical(alignment_vertical_before)
+        _wait(60)
     controller.selectBlockOnly(0)
     controller.clickBlock(1, True)
     controller.setSelectedAlignment(0)
@@ -2786,42 +3008,99 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"r0={controller._find_block(0).rich_text!r} r1={controller._find_block(1).rich_text!r}",
         )
 
-        # Right-panel popups expose real Bubble / Effects / Transform / History UI.
+        # Right-panel section popups expose real Bubble / History UI.
         controller.setTextEditMode(True)
         controller.selectBlockOnly(0)
         _wait(80)
-        rail_bubble = find_item(window, "railBubbleButton")
-        if rail_bubble is not None:
-            _click_item(window, rail_bubble)
+        bubble_rail = find_item(window, "sectionBubbleButton")
+        if bubble_rail is not None:
+            _click_item(window, bubble_rail)
             force_frame(window)
-            _wait(100)
-            bubble_panel = find_item(window, "bubblePanel")
+            _wait(120)
+            bubble_panel = find_item(window, "sectionPopupContent_bubble")
             bubble_fields_ok = (
                 bubble_panel is not None
-                and find_item(window, "bubbleEnabledCheck") is not None
-                and find_item(window, "bubbleFillField") is not None
-                and find_item(window, "bubbleShapeCombo") is not None
-                and find_item(window, "bubbleTailCheck") is not None
+                and find_item(window, "bubbleEnabledToggle") is not None
+                and find_item(window, "bubbleFillOpacityUnit") is not None
+                and find_item(window, "bubbleShapeRect") is not None
+                and find_item(window, "bubbleTailToggle") is not None
             )
-            close_button = find_item(window, "railPopupClose")
+            popup_header = find_item(window, "sectionPopupHeader_bubble")
+            popup_column = find_item(window, "sectionPopupColumn")
+            popup_drag_ok = False
+            popup_drag_detail = "missing-items"
+            if popup_header is not None and popup_column is not None:
+                header_scene = popup_header.mapToScene(
+                    QPointF(
+                        popup_header.property("width") / 2.0,
+                        popup_header.property("height") / 2.0,
+                    )
+                )
+                before_scene = popup_column.mapToScene(QPointF(0, 0))
+                hx, hy = round(header_scene.x()), round(header_scene.y())
+                QTest.mousePress(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(hx, hy),
+                )
+                QTest.mouseMove(window, QPoint(hx - 120, hy + 30))
+                _wait(50)
+                QTest.mouseRelease(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(hx - 120, hy + 30),
+                )
+                _wait(80)
+                after_scene = popup_column.mapToScene(QPointF(0, 0))
+                right_panel = find_item(window, "rightPanel")
+                overlay = find_item(window, "sectionPopupLayer")
+                panel_left = (
+                    right_panel.mapToScene(QPointF(0, 0)).x()
+                    if right_panel is not None else 0.0
+                )
+                overlay_left = (
+                    overlay.mapToScene(QPointF(0, 0)).x()
+                    if overlay is not None else 0.0
+                )
+                moved_dx = before_scene.x() - after_scene.x()
+                moved_dy = after_scene.y() - before_scene.y()
+                right_edge = after_scene.x() + float(popup_column.property("width"))
+                popup_drag_ok = (
+                    abs(moved_dx - 120.0) <= 2.0
+                    and abs(moved_dy - 30.0) <= 2.0
+                    and after_scene.x() >= overlay_left - 1.0
+                    and right_edge <= panel_left + 1.0
+                )
+                popup_drag_detail = (
+                    f"dx={moved_dx:.1f} dy={moved_dy:.1f} "
+                    f"right={right_edge:.1f} panel={panel_left:.1f}"
+                )
+            check(
+                "section popup column drags in canvas without covering right panel",
+                popup_drag_ok,
+                popup_drag_detail,
+            )
+            close_button = find_item(window, "sectionPopupClose_bubble")
             if close_button is not None:
                 _click_item(window, close_button)
             else:
-                _click_item(window, rail_bubble)
+                _click_item(window, bubble_rail)
             _wait(80)
-            rail_history = find_item(window, "railHistoryButton")
-            if rail_history is not None:
-                _click_item(window, rail_history)
+            history_rail = find_item(window, "sectionHistoryButton")
+            if history_rail is not None:
+                _click_item(window, history_rail)
                 force_frame(window)
-                _wait(100)
-                history_panel = find_item(window, "historyPanel")
+                _wait(120)
+                history_content = find_item(window, "sectionPopupContent_history")
                 history_list = find_item(window, "historyList")
-                history_ui_ok = history_panel is not None and history_list is not None
-                close_button = find_item(window, "railPopupClose")
+                history_ui_ok = history_content is not None and history_list is not None
+                close_button = find_item(window, "sectionPopupClose_history")
                 if close_button is not None:
                     _click_item(window, close_button)
                 else:
-                    _click_item(window, rail_history)
+                    _click_item(window, history_rail)
                 _wait(60)
             else:
                 history_ui_ok = False
@@ -3337,7 +3616,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.set_global_styles_path("")
         _wait(60)
 
-        # 18e. Soft Keyboard toggle opens/closes the symbol panel on editor focus
+        # 18e. Soft Keyboard toggle opens/closes the symbol section on editor focus
         #      (legacy source-only scope).
         pcfg.symbol_keyboard_source_only = True
         controller.setTextEditMode(True)
@@ -3348,27 +3627,25 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _wait(60)
         controller.setSoftKeyboardEnabled(True)
         _wait(80)
-        rail_popup = find_item(window, "railPopup")
-        symbol_closed_initially = rail_popup is None or not bool(rail_popup.property("opened"))
+        symbol_closed_initially = find_item(window, "symbolPanel") is None
         source_editor = find_item(window, "sourceTextEditor")
         translation_editor = find_item(window, "translationTextEditor")
         if translation_editor is not None:
             _click_item(window, translation_editor)
             _wait(100)
-        translation_no_popup = rail_popup is None or not bool(rail_popup.property("opened"))
+        translation_no_popup = find_item(window, "symbolPanel") is None
         if source_editor is not None:
             _click_item(window, source_editor)
             _wait(120)
         symbol_panel = find_item(window, "symbolPanel")
         soft_open_ok = (
-            rail_popup is not None
-            and bool(rail_popup.property("opened"))
+            find_item(window, "sectionPopup_symbol") is not None
             and symbol_panel is not None
             and symbol_panel.property("customChars") == controller.quickSymbolCustomChars
         )
         controller.setSoftKeyboardEnabled(False)
-        _wait(120)
-        soft_close_ok = rail_popup is not None and not bool(rail_popup.property("opened"))
+        _wait(160)
+        soft_close_ok = find_item(window, "sectionPopup_symbol") is None
         pcfg.symbol_keyboard_source_only = old_source_only
         check(
             "soft keyboard toggle drives symbol panel from source editor focus",
@@ -3822,7 +4099,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _wait(120)
         tcy_on = controller.selectedTcyEnabled
         tcy_markup = tcy_block.rich_text
-        tcy_checked = bool(tcy_button.property("checked")) if tcy_button is not None else False
+        tcy_checked = bool(tcy_button.property("selected")) if tcy_button is not None else False
         tcy_img_after = controller.block_text_image(0, 0)
 
         def _late_img_sum(image) -> int:
@@ -3892,8 +4169,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"count={auto_tcy_count} html={auto_tcy_html!r} undo={auto_tcy_undo}",
         )
 
-        # 19e. Soft keyboard: translation focus opens when source-only is off,
-        #      Backspace deletes at cursor, focus leaving the editor closes it.
+        # 19e. Soft keyboard: translation focus opens the symbol section when
+        #      source-only is off, Backspace deletes at cursor, outside clicks
+        #      keep the section open and its close button closes it.
         pcfg.symbol_keyboard_source_only = False
         controller.setSoftKeyboardEnabled(True)
         _wait(80)
@@ -3908,8 +4186,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _wait(140)
             translation_editor.setProperty("cursorPosition", 4)
             _wait(40)
-        rail_popup = find_item(window, "railPopup")
-        translation_open_ok = rail_popup is not None and bool(rail_popup.property("opened"))
+        translation_open_ok = (
+            find_item(window, "sectionPopup_symbol") is not None
+            and find_item(window, "symbolPanel") is not None
+        )
         backspace_key = find_item(window, "symbolBackspaceKey")
         if backspace_key is not None:
             _click_item(window, backspace_key)
@@ -3918,16 +4198,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
         after_backspace = controller.selectedTranslationText
         controller.undo()
         after_backspace_undo = controller.selectedTranslationText
-        # Clicking a non-focusable MouseArea also dismisses the soft keyboard.
-        # The first click outside may only dismiss the popup (CloseOnPressOutside
-        # consumes the press), so click the editor twice to reopen it.
-        if translation_editor is not None:
-            _click_item(window, translation_editor)
-            _wait(120)
-            if not bool(rail_popup.property("opened")):
-                _click_item(window, translation_editor)
-                _wait(140)
-        reopened_for_click_away = rail_popup is not None and bool(rail_popup.property("opened"))
+        # Clicking the canvas/block list is explicitly non-closing for the
+        # floating section column; only the close button / Esc / toggle close it.
         block_list = find_item(window, "blockListView")
         if block_list is not None:
             _click_qml(
@@ -3939,39 +4211,25 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 ),
             )
             _wait(160)
-        click_away_closed = rail_popup is not None and not bool(rail_popup.property("opened"))
-        # Focus leaving the editor to another focusable control closes popup.
-        if translation_editor is not None:
-            _click_item(window, translation_editor)
-            _wait(140)
-        leave_target = find_item(window, "fontSizeCombo")
-        if leave_target is not None:
-            _click_item(window, leave_target)
+        click_away_kept = find_item(window, "symbolPanel") is not None
+        close_btn = find_item(window, "sectionPopupClose_symbol")
+        if close_btn is not None:
+            _click_item(window, close_btn)
             _wait(160)
-        elif translation_editor is not None:
-            translation_editor.setProperty("focus", False)
-            _wait(160)
-        focus_close_ok = rail_popup is not None and not bool(rail_popup.property("opened"))
-        active_focus = window.activeFocusItem()
-        focus_name = active_focus.objectName() if active_focus is not None else ""
-        panel_root = find_item(window, "textPanelSkeleton")
-        panel_panel_key = panel_root.property("activeRailPanel") if panel_root is not None else ""
+        close_button_ok = find_item(window, "sectionPopup_symbol") is None
         controller.setSoftKeyboardEnabled(False)
         _wait(100)
         pcfg.symbol_keyboard_source_only = old_late_keyboard_source_only
         check(
-            "soft keyboard opens on translation focus, backspaces and closes on blur",
+            "soft keyboard opens on translation focus, backspaces and closes via close button",
             translation_open_ok
             and backspace_key is not None
             and after_backspace == "ABC"
             and after_backspace_undo == "ABCD"
-            and reopened_for_click_away
-            and click_away_closed
-            and focus_close_ok,
+            and click_away_kept
+            and close_button_ok,
             f"open={translation_open_ok} backspace={after_backspace!r} undo={after_backspace_undo!r} "
-            f"clickaway={reopened_for_click_away}/{click_away_closed} "
-            f"close={focus_close_ok} target={leave_target is not None} focus={focus_name!r} "
-            f"panel={panel_panel_key!r}",
+            f"clickaway_kept={click_away_kept} close={close_button_ok}",
         )
 
         # 19f. ConvertPanel multi-selection converts each block independently.
@@ -3987,7 +4245,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.selectBlockOnly(first_blk.bid)
         controller.clickBlock(second_blk.bid, True)
         _wait(80)
-        convert_rail = find_item(window, "railConvertButton")
+        convert_rail = find_item(window, "symbolConvertButton")
         if convert_rail is not None:
             _click_item(window, convert_rail)
             force_frame(window)
@@ -4005,11 +4263,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         controller.undo()
         convert_undo_ok = first_blk.translation == "ＡＢ" and second_blk.translation == "ＣＤ"
-        if rail_popup is not None:
-            close_btn = find_item(window, "railPopupClose")
-            if close_btn is not None:
-                _click_item(window, close_btn)
-                _wait(60)
+        close_btn = find_item(window, "sectionPopupClose_convert")
+        if close_btn is not None:
+            _click_item(window, close_btn)
+            _wait(120)
         check(
             "convert panel multi-select converts each block and undoes",
             convert_ok and convert_undo_ok,
@@ -4083,6 +4340,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         edit_block = controller.current_blocks()[0]
         controller.selectBlockOnly(edit_block.bid)
         controller.setSelectedTranslationText("你好，\n最近好吗？")
+        controller.setSelectedRichText("")
         controller.setSelectedSourceText("こんにちは、\n元気ですか？")
         controller.setSelectedVertical(False)
         force_frame(window)
@@ -4107,6 +4365,24 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and controller.selectedTranslationText != trans_before
             and "z" in str(controller.selectedTranslationText)
         )
+        typed_text = controller.selectedTranslationText
+        shortcut_undo_ok = False
+        shortcut_redo_ok = False
+        if trans_editor is not None:
+            _QTest.keyClick(window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            force_frame(window)
+            _wait(100)
+            shortcut_undo_ok = (
+                controller.selectedTranslationText == trans_before
+                and trans_editor.property("text") == trans_before
+            )
+            _QTest.keyClick(window, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+            force_frame(window)
+            _wait(100)
+            shortcut_redo_ok = (
+                controller.selectedTranslationText == typed_text
+                and trans_editor.property("text") == typed_text
+            )
         controller.undo()
         _wait(80)
         controller.selectBlockOnly(edit_block.bid)
@@ -4135,6 +4411,82 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"trans={trans_typed_ok} source={source_typed_ok} "
             f"text={controller.selectedTranslationText!r}",
         )
+        check(
+            "right-panel editor undo/redo routes through project history",
+            shortcut_undo_ok and shortcut_redo_ok,
+            f"undo={shortcut_undo_ok} redo={shortcut_redo_ok}",
+        )
+
+        # 19e'. Right-click inside a panel editor opens the upstream-style
+        # text-editing context menu (Undo/Redo/cut/copy/paste/delete/quick insert).
+        context_ok = False
+        context_detail = "no-editor"
+        controller.selectBlockOnly(edit_block.bid)
+        force_frame(window)
+        _wait(120)
+
+        def _find_editor(name, block_id):
+            queue = [window.contentItem()]
+            while queue:
+                item = queue.pop(0)
+                try:
+                    if (
+                        item.objectName() == name
+                        and int(item.property("blockId")) == int(block_id)
+                    ):
+                        return item
+                    queue.extend(item.childItems())
+                except Exception:
+                    continue
+            return None
+
+        live_trans_editor = _find_editor("translationTextEditor", edit_block.bid)
+        if live_trans_editor is not None:
+            c_pt = item_scene_center(live_trans_editor)
+            _QTest.mouseClick(
+                window,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(c_pt.x()), round(c_pt.y())),
+            )
+            force_frame(window)
+            _wait(140)
+            edit_menu = find_item(window, "textEditContextMenu")
+            opened = bool(edit_menu.property("opened")) if edit_menu is not None else False
+            quick_count = -1
+            if edit_menu is not None:
+                try:
+                    from PySide6.QtCore import QObject as _QObj
+
+                    quick = edit_menu.findChild(_QObj, "textEditContextQuickInsert")
+                    if quick is not None:
+                        quick_count = int(quick.property("count"))
+                except Exception:
+                    quick_count = -2
+            canvas_menu = find_item(window, "canvasContextMenu")
+            canvas_opened = (
+                bool(canvas_menu.property("opened")) if canvas_menu is not None else False
+            )
+            context_ok = (
+                opened
+                and quick_count > 0
+                and not canvas_opened
+                and bool(controller.quickSymbolCustomChars)
+            )
+            context_detail = (
+                f"pt={round(c_pt.x())},{round(c_pt.y())} opened={opened} "
+                f"quick={quick_count} canvas={canvas_opened} "
+                f"chars={controller.quickSymbolCustomChars!r}"
+            )
+            if opened or canvas_opened:
+                _QTest.keyClick(window, Qt.Key.Key_Escape)
+                force_frame(window)
+                _wait(80)
+        check(
+            "text editor context menu exposes edit actions and quick insert",
+            context_ok,
+            context_detail,
+        )
 
         # Double-click block on canvas -> inline editor, type, Esc closes.
         canvas_view = find_item(window, "canvasView")
@@ -4145,11 +4497,12 @@ def run_smoke(ctx: MainWindowContext) -> int:
         inline_detail = "no-canvas"
         if canvas_view is not None:
             edit_rect = controller.blockRect(edit_block.bid)
+            edit_style = controller.blockInlineEditData(edit_block.bid)
             zoom = float(canvas_view.property("zoom"))
             pan_x = float(canvas_view.property("panX"))
             pan_y = float(canvas_view.property("panY"))
-            mid_x = pan_x + (edit_rect[0] + edit_rect[2] / 2.0) * zoom
-            mid_y = pan_y + (edit_rect[1] + edit_rect[3] / 2.0) * zoom
+            mid_x = pan_x + (edit_rect[0] + edit_rect[2] * 0.25) * zoom
+            mid_y = pan_y + (edit_rect[1] + edit_rect[3] * 0.25) * zoom
             inline_point = canvas_view.mapToItem(
                 window.contentItem(), QPointF(mid_x, mid_y)
             )
@@ -4170,7 +4523,117 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 and bool(inline_editor.property("activeFocus"))
                 and inline_editor.property("text") == controller.selectedTranslationText
             )
+            inline_no_jump = False
+            if inline_open:
+                frame_color = inline_frame.property("color")
+                frame_alpha = (
+                    frame_color.alpha() if frame_color is not None
+                    and hasattr(frame_color, "alpha") else 255
+                )
+                frame_ok = (
+                    abs(float(inline_frame.property("x")) - (pan_x + edit_rect[0] * zoom)) < 0.6
+                    and abs(float(inline_frame.property("y")) - (pan_y + edit_rect[1] * zoom)) < 0.6
+                    and abs(float(inline_frame.property("width")) - edit_rect[2] * zoom) < 0.6
+                    and abs(float(inline_frame.property("height")) - edit_rect[3] * zoom) < 0.6
+                    and abs(float(inline_frame.property("rotation"))
+                            - float(edit_block.angle or 0.0)) < 0.1
+                    and frame_alpha == 0
+                )
+                style = canvas_view.property("inlineEditStyle") or {}
+                style_ok = (
+                    str(style.get("fontFamily", "")) == str(edit_style.get("fontFamily", ""))
+                    and abs(float(style.get("fontSize", 0.0))
+                            - float(edit_style.get("fontSize", 0.0))) < 1e-6
+                    and int(style.get("alignment", 0)) == int(edit_style.get("alignment", 0))
+                    and abs(float(style.get("angle", 0.0))
+                            - float(edit_style.get("angle", 0.0))) < 1e-6
+                )
+                cursor_pos = int(inline_editor.property("cursorPosition"))
+                cursor_ok = 0 <= cursor_pos <= len(controller.selectedTranslationText)
+                inline_no_jump = (
+                    controller.blockRect(edit_block.bid) == edit_rect
+                    and frame_ok
+                    and style_ok
+                    and cursor_ok
+                )
+            inline_menu_ok = False
+            inline_menu_detail = "not-open"
+            if inline_open:
+                i_pt = item_scene_center(inline_editor)
+                _QTest.mouseClick(
+                    window,
+                    Qt.MouseButton.RightButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(round(i_pt.x()), round(i_pt.y())),
+                )
+                force_frame(window)
+                _wait(120)
+                imenu = find_item(window, "inlineTextEditContextMenu")
+                iopened = (
+                    bool(imenu.property("opened")) if imenu is not None else False
+                )
+                iqcount = -1
+                if imenu is not None:
+                    try:
+                        from PySide6.QtCore import QObject as _QObj
+
+                        iq = imenu.findChild(_QObj, "textEditContextQuickInsert")
+                        if iq is not None:
+                            iqcount = int(iq.property("count"))
+                    except Exception:
+                        iqcount = -2
+                inline_menu_ok = iopened and iqcount > 0
+                inline_menu_detail = f"opened={iopened} quick={iqcount}"
+                if iopened:
+                    try:
+                        imenu.close()
+                    except Exception:
+                        _QTest.keyClick(window, Qt.Key.Key_Escape)
+                    force_frame(window)
+                    _wait(80)
+                    inline_menu_ok = inline_menu_ok and bool(
+                        inline_editor.property("activeFocus")
+                    )
+            check(
+                "inline editor context menu opens without leaving edit",
+                inline_menu_ok,
+                inline_menu_detail,
+            )
+            inline_click_ok = False
+            inline_click_detail = "not-open"
+            if inline_open:
+                cursor_before_click = int(inline_editor.property("cursorPosition"))
+                click_local = QPointF(
+                    float(inline_editor.property("width")) * 0.08,
+                    float(inline_editor.property("height")) * 0.12,
+                )
+                click_scene = inline_editor.mapToScene(click_local)
+                _QTest.mouseClick(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    QPoint(round(click_scene.x()), round(click_scene.y())),
+                )
+                force_frame(window)
+                _wait(100)
+                cursor_after_click = int(inline_editor.property("cursorPosition"))
+                inline_click_ok = (
+                    bool(inline_editor.property("activeFocus"))
+                    and cursor_after_click != cursor_before_click
+                    and controller.blockRect(edit_block.bid) == edit_rect
+                )
+                inline_click_detail = (
+                    f"before={cursor_before_click} after={cursor_after_click} "
+                    f"focus={bool(inline_editor.property('activeFocus'))}"
+                )
+            check(
+                "inline editor click moves caret without leaving edit",
+                inline_click_ok,
+                inline_click_detail,
+            )
             inline_typed = False
+            inline_undo_ok = False
+            inline_redo_ok = False
             if inline_open:
                 _QTest.keyClick(window, Qt.Key.Key_W)
                 force_frame(window)
@@ -4181,20 +4644,496 @@ def run_smoke(ctx: MainWindowContext) -> int:
                     and trans_editor is not None
                     and trans_editor.property("text") == controller.selectedTranslationText
                 )
+                if inline_typed:
+                    inline_typed_text = controller.selectedTranslationText
+                    _QTest.keyClick(
+                        window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier
+                    )
+                    force_frame(window)
+                    _wait(100)
+                    inline_undo_ok = (
+                        controller.selectedTranslationText == trans_before
+                        and inline_editor.property("text") == trans_before
+                    )
+                    _QTest.keyClick(
+                        window, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier
+                    )
+                    force_frame(window)
+                    _wait(100)
+                    inline_redo_ok = (
+                        controller.selectedTranslationText == inline_typed_text
+                        and inline_editor.property("text") == inline_typed_text
+                    )
                 _QTest.keyClick(window, Qt.Key.Key_Escape)
                 force_frame(window)
                 _wait(100)
+            inline_undo_editor_text = (
+                inline_editor.property("text") if inline_editor is not None else None
+            )
+            check(
+                "inline editor undo/redo keeps its live text in sync",
+                inline_undo_ok and inline_redo_ok,
+                f"undo={inline_undo_ok} redo={inline_redo_ok} "
+                f"text={controller.selectedTranslationText!r} "
+                f"editor={inline_undo_editor_text!r}",
+            )
             inline_closed = inline_frame is not None and not bool(
                 inline_frame.property("visible")
             )
             inline_ok = inline_open and inline_typed and inline_closed
-            inline_detail = f"open={inline_open} typed={inline_typed} closed={inline_closed}"
+            inline_text_val = (
+                inline_editor.property("text") if inline_editor is not None else None
+            )
+            panel_text_val = (
+                trans_editor.property("text") if trans_editor is not None else None
+            )
+            inline_focus_val = (
+                bool(inline_editor.property("activeFocus"))
+                if inline_editor is not None else None
+            )
+            inline_selected_val = (
+                inline_editor.property("selectedText")
+                if inline_editor is not None else None
+            )
+            inline_detail = (
+                f"open={inline_open} typed={inline_typed} closed={inline_closed} "
+                f"no_jump={inline_no_jump} text={controller.selectedTranslationText!r} "
+                f"editor={inline_text_val!r} panel={panel_text_val!r} "
+                f"focus={inline_focus_val} "
+                f"iid={canvas_view.property('inlineEditBlockId')} "
+                f"sel={inline_selected_val!r}"
+            )
+            check(
+                "double-click inline editing preserves block geometry and style",
+                inline_no_jump,
+                inline_detail,
+            )
             controller.undo()
             _wait(60)
         check(
             "double-click canvas block opens inline editor and updates text",
             inline_ok,
             inline_detail,
+        )
+
+        # 19e2. Rich-text edits keep untouched spans (upstream QTextDocument
+        #       behavior) instead of clearing rich_text.
+        rich_edit_ok = False
+        rich_edit_detail = "no-block"
+        rich_original_translation = edit_block.translation
+        rich_original_rich = edit_block.rich_text
+        try:
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedTranslationText("A12B")
+            controller.setSelectedRichText('<p style="font-weight:700;">A12B</p>')
+            controller.beginTextEdit(edit_block.bid, 1)
+            controller.setTextEditValue(edit_block.bid, 1, "AX12B")
+            controller.endTextEdit(edit_block.bid, 1)
+            kept = controller.selectedRichText
+            rich_edit_ok = (
+                controller.selectedTranslationText == "AX12B"
+                and "font-weight:700" in kept
+                and "AX12B" in kept
+            )
+            controller.undo()
+            rich_undo_ok = (
+                controller.selectedTranslationText == "A12B"
+                and "font-weight:700" in controller.selectedRichText
+            )
+            rich_edit_ok = rich_edit_ok and rich_undo_ok
+            # Inline editor displays the rich spans (RichText format) and
+            # syncs its plain text back without dropping formatting.
+            rich_inline_ok = False
+            if canvas_view is not None:
+                controller.selectBlockOnly(edit_block.bid)
+                controller.setSelectedTranslationText("A12B")
+                controller.setSelectedRichText(
+                    '<p style="font-weight:700; color:#ff0000;">A12B</p>'
+                )
+                force_frame(window)
+                _wait(100)
+                r_rect = controller.blockRect(edit_block.bid)
+                r_zoom = float(canvas_view.property("zoom"))
+                r_px = float(canvas_view.property("panX"))
+                r_py = float(canvas_view.property("panY"))
+                r_pt = canvas_view.mapToItem(
+                    window.contentItem(),
+                    QPointF(
+                        r_px + (r_rect[0] + r_rect[2] * 0.5) * r_zoom,
+                        r_py + (r_rect[1] + r_rect[3] * 0.5) * r_zoom,
+                    ),
+                )
+                _QTest.mouseDClick(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    r_pt.toPoint(),
+                )
+                force_frame(window)
+                _wait(160)
+                r_editor = find_item(window, "inlineTextEditor")
+                r_open = (
+                    r_editor is not None
+                    and bool(r_editor.property("activeFocus"))
+                    and bool(canvas_view.property("inlineEditRich"))
+                )
+                if r_open:
+                    r_editor.setProperty("cursorPosition", len("A12B"))
+                    force_frame(window)
+                    _wait(50)
+                    _QTest.keyClick(window, Qt.Key.Key_W)
+                    force_frame(window)
+                    _wait(130)
+                    r_after = controller.selectedTranslationText
+                    r_rich = controller.selectedRichText
+                    r_inline_ok = (
+                        r_after != "A12B"
+                        and "A12B" in r_after
+                        and "font-weight:700" in r_rich
+                        and "color:#ff0000" in r_rich
+                    )
+                    _QTest.keyClick(
+                        window, Qt.Key.Key_Z,
+                        Qt.KeyboardModifier.ControlModifier
+                    )
+                    force_frame(window)
+                    _wait(120)
+                    r_undo_ok = (
+                        controller.selectedTranslationText == "A12B"
+                        and "font-weight:700" in controller.selectedRichText
+                        and "color:#ff0000" in controller.selectedRichText
+                        and bool(canvas_view.property("inlineEditRich"))
+                        and bool(r_editor.property("activeFocus"))
+                    )
+                    _QTest.keyClick(
+                        window, Qt.Key.Key_Y,
+                        Qt.KeyboardModifier.ControlModifier
+                    )
+                    force_frame(window)
+                    _wait(120)
+                    r_redo_ok = (
+                        controller.selectedTranslationText == r_after
+                        and "color:#ff0000" in controller.selectedRichText
+                    )
+                    r_inline_ok = r_inline_ok and r_undo_ok and r_redo_ok
+                    rich_edit_detail_extra = (
+                        f" inline={r_inline_ok} undo={r_undo_ok} "
+                        f"redo={r_redo_ok} after={r_after!r}"
+                    )
+                    _QTest.keyClick(window, Qt.Key.Key_Escape)
+                    force_frame(window)
+                    _wait(90)
+                else:
+                    rich_edit_detail_extra = f" inline_open={r_open}"
+                rich_edit_ok = rich_edit_ok and r_inline_ok
+            else:
+                rich_edit_detail_extra = " inline=no-canvas"
+            rich_edit_detail = (
+                f"rich={kept!r} undo={rich_undo_ok} "
+                f"translation={controller.selectedTranslationText!r}"
+                f"{rich_edit_detail_extra}"
+            )
+        finally:
+            controller.setSelectedTranslationText(rich_original_translation)
+            if rich_original_rich:
+                controller.setSelectedRichText(rich_original_rich)
+            else:
+                controller.setSelectedRichText("")
+        check(
+            "editing text preserves rich-text spans and undo restores them",
+            rich_edit_ok,
+            rich_edit_detail,
+        )
+
+        # 19e3. Vertical blocks edit in place without flipping to horizontal:
+        #       renderer texture stays visible and caret/click map to cells.
+        vertical_ok = False
+        vertical_detail = "no-canvas"
+        vertical_original = (
+            bool(edit_block.vertical),
+            edit_block.translation,
+            edit_block.rich_text,
+            float(edit_block.angle or 0.0),
+        )
+        if canvas_view is not None:
+            try:
+                controller.selectBlockOnly(edit_block.bid)
+                controller.setSelectedVertical(True)
+                controller.setSelectedTranslationText("あいうえお")
+                controller.setSelectedRichText("")
+                force_frame(window)
+                _wait(120)
+                vrect = controller.blockRect(edit_block.bid)
+                vcells = controller.blockEditCells(edit_block.bid)
+                v_angle = float(edit_block.angle or 0.0)
+                vzoom = float(canvas_view.property("zoom"))
+                vpan_x = float(canvas_view.property("panX"))
+                vpan_y = float(canvas_view.property("panY"))
+
+                def _vertical_screen_point(logical_x, logical_y):
+                    px = vrect[0] + logical_x
+                    py = vrect[1] + logical_y
+                    cx = vrect[0] + vrect[2] / 2.0
+                    cy = vrect[1] + vrect[3] / 2.0
+                    rad = math.radians(v_angle)
+                    dx = px - cx
+                    dy = py - cy
+                    rx = cx + dx * math.cos(rad) - dy * math.sin(rad)
+                    ry = cy + dx * math.sin(rad) + dy * math.cos(rad)
+                    local = QPointF(
+                        vpan_x + rx * vzoom, vpan_y + ry * vzoom
+                    )
+                    return canvas_view.mapToItem(
+                        window.contentItem(), local
+                    ).toPoint()
+
+                open_pt = _vertical_screen_point(
+                    vcells[0][2] + vcells[0][4] * 0.5 if vcells else 10,
+                    vcells[0][3] + vcells[0][5] * 0.5 if vcells else 10,
+                )
+                _QTest.mouseDClick(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    open_pt,
+                )
+                force_frame(window)
+                _wait(160)
+                v_frame = find_item(window, "inlineTextEditFrame")
+                v_editor = find_item(window, "inlineTextEditor")
+                v_caret = find_item(window, "inlineVerticalCaret")
+                v_image = find_item(
+                    window, f"blockTextImage_{edit_block.bid}"
+                )
+                v_open = (
+                    v_frame is not None
+                    and bool(v_frame.property("visible"))
+                    and v_editor is not None
+                    and bool(v_editor.property("activeFocus"))
+                    and bool(canvas_view.property("inlineEditVertical"))
+                    and float(v_editor.property("opacity")) == 0.0
+                    and v_caret is not None
+                    and bool(v_caret.property("visible"))
+                    and float(v_caret.property("width")) > 0
+                    and v_image is not None
+                    and bool(v_image.property("visible"))
+                )
+                v_click_ok = False
+                v_arrow_ok = False
+                v_type_ok = False
+                v_ime_ok = False
+                v_click_pos = -1
+                v_down_pos = -1
+                v_up_pos = -1
+                if v_open and len(vcells) >= 3:
+                    target_cell = vcells[2]
+                    click_pt = _vertical_screen_point(
+                        target_cell[2] + target_cell[4] * 0.5,
+                        target_cell[3] + target_cell[5] * 0.2,
+                    )
+                    _QTest.mouseClick(
+                        window,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                        click_pt,
+                    )
+                    force_frame(window)
+                    _wait(90)
+                    v_click_pos = int(v_editor.property("cursorPosition"))
+                    v_click_ok = (
+                        v_click_pos == int(target_cell[0])
+                        and bool(v_editor.property("activeFocus"))
+                        and controller.blockRect(edit_block.bid) == vrect
+                    )
+                    _QTest.keyClick(window, Qt.Key.Key_Down)
+                    force_frame(window)
+                    _wait(50)
+                    v_down_pos = int(v_editor.property("cursorPosition"))
+                    _QTest.keyClick(window, Qt.Key.Key_Up)
+                    force_frame(window)
+                    _wait(50)
+                    v_up_pos = int(v_editor.property("cursorPosition"))
+                    v_arrow_ok = (
+                        v_down_pos == v_click_pos + 1
+                        and v_up_pos == v_click_pos
+                    )
+                    _QTest.keyClick(window, Qt.Key.Key_W)
+                    force_frame(window)
+                    _wait(130)
+                    v_after = str(controller.selectedTranslationText)
+                    v_cells_after = controller.blockEditCells(edit_block.bid)
+                    v_type_ok = (
+                        v_after == "あいwうえお"
+                        and str(v_editor.property("text")) == v_after
+                        and len(v_cells_after) == len(vcells) + 1
+                        and controller.blockRect(edit_block.bid) == vrect
+                    )
+                    # IME preedit participates in the real vertical layout
+                    # through a transient preview, then commit persists it.
+                    preedit_ev = QInputMethodEvent("にほん", [])
+                    QGuiApplication.sendEvent(window, preedit_ev)
+                    force_frame(window)
+                    _wait(130)
+                    v_preview = getattr(
+                        edit_block, "_edit_preview_text", None
+                    )
+                    v_preview_ok = (
+                        str(v_editor.property("preeditText")) == "にほん"
+                        and str(v_preview) == "あいwにほんうえお"
+                        and len(controller.blockEditCells(edit_block.bid))
+                        == len(vcells) + 4
+                    )
+                    commit_ev = QInputMethodEvent("", [])
+                    commit_ev.setCommitString("日本")
+                    QGuiApplication.sendEvent(window, commit_ev)
+                    force_frame(window)
+                    _wait(160)
+                    v_committed = str(controller.selectedTranslationText)
+                    v_ime_ok = (
+                        v_preview_ok
+                        and v_committed == "あいw日本うえお"
+                        and str(v_editor.property("text")) == v_committed
+                        and getattr(edit_block, "_edit_preview_text", None)
+                        is None
+                        and len(controller.blockEditCells(edit_block.bid))
+                        == len(vcells) + 3
+                    )
+                    _QTest.keyClick(window, Qt.Key.Key_Escape)
+                    force_frame(window)
+                    _wait(90)
+                vertical_ok = (
+                    v_open and v_click_ok and v_arrow_ok and v_type_ok
+                    and v_ime_ok
+                    and v_frame is not None
+                    and not bool(v_frame.property("visible"))
+                )
+                vertical_detail = (
+                    f"open={v_open} cells={len(vcells)} "
+                    f"click={v_click_ok}@{v_click_pos} "
+                    f"arrow={v_arrow_ok}/{v_down_pos}/{v_up_pos} "
+                    f"type={v_type_ok} ime={v_ime_ok} "
+                    f"text={controller.selectedTranslationText!r}"
+                )
+            finally:
+                old_vertical, old_trans, old_rich, old_angle = vertical_original
+                controller.selectBlockOnly(edit_block.bid)
+                controller.setSelectedVertical(old_vertical)
+                controller.setSelectedTranslationText(old_trans)
+                if old_rich:
+                    controller.setSelectedRichText(old_rich)
+                else:
+                    controller.setSelectedRichText("")
+                if abs(float(edit_block.angle or 0.0) - old_angle) > 1e-6:
+                    controller.setBlockAngle(edit_block.bid, old_angle)
+        check(
+            "vertical block edits in place with texture, caret, click and arrows",
+            vertical_ok,
+            vertical_detail,
+        )
+
+        # 19e4. Multi-column vertical arrow navigation keeps the preferred row
+        #       when moving across adjacent columns.
+        vmulti_ok = False
+        vmulti_detail = "no-canvas"
+        if canvas_view is not None:
+            vmulti_original = (
+                bool(edit_block.vertical),
+                edit_block.translation,
+                edit_block.rich_text,
+            )
+            try:
+                controller.selectBlockOnly(edit_block.bid)
+                controller.setSelectedVertical(True)
+                controller.setSelectedRichText("")
+                controller.setSelectedTranslationText("あ" * 60)
+                force_frame(window)
+                _wait(130)
+                mrect = controller.blockRect(edit_block.bid)
+                mcells = controller.blockEditCells(edit_block.bid)
+                m_angle = float(edit_block.angle or 0.0)
+                mzoom = float(canvas_view.property("zoom"))
+                mpan_x = float(canvas_view.property("panX"))
+                mpan_y = float(canvas_view.property("panY"))
+
+                def _multi_screen_point(logical_x, logical_y):
+                    px = mrect[0] + logical_x
+                    py = mrect[1] + logical_y
+                    cx = mrect[0] + mrect[2] / 2.0
+                    cy = mrect[1] + mrect[3] / 2.0
+                    rad = math.radians(m_angle)
+                    dx = px - cx
+                    dy = py - cy
+                    rx = cx + dx * math.cos(rad) - dy * math.sin(rad)
+                    ry = cy + dx * math.sin(rad) + dy * math.cos(rad)
+                    local = QPointF(
+                        mpan_x + rx * mzoom, mpan_y + ry * mzoom
+                    )
+                    return canvas_view.mapToItem(
+                        window.contentItem(), local
+                    ).toPoint()
+
+                column_centers = sorted({
+                    round(float(cell[2]) + float(cell[4]) / 2.0, 1)
+                    for cell in mcells
+                })
+                if len(column_centers) >= 2 and mcells:
+                    first = mcells[0]
+                    _QTest.mouseDClick(
+                        window,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                        _multi_screen_point(
+                            first[2] + first[4] * 0.5,
+                            first[3] + first[5] * 0.2,
+                        ),
+                    )
+                    force_frame(window)
+                    _wait(150)
+                    m_editor = find_item(window, "inlineTextEditor")
+                    m_open = (
+                        m_editor is not None
+                        and bool(m_editor.property("activeFocus"))
+                        and bool(canvas_view.property("inlineEditVertical"))
+                        and len(mcells) == 60
+                    )
+                    m_left = -1
+                    m_right = -1
+                    if m_open:
+                        _QTest.keyClick(window, Qt.Key.Key_Left)
+                        force_frame(window)
+                        _wait(60)
+                        m_left = int(m_editor.property("cursorPosition"))
+                        _QTest.keyClick(window, Qt.Key.Key_Right)
+                        force_frame(window)
+                        _wait(60)
+                        m_right = int(m_editor.property("cursorPosition"))
+                        _QTest.keyClick(window, Qt.Key.Key_Escape)
+                        force_frame(window)
+                        _wait(60)
+                    vmulti_ok = (
+                        m_open
+                        and m_left > 0
+                        and m_right == int(first[0])
+                    )
+                    vmulti_detail = (
+                        f"open={m_open} cols={len(column_centers)} "
+                        f"left={m_left} right={m_right}"
+                    )
+                else:
+                    vmulti_detail = f"cols={len(column_centers)} cells={len(mcells)}"
+            finally:
+                old_vertical, old_trans, old_rich = vmulti_original
+                controller.selectBlockOnly(edit_block.bid)
+                controller.setSelectedVertical(old_vertical)
+                controller.setSelectedTranslationText(old_trans)
+                if old_rich:
+                    controller.setSelectedRichText(old_rich)
+                else:
+                    controller.setSelectedRichText("")
+        check(
+            "vertical multi-column arrows move across columns at the same row",
+            vmulti_ok,
+            vmulti_detail,
         )
 
         # 19f'. Right panel selection/list contracts: ctrl toggle, shift range,
@@ -4303,18 +5242,167 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setDrawingTool("inpaint")
         controller.setBrushSize(24)
         controller.setBrushShape("circle")
+        controller.setRepairModel("lama_large_512px")
         controller.setAutoInpaintEnabled(True)
+        # Unified repair panel wiring: selection buttons switch tools in place,
+        # auto option is shown only for low-cost models, start/clear disabled
+        # without a selection.
+        force_frame(window)
+        _wait(30)
+        repair_panel = find_item(window, "repairPanel")
+        rect_section_btn = find_item(window, "drawingRectButton")
+        wand_section_btn = find_item(window, "drawingWandButton")
+        brush_section_btn = find_item(window, "drawingInpaintButton")
+        hand_section_btn = find_item(window, "drawingHandButton")
+        ui_sections = all(
+            item is not None
+            for item in (
+                repair_panel, rect_section_btn, wand_section_btn,
+                brush_section_btn, hand_section_btn,
+            )
+        )
+        ui_rect = False
+        ui_wand = False
+        ui_brush = False
+        ui_hand = False
+        rect_controls = False
+        wand_controls = False
+        brush_controls = False
+        if ui_sections:
+            _click_item(window, rect_section_btn)
+            force_frame(window)
+            _wait(20)
+            ui_rect = controller.drawingTool == "rect"
+            rect_controls = (
+                bool(find_item(window, "rectDilateSlider").property("visible"))
+                and not bool(find_item(window, "wandToleranceSlider").property("visible"))
+                and not bool(find_item(window, "brushSizeSlider").property("visible"))
+            )
+            _click_item(window, wand_section_btn)
+            force_frame(window)
+            _wait(20)
+            ui_wand = (
+                controller.drawingTool == "inpaint"
+                and controller.repairSelectionMode == "wand"
+                and controller.brushShape == "magicwand"
+            )
+            wand_controls = (
+                bool(find_item(window, "wandToleranceSlider").property("visible"))
+                and not bool(find_item(window, "rectDilateSlider").property("visible"))
+                and not bool(find_item(window, "brushSizeSlider").property("visible"))
+            )
+            _click_item(window, brush_section_btn)
+            force_frame(window)
+            _wait(20)
+            ui_brush = (
+                controller.drawingTool == "inpaint"
+                and controller.repairSelectionMode == "brush"
+                and controller.brushShape == "circle"
+            )
+            brush_controls = (
+                bool(find_item(window, "brushSizeSlider").property("visible"))
+                and bool(find_item(window, "brushShapeCombo").property("visible"))
+                and not bool(find_item(window, "wandToleranceSlider").property("visible"))
+            )
+            _click_item(window, hand_section_btn)
+            ui_hand = controller.drawingTool == "hand"
+        controller.setDrawingTool("inpaint")
+        controller.setBrushShape("circle")
+        force_frame(window)
+        _wait(20)
+        auto_check = find_item(window, "repairAutoCheck")
+        start_btn = find_item(window, "startRepairButton")
+        clear_btn = find_item(window, "clearRepairButton")
+        qwen_available = "qwen-image-2-1-turbo" in list(
+            controller.repairModelOptions()
+        )
+        qwen_controls = True
+        if qwen_available:
+            controller.setRepairModel("qwen-image-2-1-turbo")
+            force_frame(window)
+            _wait(20)
+            qwen_controls = bool(
+                find_item(window, "qwenAreaRatioSlider").property("visible")
+            ) and not bool(
+                find_item(window, "aiProfileCombo").property("visible")
+            )
+            controller.setRepairModel("lama_large_512px")
+            force_frame(window)
+            _wait(20)
+        ui_wired = (
+            ui_sections
+            and ui_rect
+            and ui_wand
+            and ui_brush
+            and ui_hand
+            and rect_controls
+            and wand_controls
+            and brush_controls
+            and qwen_controls
+            and auto_check is not None
+            and bool(auto_check.property("visible"))
+            and not bool(auto_check.property("checked"))
+            and start_btn is not None
+            and not bool(start_btn.property("enabled"))
+            and clear_btn is not None
+            and not bool(clear_btn.property("enabled"))
+            and find_item(window, "editInPhotoshopButton") is not None
+            and find_item(window, "refreshFromPhotoshopButton") is not None
+            and find_item(window, "repairModelCombo") is not None
+        )
+        check(
+            "repair panel switches selection tools, params and gates auto/start controls",
+            ui_wired,
+            f"panel={repair_panel is not None} sections={ui_sections} "
+            f"rect={ui_rect} wand={ui_wand} brush={ui_brush} hand={ui_hand} "
+            f"params={rect_controls}/{wand_controls}/{brush_controls} "
+            f"qwen={qwen_controls}({qwen_available}) "
+            f"auto={auto_check is not None} "
+            f"auto_visible={auto_check.property('visible') if auto_check is not None else None} "
+            f"auto_checked={auto_check.property('checked') if auto_check is not None else None} "
+            f"start_enabled={start_btn.property('enabled') if start_btn is not None else None} "
+            f"clear_enabled={clear_btn.property('enabled') if clear_btn is not None else None}",
+        )
+        # Low-cost models remember auto-repair per model; default is manual.
+        controller.setRepairAutoEnabled(True)
+        lama_mem = controller.repairAutoEnabled and (
+            "lama_large_512px" in list(pcfg.drawpanel.auto_inpaint_models)
+        )
+        controller.setRepairModel("patchmatch")
+        patch_off = not controller.repairAutoEnabled
+        controller.setRepairAutoEnabled(True)
+        patch_on = controller.repairAutoEnabled
+        controller.setRepairModel("lama_large_512px")
+        lama_still_on = controller.repairAutoEnabled
+        controller.setRepairAutoEnabled(False)
+        check(
+            "low-cost repair auto choice is remembered per model",
+            lama_mem and patch_off and patch_on and lama_still_on
+            and not controller.repairAutoEnabled,
+            f"lama_mem={lama_mem} patch_off={patch_off} patch_on={patch_on} "
+            f"lama_still_on={lama_still_on} off={controller.repairAutoEnabled}",
+        )
+        auto_default_off = (
+            controller.repairAutoAvailable and not controller.repairAutoEnabled
+        )
         ip_initial_base = controller._pages[0].base_path
         hold_bridge = _InpaintHoldBridge()
         controller.setInpaintBridge(hold_bridge)
         painted = controller.paintMaskStroke([[60, 60], [100, 100]], 24, False, "circle")
         history_after_paint = controller.historyCount
-        dispatched = controller.finishMaskPaint(False, False)
+        auto_dispatched = controller.finishMaskPaint(False, False)
+        no_auto_jobs = len(hold_bridge.jobs) == 0
+        dispatched = controller.inpaintCurrentMask()
+        _wait(40)
+        hold_bridge.stageChanged.emit("inferring")
         _wait(40)
         force_frame(window)
         _wait(20)
         busy_during = controller.inpaintBusy
+        stage_during = controller.inpaintStage
+        elapsed_during = controller.inpaintElapsedSeconds
         banner = find_item(window, "inpaintBusyBanner")
+        canvas_cancel = find_item(window, "canvasCancelInpaintButton")
         busy_label = find_item(window, "inpaintBusyLabel")
         job = hold_bridge.jobs[-1] if hold_bridge.jobs else {}
         mask_png = _b64.b64decode(str(job.get("mask_png_b64") or ""))
@@ -4322,10 +5410,15 @@ def run_smoke(ctx: MainWindowContext) -> int:
         mask_loaded = bool(mask_preview.loadFromData(mask_png, "PNG"))
         rect = [int(v) for v in (job.get("rect") or [])]
         check(
-            "brush stroke dispatches inpaint worker with crop mask and busy UI",
-            painted
+            "manual Start dispatches repair; default has no auto repair and shows busy stage",
+            auto_default_off
+            and not auto_dispatched
+            and no_auto_jobs
+            and painted
             and dispatched
             and busy_during
+            and stage_during == "inferring"
+            and elapsed_during >= 0
             and len(hold_bridge.jobs) == 1
             and job.get("base_image_path") == ip_initial_base
             and len(rect) == 4
@@ -4336,11 +5429,15 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and job.get("mode") == "brush"
             and banner is not None
             and bool(banner.property("visible"))
+            and canvas_cancel is not None
             and busy_label is not None
             and bool(busy_label.property("visible")),
+            f"auto_off={auto_default_off} auto_dispatched={auto_dispatched} "
             f"painted={painted} dispatched={dispatched} busy={busy_during} "
+            f"stage={stage_during} elapsed={elapsed_during} "
             f"jobs={len(hold_bridge.jobs)} rect={rect} mask={mask_loaded} "
-            f"banner={banner is not None}",
+            f"banner={banner is not None} cancel={canvas_cancel is not None} "
+            f"status={controller.statusMessage!r}",
         )
         rect_w = rect[2] - rect[0] if len(rect) == 4 else 1
         rect_h = rect[3] - rect[1] if len(rect) == 4 else 1
@@ -4368,25 +5465,25 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         top_history = controller.historyEntries[-1] if controller.historyEntries else {}
         check(
-            "inpaint result writes inpainted layer and combines mask+image undo",
+            "inpaint result writes inpainted layer and appends one inpaint undo",
             not controller.inpaintBusy
             and finish_status_ok
             and ip_base == ip_proj / "inpainted" / "page_001.png"
             and ip_px is not None
             and (ip_px.red(), ip_px.green(), ip_px.blue()) == (210, 20, 20)
             and ip_mask_px == 255
-            and controller.historyCount == history_after_paint
+            and controller.historyCount == history_after_paint + 1
             and top_history.get("label") == QCoreApplication.translate("UndoCommand", "Inpaint"),
             f"busy={controller.inpaintBusy} status={controller.statusMessage!r} "
             f"base={ip_base} px={ip_px.getRgb() if ip_px is not None else None} "
-            f"mask={ip_mask_px} hist={controller.historyCount}/{history_after_paint} "
+            f"mask={ip_mask_px} hist={controller.historyCount}/{history_after_paint + 1} "
             f"label={top_history.get('label')!r}",
         )
         controller.undo()
         _wait(40)
         undo_ok = (
             controller._pages[0].base_path == ip_initial_base
-            and controller.maskPixelValue(cx, cy) == 0
+            and controller.maskPixelValue(cx, cy) == 255
         )
         controller.redo()
         _wait(40)
@@ -4397,9 +5494,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and (redo_px.red(), redo_px.green(), redo_px.blue()) == (210, 20, 20)
         )
         check(
-            "interactive inpaint undo/redo restores image and mask together",
+            "manual inpaint undo keeps mask selection and redo restores result",
             undo_ok and redo_ok,
-            f"undo={undo_ok} redo={redo_ok}",
+            f"undo={undo_ok} redo={redo_ok} "
+            f"mask={controller.maskPixelValue(cx, cy)}",
         )
         saved_ok = controller.saveProject()
         saved_entries = controller.historyEntries
@@ -4417,26 +5515,106 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setDrawingTool("inpaint")
         controller.paintMaskStroke([[180, 60], [205, 85]], 20, False, "circle")
         fail_history = controller.historyCount
-        fail_dispatched = controller.finishMaskPaint(False, False)
+        fail_auto = controller.finishMaskPaint(False, False)
+        fail_dispatched = controller.inpaintCurrentMask()
         hold_bridge.finish(False, {}, "boom")
         _wait(60)
         fail_status = controller.statusMessage
         check(
-            "failed interactive inpaint clears busy, rolls back mask and reports error",
-            fail_dispatched
+            "failed interactive inpaint clears busy, keeps mask and reports error",
+            not fail_auto
+            and fail_dispatched
             and not controller.inpaintBusy
             and fail_status.startswith(
                 QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
             )
-            and controller.maskPixelValue(192, 72) == 0
-            and controller.historyCount == fail_history - 1,
-            f"dispatched={fail_dispatched} busy={controller.inpaintBusy} "
+            and controller.maskPixelValue(192, 72) == 255
+            and controller.historyCount == fail_history,
+            f"auto={fail_auto} dispatched={fail_dispatched} busy={controller.inpaintBusy} "
             f"status={fail_status!r} mask={controller.maskPixelValue(192, 72)} "
             f"hist={controller.historyCount}/{fail_history}",
         )
+        # Expensive/cloud models never offer auto repair and stage confirmation.
+        controller.clearRepairSelection()
+        controller.setDrawingTool("inpaint")
+        controller.setRepairModel("LLMInpaint")
+        force_frame(window)
+        _wait(20)
+        auto_check_llm = find_item(window, "repairAutoCheck")
+        auto_hidden_llm = (
+            auto_check_llm is not None
+            and not bool(auto_check_llm.property("visible"))
+        )
+        llm_controls = all(
+            find_item(window, name) is not None
+            and bool(find_item(window, name).property("visible"))
+            for name in (
+                "aiProfileCombo",
+                "aiImageModelCombo",
+                "aiCropRatioCombo",
+                "aiCropModeCheck",
+            )
+        )
+        llm_no_auto = not controller.repairAutoAvailable
+        controller.setRepairAutoEnabled(True)
+        llm_auto_stays_off = not controller.repairAutoEnabled
+        controller.setBrushSize(20)
+        controller.paintMaskStroke([[120, 300], [150, 330]], 20, False, "circle")
+        llm_finish = controller.finishMaskPaint(False, False)
+        llm_jobs_before = len(hold_bridge.jobs)
+        llm_start = controller.inpaintCurrentMask()
+        force_frame(window)
+        _wait(30)
+        confirm_box = find_item(window, "inpaintConfirmBox")
+        confirm_ui = confirm_box is not None and bool(confirm_box.property("visible"))
+        confirm_pending = controller.inpaintConfirmPending
+        confirm_model = controller.inpaintConfirmModel
+        confirm_reason = controller.inpaintConfirmReason
+        no_dispatch_before_confirm = len(hold_bridge.jobs) == llm_jobs_before
+        confirm_button = find_item(window, "confirmRepairButton")
+        if confirm_button is not None:
+            _click_item(window, confirm_button)
+        else:
+            controller.confirmInpaint()
+        _wait(40)
+        confirm_ok = len(hold_bridge.jobs) == llm_jobs_before + 1
+        llm_job = hold_bridge.jobs[-1] if hold_bridge.jobs else {}
+        llm_busy = controller.inpaintBusy and controller.repairModel == "LLMInpaint"
+        llm_cancelled = controller.cancelInpaint()
+        _wait(40)
+        check(
+            "expensive repair requires confirmation and dispatches the chosen model",
+            llm_no_auto
+            and llm_auto_stays_off
+            and auto_hidden_llm
+            and llm_controls
+            and not llm_finish
+            and llm_start
+            and confirm_pending
+            and confirm_ui
+            and confirm_model == "LLMInpaint"
+            and confirm_reason == "model"
+            and no_dispatch_before_confirm
+            and confirm_ok
+            and llm_job.get("inpainter") == "LLMInpaint"
+            and llm_busy
+            and llm_cancelled
+            and not controller.inpaintConfirmPending
+            and not controller.inpaintBusy
+            and controller.statusMessage
+            == QCoreApplication.translate("DrawingPanel", "Repair cancelled"),
+            f"no_auto={llm_no_auto}/{llm_auto_stays_off} auto_hidden={auto_hidden_llm} "
+            f"llm_controls={llm_controls} finish={llm_finish} "
+            f"start={llm_start} pending={confirm_pending} ui={confirm_ui} "
+            f"model={confirm_model!r} reason={confirm_reason!r} "
+            f"before={no_dispatch_before_confirm} ok={confirm_ok} "
+            f"job={llm_job.get('inpainter')!r} busy={llm_busy} cancel={llm_cancelled} "
+            f"status={controller.statusMessage!r}",
+        )
+        controller.setRepairModel("lama_large_512px")
         # 19h-2. Rectangle local repair keeps worker context out of the writeback
-        #       and undo regions; the selection is consumed once and stale page
-        #       results are discarded.
+        #       and undo regions; the selection is consumed once and manual
+        #       retry/selection are locked while the worker runs.
         rect_bridge = _InpaintHoldBridge()
         controller.setInpaintBridge(rect_bridge)
         controller.setDrawingTool("rect")
@@ -4531,6 +5709,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"redo_mask={rect_redo_mask}",
         )
         controller.setRectAutoInpaint(False)
+        controller.clearRepairSelection()
         controller.paintMaskRect(500.0, 800.0, 560.0, 860.0, False)
         stale_jobs_before = len(rect_bridge.jobs)
         stale_auto = controller.finishMaskPaint(False, True)
@@ -4541,45 +5720,66 @@ def run_smoke(ctx: MainWindowContext) -> int:
         stale_history = controller.historyCount
         stale_base_path = Path(controller._pages[0].base_path)
         stale_before_bytes = stale_base_path.read_bytes()
+        stale_page_before = controller.currentPageIndex
         controller.selectPage(1)
         _wait(40)
-        stale_buf = _io.BytesIO()
-        _PILImage.new(
-            "RGB",
-            (
-                max(1, (stale_sel[2] - stale_sel[0]) if len(stale_sel) == 4 else 1),
-                max(1, (stale_sel[3] - stale_sel[1]) if len(stale_sel) == 4 else 1),
-            ),
-            (200, 30, 200),
-        ).save(stale_buf, format="PNG")
-        rect_bridge.finish(
-            True,
-            {
-                "rect": stale_sel,
-                "crop_png_b64": _b64.b64encode(stale_buf.getvalue()).decode("ascii"),
-            },
+        page_blocked = controller.currentPageIndex == stale_page_before
+        blocked_status = controller.statusMessage == QCoreApplication.translate(
+            "DrawingPanel",
+            "A repair is still in progress. Please cancel it first.",
         )
-        _wait(80)
-        stale_status = controller.statusMessage
-        controller.selectPage(0)
+        locked_model = controller.repairModel
+        controller.setDrawingTool("pen")
+        controller.setRepairModel("LLMInpaint")
+        controller.setPaintMode(False)
+        controls_locked = (
+            controller.drawingTool == "rect"
+            and controller.repairModel == locked_model
+            and controller.paintMode
+        )
+        force_frame(window)
+        _wait(20)
+        cancel_button = find_item(window, "canvasCancelInpaintButton")
+        if cancel_button is not None:
+            _click_item(window, cancel_button)
+        else:
+            controller.cancelInpaint()
         _wait(40)
+        cancelled = not controller.inpaintBusy
+        cancel_status = controller.statusMessage == QCoreApplication.translate(
+            "DrawingPanel", "Repair cancelled"
+        )
+        controller.selectPage(1)
+        _wait(40)
+        page_switch_after_cancel = controller.currentPageIndex == 1
+        controller.selectPage(0)
+        _wait(30)
         check(
-            "manual rect selection consumes once and rejects stale page result",
+            "manual rect selection locks page/tools while running and cancel keeps mask",
             not stale_auto
             and stale_dispatched
             and not stale_repeat
             and len(rect_bridge.jobs) == stale_jobs_before + 1
             and stale_sel == [500, 800, 560, 860]
+            and page_blocked
+            and blocked_status
+            and controls_locked
+            and cancelled
+            and cancel_status
             and not controller.inpaintBusy
-            and stale_status.startswith(
-                QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
-            )
-            and controller.historyCount == stale_history - 1
-            and stale_base_path.read_bytes() == stale_before_bytes,
+            and controller.maskPixelValue(530, 830) == 255
+            and controller.historyCount == stale_history
+            and stale_base_path.read_bytes() == stale_before_bytes
+            and page_switch_after_cancel,
             f"auto={stale_auto} dispatched={stale_dispatched} repeat={stale_repeat} "
             f"jobs={len(rect_bridge.jobs)}/{stale_jobs_before + 1} rect={stale_sel} "
-            f"busy={controller.inpaintBusy} status={stale_status!r} "
-            f"hist={controller.historyCount}/{stale_history}",
+            f"page_blocked={page_blocked} block_status={blocked_status} "
+            f"controls_locked={controls_locked} cancelled={cancelled} "
+            f"cancel_status={cancel_status} busy={controller.inpaintBusy} "
+            f"mask={controller.maskPixelValue(530, 830)} "
+            f"hist={controller.historyCount}/{stale_history} "
+            f"bytes_same={stale_base_path.read_bytes() == stale_before_bytes} "
+            f"page_after_cancel={page_switch_after_cancel}",
         )
         # 19i. Restored drawing tools: pen / shape-fill drawing layer and
         #      magic wand (legacy-trimmed upstream features).
@@ -4698,6 +5898,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setTextEditMode(False)
         controller.setPaintMode(True)
         controller.setDrawingTool("inpaint")
+        controller.setRepairModel("lama_large_512px")
+        controller.setRepairAutoEnabled(True)
+        controller.setAutoInpaintEnabled(True)
         controller.setBrushShape("magicwand")
         controller.setWandTolerance(0)
         controller.setWandRange(0)
@@ -4705,6 +5908,11 @@ def run_smoke(ctx: MainWindowContext) -> int:
         wand_bridge = _InpaintHoldBridge()
         controller.setInpaintBridge(wand_bridge)
         wand_clicked = controller.magicWandClick(20, 20, False)
+        _wait(40)
+        wand_confirm_pending = controller.inpaintConfirmPending
+        wand_confirm_area = controller.inpaintConfirmReason
+        wand_no_job_before_confirm = len(wand_bridge.jobs) == 0
+        wand_confirm_ok = controller.confirmInpaint()
         _wait(40)
         wand_job = wand_bridge.jobs[-1] if wand_bridge.jobs else {}
         wand_rect = [int(v) for v in (wand_job.get("rect") or [])]
@@ -4715,15 +5923,21 @@ def run_smoke(ctx: MainWindowContext) -> int:
         wand_corner = wand_mask_img.pixelColor(10, 10).red()
         wand_center = wand_mask_img.pixelColor(400, 500).red()
         check(
-            "magic wand click flood-fills similar pixels and dispatches inpaint",
+            "magic wand click flood-fills, asks confirmation for large area and dispatches on confirm",
             wand_clicked
+            and wand_confirm_pending
+            and wand_confirm_area == "area"
+            and wand_no_job_before_confirm
+            and wand_confirm_ok
             and len(wand_bridge.jobs) == 1
             and wand_job.get("mode") == "brush"
             and wand_rect == [0, 0, 760, 1040]
             and wand_corner == 255
             and wand_center == 0,
-            f"clicked={wand_clicked} jobs={len(wand_bridge.jobs)} rect={wand_rect} "
-            f"corner={wand_corner} center={wand_center}",
+            f"clicked={wand_clicked} pending={wand_confirm_pending} "
+            f"reason={wand_confirm_area!r} before={wand_no_job_before_confirm} "
+            f"confirmed={wand_confirm_ok} jobs={len(wand_bridge.jobs)} "
+            f"rect={wand_rect} corner={wand_corner} center={wand_center}",
         )
         wand_bridge.finish(False, {}, "stop")
         _wait(60)
@@ -4758,6 +5972,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         controller.setInpaintBridge(None)
         controller.setBrushShape("circle")
+        controller.setRepairAutoEnabled(False)
         controller.setAutoInpaintEnabled(True)
         controller.setDrawingTool("hand")
         controller.setTextEditMode(True)
@@ -6267,7 +7482,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setTextEditMode(True)
         _wait(80)
         typography_panel_ok = False
-        rail_annotation = find_item(window, "railAnnotationButton")
+        rail_annotation = find_item(window, "sectionAdvancedButton")
         if rail_annotation is not None:
             _click_item(window, rail_annotation)
             force_frame(window)
@@ -6275,49 +7490,51 @@ def run_smoke(ctx: MainWindowContext) -> int:
             typography_panel_ok = all(
                 find_item(window, name) is not None
                 for name in (
-                    "oldstyleNumsCombo",
-                    "ligatureCommonCombo",
-                    "ligatureContextualCombo",
-                    "ligatureDiscretionaryCombo",
+                    "lineSpacingTypeSegment",
+                    "ligatureCommonSegment",
+                    "ligatureContextualSegment",
+                    "ligatureDiscretionarySegment",
+                    "oldstyleNumsSegment",
                 )
             )
-            close_button = find_item(window, "railPopupClose")
+            close_button = find_item(window, "sectionPopupClose_advanced")
             if close_button is not None:
                 _click_item(window, close_button)
                 force_frame(window)
                 _wait(80)
-        rail_transform = find_item(window, "railTransformButton")
+        rail_effects = find_item(window, "sectionEffectsButton")
         filter_panel_ok = False
         filter_detail_panel = "no-rail"
-        if rail_transform is not None:
-            _click_item(window, rail_transform)
+        if rail_effects is not None:
+            _click_item(window, rail_effects)
             force_frame(window)
             _wait(120)
-            add_filter_button = find_item(window, "addFilterEffectButton")
-            add_filter_combo = find_item(window, "addFilterCombo")
+            add_filter_button = find_item(window, "effectAddButton")
             if add_filter_button is not None:
                 _click_item(window, add_filter_button)
                 force_frame(window)
-                _wait(100)
+                _wait(140)
+                add_filter_item = find_item(window, "effectAddFilter_0")
+                if add_filter_item is not None:
+                    _click_item(window, add_filter_item)
+                    _wait(160)
                 filter_card_ok = any(
                     item.get("effectType") == "filter"
                     for item in controller.selectedEffects
                 )
                 filter_panel_ok = (
-                    add_filter_combo is not None
+                    add_filter_item is not None
                     and filter_card_ok
                     and find_visual_item(window, "effectEnabled_0") is not None
                 )
             filter_detail_panel = (
-                f"button={add_filter_button is not None} combo={add_filter_combo is not None} "
+                f"button={add_filter_button is not None} menu={add_filter_item is not None if add_filter_button is not None else None} "
                 f"card={any(item.get('effectType') == 'filter' for item in controller.selectedEffects)}"
             )
-            close_button = find_item(window, "railPopupClose")
+            close_button = find_item(window, "sectionPopupClose_effects")
             if close_button is not None:
                 _click_item(window, close_button)
-            else:
-                _click_item(window, rail_transform)
-            _wait(80)
+                _wait(80)
         adv_clear_effects()
         check(
             "typography and filter panel controls are wired",
@@ -7422,6 +8639,102 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 f"fits={outline_measure.fits}/{outline_measure.flow_overflow}",
             )
 
+            # 1b) Move/resize/undo/redo must carry bubble_shape.frame with the
+            #     block rect (upstream TextBlock.translate_layout_frames), so
+            #     auto layout does not snap a moved bubble back to its origin.
+            def _close4(left, right) -> bool:
+                return len(left) == len(right) and all(
+                    abs(float(a) - float(b)) < 1e-5
+                    for a, b in zip(left, right)
+                )
+
+            def _moved_rect(rect, dx, dy):
+                return [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy]
+
+            def _resized_rect(rect, dx, dy, dw, dh):
+                return [
+                    rect[0] + dx,
+                    rect[1] + dy,
+                    rect[2] + dw,
+                    rect[3] + dh,
+                ]
+
+            def _rect_to_frame(rect):
+                return [
+                    rect[0],
+                    rect[1],
+                    rect[2] - rect[0],
+                    rect[3] - rect[1],
+                ]
+
+            frame_start = tuple(outline_blk.bubble_shape.frame)
+            rect_start = [float(v) for v in outline_blk.xyxy[:4]]
+            controller.commitBlockMove(17.0, -11.0)
+            rect_moved = _moved_rect(rect_start, 17.0, -11.0)
+            frame_moved = tuple(outline_blk.bubble_shape.frame)
+            expected_frame_moved = [
+                frame_start[0] + 17.0,
+                frame_start[1] - 11.0,
+                frame_start[2],
+                frame_start[3],
+            ]
+            move_frame_ok = (
+                _close4(outline_blk.xyxy, rect_moved)
+                and _close4(frame_moved, expected_frame_moved)
+            )
+            controller.undo()
+            undo_frame_ok = (
+                _close4(outline_blk.xyxy, rect_start)
+                and _close4(outline_blk.bubble_shape.frame, frame_start)
+            )
+            controller.redo()
+            redo_frame_ok = (
+                _close4(outline_blk.xyxy, rect_moved)
+                and _close4(outline_blk.bubble_shape.frame, frame_moved)
+            )
+            rect_resized = _resized_rect(rect_moved, 10.0, -10.0, 20.0, 10.0)
+            controller.resizeBlock(0, *[
+                rect_resized[0],
+                rect_resized[1],
+                rect_resized[2] - rect_resized[0],
+                rect_resized[3] - rect_resized[1],
+            ])
+            frame_resized = tuple(outline_blk.bubble_shape.frame)
+            resize_frame_ok = (
+                _close4(outline_blk.xyxy, rect_resized)
+                and _close4(frame_resized, _rect_to_frame(rect_resized))
+            )
+            controller.undo()
+            resize_undo_ok = (
+                _close4(outline_blk.xyxy, rect_moved)
+                and _close4(outline_blk.bubble_shape.frame, frame_moved)
+            )
+            controller.redo()
+            controller.selectBlockOnly(0)
+            outline_blk.alignment = 0
+            auto_moved_ran = bool(controller._execute_pie_command("auto_layout"))
+            auto_moved_keep_ok = (
+                auto_moved_ran
+                and int(outline_blk.alignment) == 1
+                and _close4(outline_blk.xyxy, rect_resized)
+                and _close4(outline_blk.bubble_shape.frame, _rect_to_frame(rect_resized))
+            )
+            check(
+                "bubble block move/resize keeps bubble_shape frame and auto layout position",
+                move_frame_ok
+                and undo_frame_ok
+                and redo_frame_ok
+                and resize_frame_ok
+                and resize_undo_ok
+                and auto_moved_keep_ok,
+                f"move={move_frame_ok}/{undo_frame_ok}/{redo_frame_ok} "
+                f"resize={resize_frame_ok}/{resize_undo_ok} "
+                f"auto={auto_moved_ran}/{outline_blk.xyxy}/"
+                f"{outline_blk.bubble_shape.frame} "
+                f"start={rect_start}/{frame_start} moved={rect_moved}/{frame_moved} "
+                f"resized={rect_resized}/{frame_resized}",
+            )
+
             # 2) Consistent dialogue sizes: roomy independent bubble may exceed
             #    the median, tight bubble stays at the median, Koharu rectangle
             #    still fits in its rect, skipped blocks stay untouched, and one
@@ -7633,7 +8946,11 @@ def main(argv: list[str] | None = None) -> int:
         return code
     if ctx.warnings:
         print("\n".join(ctx.warnings), file=sys.stderr)
-    return ctx.app.exec()
+    code = ctx.app.exec()
+    from .config_persistence import flush_config_save
+
+    flush_config_save()
+    return code
 
 
 if __name__ == "__main__":

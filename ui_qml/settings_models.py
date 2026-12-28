@@ -1022,7 +1022,8 @@ class ModelsController(BaseSettingsController):
         else:
             os.environ.pop("GITHUB_MIRROR", None)
         patch_hf_env(mirror.hf_endpoint)
-        self._save()
+        # Explicit Save button: commit immediately instead of waiting for debounce.
+        self._save(deferred=False)
         self._set_status(
             translate("ConfigPanel", "Network settings saved.")
         )

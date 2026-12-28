@@ -106,6 +106,10 @@ Module {
         Property { name: "redetectDetector"; type: "int"; isReadonly: true; notify: "redetectDetectorChanged" }
         Property { name: "redetectDevice"; type: "int"; isReadonly: true; notify: "redetectDeviceChanged" }
         Property { name: "originalTransparencyPreset"; type: "int"; isReadonly: true; notify: "originalTransparencyPresetChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "darkModeChanged" }
         Signal { name: "animationModeChanged" }
         Signal { name: "fitWindowChanged" }
@@ -224,6 +228,10 @@ Module {
         Property { name: "intermediateFormat"; type: "int"; isReadonly: true; notify: "intermediateFormatChanged" }
         Property { name: "batchBackupVersions"; type: "int"; isReadonly: true; notify: "batchBackupVersionsChanged" }
         Property { name: "autoCleanTempProjects"; type: "bool"; isReadonly: true; notify: "autoCleanTempProjectsChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "openRecentOnStartupChanged" }
         Signal { name: "imgsaveFormatChanged" }
         Signal { name: "imgsaveAutoFormatChanged" }
@@ -296,6 +304,10 @@ Module {
         Property { name: "tcyNumbers"; type: "bool"; isReadonly: true; notify: "tcyNumbersChanged" }
         Property { name: "tcyLetters"; type: "bool"; isReadonly: true; notify: "tcyLettersChanged" }
         Property { name: "tcyAdditionalChars"; type: "QString"; isReadonly: true; notify: "tcyAdditionalCharsChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "fontSettingsChanged" }
         Signal { name: "letFntsizeFlagChanged" }
         Signal { name: "letFntstrokeFlagChanged" }
@@ -460,6 +472,10 @@ Module {
         Property { name: "confirmTitle"; type: "QString"; isReadonly: true; notify: "confirmChanged" }
         Property { name: "confirmText"; type: "QString"; isReadonly: true; notify: "confirmChanged" }
         Property { name: "searchText"; type: "QString"; isReadonly: true; notify: "availableChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "availableChanged" }
         Signal { name: "excludedChanged" }
         Signal { name: "messageChanged" }
@@ -518,6 +534,10 @@ Module {
         Property { name: "helpAnimBusy"; type: "bool"; isReadonly: true; notify: "helpAnimBusyChanged" }
         Property { name: "helpAnimRestoreEnabled"; type: "bool"; isReadonly: true; notify: "helpAnimStatusChanged" }
         Property { name: "helpAnimError"; type: "QString"; isReadonly: true; notify: "helpAnimErrorChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "checkUpdateOnStartupChanged" }
         Signal { name: "photoshopPathChanged" }
         Signal { name: "workbenchConfirmCostlyChanged" }
@@ -595,6 +615,10 @@ Module {
         prototype: "QObject"
         exports: ["Ballons.Backend/SettingsWorkbench 1.0"]
         Property { name: "mergeOversizePercent"; type: "int"; isReadonly: true; notify: "mergeOversizeRatioChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "mergeOversizeRatioChanged" }
         Method {
             name: "setMergeOversizePercent"
@@ -629,6 +653,10 @@ Module {
         Property { name: "openFolderTip"; type: "QString"; isReadonly: true; notify: "actionsChanged" }
         Property { name: "deleteConfirmTitle"; type: "QString"; isReadonly: true; notify: "filesChanged" }
         Property { name: "deleteConfirmText"; type: "QString"; isReadonly: true; notify: "filesChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "loadModelOnDemandChanged" }
         Signal { name: "emptyRuncacheChanged" }
         Signal { name: "operationStatusChanged" }
@@ -769,6 +797,10 @@ Module {
         Property { name: "translatorProfileIndex"; type: "int"; isReadonly: true; notify: "translatorProfileChanged" }
         Property { name: "translatorHasProfile"; type: "bool"; isReadonly: true; notify: "translatorProfileChanged" }
         Property { name: "ocrManageProfiles"; type: "bool"; isReadonly: true; notify: "ocrManageProfilesChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "detectModuleIndexChanged" }
         Signal { name: "detectModuleChanged" }
         Signal { name: "detectIntroChanged" }
@@ -901,6 +933,10 @@ Module {
         Property { name: "imageBadgeLabel"; type: "QString"; isReadonly: true }
         Property { name: "connectionTitle"; type: "QString"; isReadonly: true }
         Property { name: "generationTitle"; type: "QString"; isReadonly: true }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "profilesChanged" }
         Signal { name: "modelChanged" }
         Signal { name: "messageChanged" }
@@ -1050,6 +1086,10 @@ Module {
         Property { name: "noneText"; type: "QString"; isReadonly: true; notify: "modelChanged" }
         Property { name: "clearText"; type: "QString"; isReadonly: true; notify: "modelChanged" }
         Property { name: "resetText"; type: "QString"; isReadonly: true; notify: "modelChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "modelChanged" }
         Signal { name: "recordingActionChanged" }
         Signal { name: "shortcutsEdited" }
@@ -1106,6 +1146,10 @@ Module {
         Property { name: "toggleHint"; type: "QString"; isReadonly: true }
         Property { name: "statusMessage"; type: "QString"; isReadonly: true; notify: "statusMessageChanged" }
         Property { name: "triggerRecording"; type: "bool"; isReadonly: true; notify: "triggerRecordingChanged" }
+        Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
         Signal { name: "menusChanged" }
         Signal { name: "currentChanged" }
         Signal { name: "previewChanged" }

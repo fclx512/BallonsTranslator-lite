@@ -45,10 +45,14 @@ from utils.config import (
     RunStatus,
     json_dump_program_config,
     pcfg,
-    save_config,
 )
 from utils.logger import logger as LOGGER
 
+from .config_persistence import (
+    flush_config_save,
+    save_config_now,
+    schedule_config_save,
+)
 from .pipeline_bridge import (
     PipelineBridge,
     PipelineJob,
@@ -768,13 +772,20 @@ class RunPipelineController(QObject):
 
     # ── helpers ───────────────────────────────────────────────
 
-    def _save(self) -> None:
+    def _save(self, deferred: bool = True) -> None:
         if not self._persist:
             return
         try:
-            save_config()
+            if deferred:
+                schedule_config_save()
+            else:
+                save_config_now()
         except Exception as exc:
             LOGGER.error(f"QML run pipeline config save failed: {exc}")
+
+    @Slot(result=bool)
+    def flushPendingConfigSave(self) -> bool:
+        return flush_config_save()
 
     @staticmethod
     def _apply_inpaint_class_attr(enabled: bool) -> None:
@@ -1915,7 +1926,7 @@ class RunPipelineController(QObject):
             pcfg.module.enable_inpaint = bool(self._stage_checked.get(STAGE_INPAINT, False))
             pcfg.module.update_finish_code()
             pcfg.module.render_after_pipeline = bool(self._render_after)
-        self._save()
+        self._save(deferred=False)
         self._last_action = "start"
         self._run_state = "running"
         self._error_message = ""

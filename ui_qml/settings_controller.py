@@ -10,8 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from utils.config import pcfg, save_config
-from utils.logger import logger as LOGGER
+from utils.config import pcfg
 
 from .settings_common import BaseSettingsController, StringListModel, module_registry
 
@@ -51,14 +50,6 @@ class SettingsController(BaseSettingsController):
         return list(registry.module_dict.keys())
 
     # ── helpers ───────────────────────────────────────────────
-
-    def _save(self) -> None:
-        if not self._persist:
-            return
-        try:
-            save_config()
-        except Exception as exc:  # keep QML responsive; log the failure
-            LOGGER.error(f"QML settings save failed: {exc}")
 
     def _apply_theme(self) -> None:
         self._theme.apply_theme(bool(pcfg.darkmode))

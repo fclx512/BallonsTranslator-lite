@@ -203,6 +203,11 @@ class DrawPanelConfig(Config):
     shape_border_color: str = "#000000"
     photoshop_path: str = ""
     qwen_padding: QwenPadding = field(default_factory=QwenPadding)
+    # Unified repair panel: "" follows pcfg.module.inpainter; "LLMInpaint"
+    # selects the cloud LLM repairer without overriding the pipeline inpainter.
+    repair_model: str = ""
+    # Low-footprint models (LaMa / PatchMatch) that remember auto-repair.
+    auto_inpaint_models: list = field(default_factory=list)
 
 
 @nested_dataclass

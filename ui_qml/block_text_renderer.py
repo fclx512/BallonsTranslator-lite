@@ -40,7 +40,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from html import unescape
 from html.parser import HTMLParser
@@ -313,6 +313,8 @@ class _RunStyle:
 class _Run:
     text: str
     style: _RunStyle
+    # UTF-16 code-unit offset in the block's plain text (QML cursor units).
+    offset: int = -1
 
 
 @dataclass(frozen=True)
@@ -1516,6 +1518,12 @@ def _plain_paragraphs(text: str, base_style: _RunStyle) -> tuple[_Paragraph, ...
 
 
 def _paragraphs_for_block(blk, base_style: _RunStyle) -> tuple[_Paragraph, ...]:
+    preview = getattr(blk, "_edit_preview_text", None)
+    if preview is not None:
+        normalized = str(preview).replace("\r\n", "\n").replace("\r", "\n")
+        if not normalized:
+            return ()
+        return _plain_paragraphs(normalized, base_style)
     rich_text = str(getattr(blk, "rich_text", "") or "")
     if rich_text:
         parsed = _parse_rich_text(rich_text, base_style)
@@ -1828,7 +1836,7 @@ def _merge_ligature_atoms(atoms: Sequence[object], scale: float) -> list[object]
             if not allowed:
                 continue
             if _ligature_substitutes(text, *_font_key(style, scale)):
-                result.append(_GlyphAtom(text, style))
+                result.append(_GlyphAtom(text, style, atom.offset))
                 index += length
                 merged = True
                 break
@@ -1900,10 +1908,15 @@ def _prevent_break(previous: object, current: object) -> bool:
 # ── Atoms and layout primitives ────────────────────────────────────────────
 
 
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
 @dataclass(frozen=True)
 class _GlyphAtom:
     text: str
     style: _RunStyle
+    offset: int = -1
 
 
 @dataclass(frozen=True)
@@ -1947,6 +1960,28 @@ class _RectDraw:
     style: str = "solid"
 
 
+@dataclass(frozen=True)
+class _CellDraw:
+    start: int
+    end: int
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+@dataclass
+class BlockTextCell:
+    """One editing caret/selection cell in block-local logical pixels."""
+
+    start: int
+    end: int
+    x: float
+    y: float
+    width: float
+    height: float
+
+
 @dataclass
 class _LayoutPlan:
     width: float
@@ -1955,12 +1990,16 @@ class _LayoutPlan:
     glyphs: list[_GlyphDraw]
     decorations: list[_RectDraw]
     flow_overflow: bool = False
+    cells: list[_CellDraw] = field(default_factory=list)
 
 
 def _line_specs(
     paragraphs: Sequence[_Paragraph],
 ) -> Iterable[tuple[_Paragraph, tuple[_Run, ...]]]:
-    for paragraph in paragraphs:
+    cursor = 0
+    for paragraph_index, paragraph in enumerate(paragraphs):
+        if paragraph_index > 0:
+            cursor += 1  # newline joining consecutive paragraphs
         if not paragraph.runs:
             yield paragraph, ()
             continue
@@ -1973,12 +2012,16 @@ def _line_specs(
                     yield paragraph, tuple(current)
                     emitted = True
                     current = []
+                    cursor += 1  # newline inside the run text
                 if piece:
                     if current and current[-1].style == run.style:
                         last = current[-1]
-                        current[-1] = _Run(last.text + piece, run.style)
+                        current[-1] = _Run(
+                            last.text + piece, run.style, last.offset
+                        )
                     else:
-                        current.append(_Run(piece, run.style))
+                        current.append(_Run(piece, run.style, cursor))
+                    cursor += _utf16_len(piece)
         if current or not emitted:
             yield paragraph, tuple(current)
 
@@ -2008,8 +2051,11 @@ def _atoms_from_runs(runs: Sequence[_Run]) -> list[object]:
 
     for run in runs:
         style = run.style
+        offset = run.offset
         for grapheme in _graphemes(run.text):
-            atom = _GlyphAtom(grapheme, style)
+            atom = _GlyphAtom(grapheme, style, offset)
+            if offset >= 0:
+                offset += _utf16_len(grapheme)
             if style.ruby_text and style.ruby_id and style.ruby_unit_id:
                 key = (
                     style.ruby_id,
@@ -3209,6 +3255,17 @@ def _layout_vertical(
                     rules,
                     first_in_paragraph=first_in_paragraph,
                 )
+                if atom.offset >= 0:
+                    plan.cells.append(
+                        _CellDraw(
+                            atom.offset,
+                            atom.offset + _utf16_len(atom.text),
+                            base_left,
+                            cell_top,
+                            max(1.0, base_right - base_left),
+                            atom_h,
+                        )
+                    )
                 cursor_y += atom_h
             elif isinstance(atom, _CombineAtom):
                 cell_top = cursor_y
@@ -3224,6 +3281,18 @@ def _layout_vertical(
                     atom_h,
                     column,
                 )
+                if atom.atoms and atom.atoms[0].offset >= 0:
+                    start = atom.atoms[0].offset
+                    plan.cells.append(
+                        _CellDraw(
+                            start,
+                            start + _utf16_len(atom.text),
+                            base_left,
+                            cell_top,
+                            max(1.0, base_right - base_left),
+                            atom_h,
+                        )
+                    )
                 cursor_y += atom_h
             elif isinstance(atom, _RubyAtom):
                 unit_top = cursor_y
@@ -3263,6 +3332,17 @@ def _layout_vertical(
                         ),
                         compact_allowed=False,
                     )
+                    if base_atom.offset >= 0:
+                        plan.cells.append(
+                            _CellDraw(
+                                base_atom.offset,
+                                base_atom.offset + _utf16_len(base_atom.text),
+                                base_left,
+                                base_y,
+                                max(1.0, base_right - base_left),
+                                base_cell_h,
+                            )
+                        )
                     base_y += base_cell_h
                 _emit_vertical_ruby(
                     plan,
@@ -5300,40 +5380,13 @@ def _warp_image(
     return result.copy()
 
 
-def paint_block_text_image(
-    image: QImage, blk, asset_dir=None, *, padding: float = 0.0
-) -> None:
-    """Paint the translated text of ``blk`` into the transparent ``image``.
-
-    When ``padding`` is positive the caller has allocated a transparent
-    border of ``padding`` logical pixels on every side (image size is the
-    block rect plus ``2 * padding``); layout, bubble background and filter
-    coordinates remain anchored to the original unpadded block rect.
-    """
-    if image is None or image.isNull():
-        return
-    width = image.width()
-    height = image.height()
-    if width <= 0 or height <= 0:
-        return
-    padding = max(0.0, float(padding))
-    if width <= 2.0 * padding or height <= 2.0 * padding:
-        padding = 0.0
-    logical_width = max(1.0, float(width) - 2.0 * padding)
-    logical_height = max(1.0, float(height) - 2.0 * padding)
-    try:
-        _paint_block_bubble_background(
-            image, blk, width, height, padding=padding
-        )
-    except Exception:
-        pass
-    base_style = _base_style_from_block(blk)
-    paragraphs = _paragraphs_for_block(blk, base_style)
-    if not paragraphs or not _paragraphs_have_text(paragraphs):
-        return
-    rect = QRectF(
-        padding, padding, logical_width, logical_height
-    )
+def _fit_block_plan(
+    blk,
+    rect: QRectF,
+    base_style: _RunStyle,
+    paragraphs: Sequence[_Paragraph],
+) -> tuple[_LayoutPlan | None, float]:
+    """Run the renderer's fit loop and return the final plan + font pixels."""
     max_size = _max_style_size(paragraphs, base_style)
     # Read once per paint: every fit iteration and the final glyph plan must
     # share one snapshot of the global typography switches.
@@ -5368,11 +5421,85 @@ def paint_block_text_image(
         if max_size * scale <= MIN_PIXEL_SIZE:
             break
         scale *= FIT_STEP
+    return plan, max_size * scale
+
+
+def block_text_cells(
+    blk, width: float, height: float
+) -> tuple[tuple[BlockTextCell, ...], str]:
+    """Return editing cells + layout plain text for one block.
+
+    Cells use block-local logical pixels and QML UTF-16 cursor offsets.  The
+    caller validates the returned plain text against ``blk.translation`` so a
+    mismatch falls back to the regular horizontal editor.
+    """
+    width = max(1.0, float(width))
+    height = max(1.0, float(height))
+    base_style = _base_style_from_block(blk)
+    paragraphs = _paragraphs_for_block(blk, base_style)
+    if not paragraphs or not _paragraphs_have_text(paragraphs):
+        return (), ""
+    plain = "\n".join(
+        "".join(run.text for run in paragraph.runs)
+        for paragraph in paragraphs
+    )
+    rect = QRectF(0.0, 0.0, width, height)
+    plan, _font_px = _fit_block_plan(blk, rect, base_style, paragraphs)
+    if plan is None:
+        return (), plain
+    cells = tuple(
+        BlockTextCell(
+            cell.start,
+            cell.end,
+            float(cell.x),
+            float(cell.y),
+            float(cell.width),
+            float(cell.height),
+        )
+        for cell in plan.cells
+    )
+    return cells, plain
+
+
+def paint_block_text_image(
+    image: QImage, blk, asset_dir=None, *, padding: float = 0.0
+) -> None:
+    """Paint the translated text of ``blk`` into the transparent ``image``.
+
+    When ``padding`` is positive the caller has allocated a transparent
+    border of ``padding`` logical pixels on every side (image size is the
+    block rect plus ``2 * padding``); layout, bubble background and filter
+    coordinates remain anchored to the original unpadded block rect.
+    """
+    if image is None or image.isNull():
+        return
+    width = image.width()
+    height = image.height()
+    if width <= 0 or height <= 0:
+        return
+    padding = max(0.0, float(padding))
+    if width <= 2.0 * padding or height <= 2.0 * padding:
+        padding = 0.0
+    logical_width = max(1.0, float(width) - 2.0 * padding)
+    logical_height = max(1.0, float(height) - 2.0 * padding)
+    try:
+        _paint_block_bubble_background(
+            image, blk, width, height, padding=padding
+        )
+    except Exception:
+        pass
+    base_style = _base_style_from_block(blk)
+    paragraphs = _paragraphs_for_block(blk, base_style)
+    if not paragraphs or not _paragraphs_have_text(paragraphs):
+        return
+    rect = QRectF(
+        padding, padding, logical_width, logical_height
+    )
+    plan, font_px = _fit_block_plan(blk, rect, base_style, paragraphs)
     if plan is None or (
         not plan.glyphs and not plan.decorations and not plan.backgrounds
     ):
         return
-    font_px = max_size * scale
     mapper = None
     try:
         mapper = compile_block_transform(blk, rect)

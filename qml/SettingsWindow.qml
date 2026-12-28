@@ -8,6 +8,10 @@ import "pages"
 
 ApplicationWindow {
     id: window
+
+    onClosing: function(close) {
+        Settings.flushPendingConfigSave()
+    }
     objectName: "settingsWindow"
     width: 1040
     height: 720

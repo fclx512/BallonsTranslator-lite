@@ -111,6 +111,10 @@ Module {
         }
         Signal { name: "cancelled" }
         Method {
+            name: "flushPendingConfigSave"
+            type: "bool"
+        }
+        Method {
             name: "setTaskIndex"
             Parameter { name: "arg0"; type: "int" }
         }

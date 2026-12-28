@@ -13,6 +13,10 @@ import "components"
 ApplicationWindow {
     id: window
 
+    onClosing: function(close) {
+        Pipeline.flushPendingConfigSave()
+    }
+
     objectName: "runPipelineWindow"
     visible: true
     width: 480

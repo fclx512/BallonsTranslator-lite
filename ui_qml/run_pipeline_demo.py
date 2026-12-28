@@ -1370,7 +1370,11 @@ def main(argv: list[str] | None = None) -> int:
         window.show()
     if ctx.warnings:
         print("\n".join(ctx.warnings), file=sys.stderr)
-    return ctx.app.exec()
+    code = ctx.app.exec()
+    from .config_persistence import flush_config_save
+
+    flush_config_save()
+    return code
 
 
 if __name__ == "__main__":

@@ -75,7 +75,6 @@ from utils import shared
 from utils.config import (
     json_dump_program_config,
     pcfg,
-    save_config,
     save_text_styles,
     text_styles,
 )
@@ -113,6 +112,11 @@ from utils.text_effects import (
 from utils.text_normalize import normalize_softbreaks
 
 from . import bubble_edit_geometry as bubble_geom
+from .config_persistence import (
+    flush_config_save,
+    save_config_now,
+    schedule_config_save,
+)
 from . import global_styles_qml, point_align_ops, project_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
 from .batch_versions import BatchVersionStore as QmlBatchVersionStore
 from .block_format_bubble import (
@@ -134,6 +138,7 @@ from .block_format_effects import (
 )
 from .block_text_renderer import (
     block_effect_padding,
+    block_text_cells,
     measure_block_render_metrics,
     paint_block_text_image,
 )
@@ -141,6 +146,11 @@ from .inpaint_bridge import InpaintBridge
 from .pipeline_bridge import PipelineBridge, PipelineJob
 from .project_styles_mixin import ProjectStylesMixin
 from .region_redetect_bridge import RegionRedetectBridge
+from .rich_text_edit import (
+    inline_rich_display_html,
+    plain_text_from_html,
+    update_rich_text_for_edit,
+)
 from .settings_quickmenus import _CATALOG as _PIE_COMMAND_CATALOG
 from .settings_quickmenus import _display_name as _pie_menu_display_name
 from .settings_quickmenus import _normalize_menu as _normalize_pie_menu
@@ -217,6 +227,12 @@ _CANVAS_SCALE_MIN = 0.01
 _CANVAS_SCALE_MAX = 10.0
 _THUMB_PX = 96  # 48 logical px thumbnail at 2x for crisp high-DPI lists.
 _IMAGE_CACHE_LIMIT = 4
+# Unified repair: only these low-footprint models may remember an automatic
+# repair choice; costly models always require an explicit Start click.
+_LOW_COST_REPAIR_MODELS = frozenset({"lama_large_512px", "patchmatch"})
+# Selecting a mask larger than this share of the page asks for confirmation
+# even on low-cost models (protects against accidental huge jobs).
+_REPAIR_AREA_CONFIRM_RATIO = 0.25
 
 # Right-click canvas menu (legacy ui/context_menu_config.py order semantics).
 # `act_ocr_fix` / `act_retranslate` stay out of QML: fork does not implement
@@ -1306,6 +1322,48 @@ def _restore_block_snapshot(blk: BlockRecord, snap: dict) -> None:
             setattr(blk, name, value)
 
 
+def _apply_rich_text_edit(
+    markup: str, before_plain: str, after_plain: str
+) -> str | None:
+    """Best-effort rich-text preservation for one plain-text edit."""
+    try:
+        return update_rich_text_for_edit(markup, before_plain, after_plain)
+    except Exception:
+        return None
+
+
+def _map_bubble_shape_rect(
+    blk: BlockRecord, source_rect: Sequence[float], target_rect: Sequence[float]
+) -> None:
+    """Keep bubble_shape.frame aligned with block geometry transactions.
+
+    QML renders the contour scaled to the block rect, while the project format
+    stores its unrotated page frame separately.  Move/resize/align and their
+    undo/redo must transform that frame too, matching legacy
+    ``TextBlock.translate_layout_frames`` / ``saved_rect`` semantics; otherwise
+    auto layout reads a stale frame and snaps the block back after moving it.
+    """
+    shape = blk.bubble_shape
+    if shape is None:
+        return
+    sx, sy, ex, ey = (float(v) for v in list(source_rect)[:4])
+    tx, ty, tex, tey = (float(v) for v in list(target_rect)[:4])
+    sw, sh = ex - sx, ey - sy
+    tw, th = tex - tx, tey - ty
+    if sw <= 0.0 or sh <= 0.0 or tw <= 0.0 or th <= 0.0:
+        return
+    fx, fy, fw, fh = shape.frame
+    frame = (
+        tx + (fx - sx) / sw * tw,
+        ty + (fy - sy) / sh * th,
+        fw / sw * tw,
+        fh / sh * th,
+    )
+    if all(abs(a - b) <= 1e-9 for a, b in zip(frame, shape.frame)):
+        return
+    blk.bubble_shape = BubbleShape(frame, shape.nodes)
+
+
 @dataclass
 class PageData:
     name: str
@@ -1813,6 +1871,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
     redetectStateChanged = Signal()
     inpaintHistoryChanged = Signal()
     inpaintStateChanged = Signal()
+    inpaintProgressChanged = Signal()
+    inpaintConfirmChanged = Signal()
     stylePresetsChanged = Signal()
     shortcutsChanged = Signal()
     pieMenuChanged = Signal()
@@ -1898,6 +1958,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._redetect_bridge.finished.connect(self._on_redetect_finished)
         self._inpaint_busy = False
         self._auto_inpaint_enabled = True
+        self._auto_inpaint_models = self._load_auto_inpaint_models()
         self._inpaint_bridge = InpaintBridge(self)
         self._inpaint_bridge_connected = False
         self._bind_inpaint_bridge(self._inpaint_bridge)
@@ -1910,6 +1971,15 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._accum_mask_timer.timeout.connect(self._poll_accumulated_ctrl)
         self._pending_inpaint: dict | None = None
         self._inpaint_request_serial = 0
+        self._inpaint_confirm: dict | None = None
+        self._inpaint_stage = "idle"
+        self._inpaint_elapsed_seconds = 0
+        self._inpaint_started_at = 0.0
+        self._inpaint_last_durations: dict[str, float] = {}
+        self._inpaint_cancel_requested = False
+        self._inpaint_progress_timer = QTimer(self)
+        self._inpaint_progress_timer.setInterval(200)
+        self._inpaint_progress_timer.timeout.connect(self._on_inpaint_progress_tick)
         self._block_task_bridge = PipelineBridge(self)
         self._block_task_bridge.finished.connect(self._on_block_task_finished)
         self._block_task_bridge.failed.connect(self._on_block_task_failed)
@@ -2076,6 +2146,15 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._detector_name = str(getattr(pcfg.module, "textdetector", "ysgyolo"))
         self._ocr_name = str(getattr(pcfg.module, "ocr", "paddleocr_v6_onnx"))
         self._inpaint_name = str(getattr(pcfg.module, "inpainter", "lama_large_512px"))
+        persisted_repair = str(
+            getattr(getattr(pcfg, "drawpanel", None), "repair_model", "") or ""
+        )
+        self._repair_override = (
+            "LLMInpaint" if persisted_repair == "LLMInpaint" else ""
+        )
+        if self._inpaint_name == "LLMInpaint":
+            self._repair_override = "LLMInpaint"
+            self._inpaint_name = "lama_large_512px"
         self._translator_name = str(getattr(pcfg.module, "translator", "None"))
         self._last_action = ""
         self._status_message = ""
@@ -2109,6 +2188,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._canvas_cursor_y = 0.0
         self._bubble_anchor_selection: set[int] = set()
         self._bubble_drag: dict | None = None
+        self._resize_preview_session: dict | None = None
         self._bubble_rotation: dict | None = None
         self._bubble_focus = False
         self._hovered_block_id = -1
@@ -2691,7 +2771,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         setattr(pcfg, attr, target)
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         return target
@@ -2965,7 +3045,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         blocks_payload: list[dict] = []
         for blk in page.blocks:
             raw: dict = {}
-            self._sync_block_payload(raw, blk)
+            self._sync_block_payload(raw, blk, page.name)
             blocks_payload.append({"id": int(blk.bid), "block": raw})
         selected_ids = [int(blk.bid) for blk in selected]
         before_snapshots = {
@@ -3316,6 +3396,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return self.load_project(path)
 
     def load_project(self, path: str) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
         raw_path = self._local_path(path)
         target = Path(raw_path)
         json_path: Path | None = None
@@ -3481,7 +3564,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             try:
                 pcfg.recent_proj_list = list(self._recent)
                 if self._persist:
-                    save_config()
+                    save_config_now()
             except Exception:
                 pass
             self.recentChanged.emit()
@@ -3516,8 +3599,19 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     # ── project save / export ────────────────────────────────
 
-    def _sync_block_payload(self, raw_blk: dict, blk: BlockRecord) -> None:
-        raw_blk["xyxy"] = [_json_number(v) for v in blk.xyxy]
+    def _sync_block_payload(
+        self, raw_blk: dict, blk: BlockRecord, page_name: str | None = None
+    ) -> None:
+        xyxy = list(blk.xyxy)
+        session = getattr(self, "_resize_preview_session", None)
+        if (
+            session
+            and session.get("bid") == blk.bid
+            and (page_name is None or session.get("page_name") == page_name)
+        ):
+            # A transient resize preview must never leak into saved JSON.
+            xyxy = list(session.get("before") or xyxy)
+        raw_blk["xyxy"] = [_json_number(v) for v in xyxy]
         raw_blk["text"] = list(blk.source_lines)
         raw_blk["translation"] = blk.translation
         raw_blk["rich_text"] = blk.rich_text
@@ -3603,7 +3697,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                     if index < len(raw_blocks) and isinstance(raw_blocks[index], dict)
                     else {}
                 )
-                self._sync_block_payload(raw_blk, blk)
+                self._sync_block_payload(raw_blk, blk, page.name)
                 new_blocks.append(raw_blk)
             for extra in raw_blocks[len(page.blocks):]:
                 new_blocks.append(copy.deepcopy(extra))
@@ -3822,6 +3916,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         label: str,
         erase: bool = False,
     ) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
         self._last_mask_paint = None
         before = self._ensure_page_mask(page)
         if before is None:
@@ -3992,6 +4089,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return self._apply_mask_operation(page, _draw, label=label, erase=erase)
 
     def clear_mask(self) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
         if not (0 <= self._page_index < len(self._pages)):
             return False
         page = self._pages[self._page_index]
@@ -4019,6 +4119,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _clear_staged_rect(self) -> None:
         if self._staged_rect is None:
             return
+        self._clear_inpaint_confirm()
         self._staged_rect = None
         self._staged_rect_revision += 1
         self.maskChanged.emit()
@@ -4027,11 +4128,27 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(result=bool)
     def cancelStagedRect(self) -> bool:
         """Discard the staged rectangle selection (Delete / Ctrl+D in rect tool)."""
+        if self._inpaint_busy_block():
+            return False
         if self._staged_rect is None:
             return False
         self._clear_staged_rect()
         self._set_status(QCoreApplication.translate("RectPanel", "Delete"))
         return True
+
+    @Slot(result=bool)
+    def clearRepairSelection(self) -> bool:
+        """Clear both the staged rectangle and the painted page mask."""
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
+        cleared = False
+        if self._staged_rect is not None:
+            self._clear_staged_rect()
+            cleared = True
+        if self.clear_mask():
+            cleared = True
+        return cleared
 
     @staticmethod
     def _dilate_mask_array(mask, ksize: int):
@@ -4179,8 +4296,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self, x1: float, y1: float, x2: float, y2: float, erase: bool = False
     ) -> bool:
         """Finish a rectangle selection: segment text or restore original pixels."""
+        if self._inpaint_busy_block():
+            return False
         if not (self._pages and 0 <= self._page_index < len(self._pages)):
             return False
+        self._clear_inpaint_confirm()
         page = self._pages[self._page_index]
         left, right = sorted((float(x1), float(x2)))
         top, bottom = sorted((float(y1), float(y2)))
@@ -4218,39 +4338,114 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.maskChanged.emit()
         self.drawingStateChanged.emit()
         self._set_status(QCoreApplication.translate("RectPanel", "Rectangle Mask"))
-        if self._rect_auto and self._auto_inpaint_enabled:
-            return self._trigger_staged_rect_inpaint()
+        if self._should_auto_inpaint():
+            self._request_staged_rect_inpaint()
         return True
 
-    def _trigger_staged_rect_inpaint(self) -> bool:
+    def _staged_rect_request(self):
         import numpy as np
 
         staged = self._staged_rect
-        if staged is None:
+        if not isinstance(staged, dict):
+            return None
+        page = next(
+            (p for p in self._pages if p.name == staged.get("page_name")), None
+        )
+        if page is None or page.name != self._current_page_name():
+            self._clear_staged_rect()
+            return None
+        rect = staged.get("rect")
+        mask = staged.get("mask")
+        if not isinstance(rect, (list, tuple)) or len(rect) < 4 or mask is None:
+            self._clear_staged_rect()
+            return None
+        x1, y1, x2, y2 = (int(v) for v in list(rect)[:4])
+        mask_arr = np.ascontiguousarray(np.asarray(mask, dtype=np.uint8))
+        if mask_arr.shape[:2] != (y2 - y1, x2 - x1):
+            self._clear_staged_rect()
+            return None
+        return staged, page, mask_arr, [x1, y1, x2, y2]
+
+    def _repair_area_ratio(self, page: PageData, mask_arr) -> float:
+        try:
+            import numpy as np
+
+            total = max(1, int(page.width) * int(page.height))
+            arr = np.asarray(mask_arr, dtype=np.uint8)
+            return float(np.count_nonzero(arr > 127)) / float(total)
+        except Exception:
+            return 0.0
+
+    def _repair_needs_confirm(self, model: str, area_ratio: float) -> bool:
+        if model == "none":
+            return False
+        if model not in _LOW_COST_REPAIR_MODELS:
+            return True
+        return float(area_ratio) >= _REPAIR_AREA_CONFIRM_RATIO
+
+    def _repair_confirm_reason(self, model: str, area_ratio: float) -> str:
+        costly = model not in _LOW_COST_REPAIR_MODELS and model != "none"
+        large = float(area_ratio) >= _REPAIR_AREA_CONFIRM_RATIO
+        if costly and large:
+            return "both"
+        if costly:
+            return "model"
+        return "area"
+
+    def _stage_inpaint_confirm(
+        self,
+        *,
+        kind: str,
+        model: str,
+        area_ratio: float,
+        info: dict | None = None,
+        mode: str = "",
+    ) -> None:
+        self._inpaint_confirm = {
+            "kind": kind,
+            "model": model,
+            "area_ratio": float(area_ratio),
+            "estimate_seconds": float(self._inpaint_last_durations.get(model, 0.0)),
+            "reason": self._repair_confirm_reason(model, area_ratio),
+            "info": info,
+            "mode": mode,
+        }
+        self.inpaintConfirmChanged.emit()
+
+    def _request_staged_rect_inpaint(self) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        request = self._staged_rect_request()
+        if request is None:
             self._set_status(
                 QCoreApplication.translate("DrawingPanel", "No mask to inpaint")
             )
             return False
-        if self._inpaint_busy:
+        _staged, page, mask_arr, _rect = request
+        model = self._repair_model_value()
+        area_ratio = self._repair_area_ratio(page, mask_arr)
+        if self._repair_needs_confirm(model, area_ratio):
+            self._stage_inpaint_confirm(
+                kind="staged_rect", model=model, area_ratio=area_ratio
+            )
+            return True
+        self._clear_inpaint_confirm()
+        return self._dispatch_staged_rect_repair(model)
+
+    def _trigger_staged_rect_inpaint(self) -> bool:
+        return self._request_staged_rect_inpaint()
+
+    def _dispatch_staged_rect_repair(self, model: str | None = None) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        request = self._staged_rect_request()
+        if request is None:
             self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "A repair is still in progress. Please wait."
-                )
+                QCoreApplication.translate("DrawingPanel", "No mask to inpaint")
             )
             return False
-        page = next(
-            (p for p in self._pages if p.name == staged["page_name"]), None
-        )
-        if page is None or page.name != self._current_page_name():
-            self._clear_staged_rect()
-            return False
-        x1, y1, x2, y2 = staged["rect"]
-        mask_arr = np.ascontiguousarray(
-            np.asarray(staged["mask"], dtype=np.uint8)
-        )
-        if mask_arr.shape[:2] != (y2 - y1, x2 - x1):
-            self._clear_staged_rect()
-            return False
+        _staged, page, mask_arr, rect = request
+        x1, y1, x2, y2 = rect
         before = self._ensure_page_mask(page)
         if before is None:
             return False
@@ -4285,10 +4480,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         }
         self._last_mask_paint = info
         self._clear_staged_rect()
-        ok = self._trigger_mask_inpaint(info, "rect")
-        if not ok:
-            self._rollback_mask_command(command, page.name, before_copy)
-        return ok
+        return self._trigger_mask_inpaint(
+            info, "rect", model=model or self._repair_model_value()
+        )
 
     def _rollback_mask_command(self, command, page_name: str, before_image) -> bool:
         if command is None:
@@ -4397,6 +4591,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
     ) -> bool:
         import numpy as np
 
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
         if not (self._pages and 0 <= self._page_index < len(self._pages)):
             return False
         page = self._pages[self._page_index]
@@ -4433,6 +4630,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
     ) -> bool:
         import numpy as np
 
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
         if not (self._pages and 0 <= self._page_index < len(self._pages)):
             return False
         page = self._pages[self._page_index]
@@ -4787,6 +4987,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return self.import_translation_txt(path)
 
     def open_image_files(self, paths: list[str]) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        self._clear_inpaint_confirm()
         valid = [
             Path(self._local_path(str(item)))
             for item in (paths or [])
@@ -4972,7 +5175,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _select_page(self, index: int, force: bool = False) -> None:
         if not self._pages:
             return
+        if self._inpaint_busy and not force:
+            self._set_inpaint_blocked_status()
+            return
+        self._clear_inpaint_confirm()
         self.commitTextEdit()
+        self._cancel_resize_preview()
         self._cancel_accumulated_inpaint()
         self._reset_bubble_edit()
         self._reset_grid_drag()
@@ -5241,7 +5449,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.original_transparency = value / 100.0
         if self._persist:
             try:
-                save_config()
+                schedule_config_save()
             except Exception:
                 pass
         self.originalCompareChanged.emit()
@@ -5258,7 +5466,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.show_source_text = visible
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.textPanelVisibilityChanged.emit()
@@ -5275,7 +5483,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.show_trans_text = visible
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.textPanelVisibilityChanged.emit()
@@ -5441,6 +5649,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(bool)
     def setPaintMode(self, enabled: bool) -> None:
+        if self._inpaint_busy_block():
+            return
         enabled = bool(enabled)
         self._reset_bubble_edit()
         if enabled:
@@ -5456,7 +5666,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.imgtrans_textedit = bool(self._text_edit_mode)
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.modeChanged.emit()
@@ -5468,6 +5678,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(bool)
     def setTextEditMode(self, enabled: bool) -> None:
+        if self._inpaint_busy_block():
+            return
         enabled = bool(enabled)
         self._reset_bubble_edit()
         if enabled:
@@ -5486,7 +5698,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.imgtrans_textedit = bool(self._text_edit_mode)
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.modeChanged.emit()
@@ -5505,7 +5717,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.imgtrans_textblock = enabled
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.modeChanged.emit()
@@ -5566,7 +5778,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 if index < len(raw_list) and isinstance(raw_list[index], dict)
                 else {}
             )
-            self._sync_block_payload(raw, blk)
+            self._sync_block_payload(raw, blk, page.name)
             raw_blocks.append(raw)
         detector_name = str(
             getattr(pcfg, "region_redetect_detector", "ppocrv6_onnx")
@@ -5857,7 +6069,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.overflow_mode = enabled
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.overflowModeChanged.emit()
@@ -5875,7 +6087,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.symbol_keyboard_enabled = enabled
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.softKeyboardChanged.emit()
@@ -5896,7 +6108,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         pcfg.quick_insert_characters = value
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.softKeyboardChanged.emit()
@@ -5974,9 +6186,160 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def ocrName(self) -> str:
         return self._ocr_name
 
+    def _repair_model_value(self) -> str:
+        override = getattr(self, "_repair_override", "")
+        if override:
+            return override
+        return getattr(self, "_inpaint_name", "lama_large_512px")
+
+    def _load_auto_inpaint_models(self) -> set[str]:
+        raw = getattr(getattr(pcfg, "drawpanel", None), "auto_inpaint_models", [])
+        if not isinstance(raw, (list, tuple, set)):
+            return set()
+        return {
+            str(name)
+            for name in raw
+            if str(name) in _LOW_COST_REPAIR_MODELS
+        }
+
+    def _set_inpaint_blocked_status(self) -> None:
+        self._set_status(
+            QCoreApplication.translate(
+                "DrawingPanel",
+                "A repair is still in progress. Please cancel it first.",
+            )
+        )
+
+    def _inpaint_busy_block(self) -> bool:
+        if getattr(self, "_inpaint_busy", False):
+            self._set_inpaint_blocked_status()
+            return True
+        return False
+
     @Property(str, notify=modulesChanged)
     def inpaintName(self) -> str:
-        return self._inpaint_name
+        return self._repair_model_value()
+
+    @Property(str, notify=modulesChanged)
+    def repairModel(self) -> str:
+        return self._repair_model_value()
+
+    @Slot(result="QVariantList")
+    def repairModelOptions(self) -> list[str]:
+        options = list(self.moduleOptions("inpainter"))
+        if "LLMInpaint" not in options:
+            options.append("LLMInpaint")
+        return options
+
+    @Slot(str)
+    def setRepairModel(self, value: str) -> None:
+        if self._inpaint_busy_block():
+            return
+        name = str(value or "")
+        if name:
+            self.setModuleChoice("inpainter", name)
+
+    @Property(bool, notify=drawingStateChanged)
+    def repairAutoAvailable(self) -> bool:
+        return self._repair_model_value() in _LOW_COST_REPAIR_MODELS
+
+    @Property(bool, notify=drawingStateChanged)
+    def repairAutoEnabled(self) -> bool:
+        model = self._repair_model_value()
+        return (
+            model in _LOW_COST_REPAIR_MODELS
+            and model in getattr(self, "_auto_inpaint_models", set())
+        )
+
+    @Slot(bool)
+    def setRepairAutoEnabled(self, enabled: bool) -> None:
+        if self._inpaint_busy_block():
+            return
+        model = self._repair_model_value()
+        if model not in _LOW_COST_REPAIR_MODELS:
+            return
+        value = bool(enabled)
+        models = set(getattr(self, "_auto_inpaint_models", set()))
+        if value:
+            if model in models:
+                return
+            models.add(model)
+        else:
+            if model not in models:
+                return
+            models.discard(model)
+        self._auto_inpaint_models = models
+        try:
+            pcfg.drawpanel.auto_inpaint_models = sorted(models)
+            if self._persist:
+                save_config_now()
+        except Exception as exc:
+            self._error = str(exc)
+        self.drawingStateChanged.emit()
+
+    def _should_auto_inpaint(self) -> bool:
+        return bool(
+            getattr(self, "_auto_inpaint_enabled", True)
+            and self.repairAutoEnabled
+        )
+
+    @Property(bool, notify=drawingStateChanged)
+    def repairHasSelection(self) -> bool:
+        return self._repair_selection_available()
+
+    def _repair_selection_available(self) -> bool:
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        staged = self._staged_rect
+        if (
+            isinstance(staged, dict)
+            and staged.get("page_name") == self._current_page_name()
+            and staged.get("mask") is not None
+        ):
+            return True
+        page = self._pages[self._page_index]
+        mask = self._ensure_page_mask(page)
+        if mask is None:
+            return False
+        arr = self._qimage_gray_array(mask)
+        if arr is None:
+            return False
+        try:
+            import numpy as np
+
+            return bool(np.any(arr > 127))
+        except Exception:
+            return False
+
+    @Property(str, notify=drawingStateChanged)
+    def repairSelectionMode(self) -> str:
+        if self._drawing_tool == "rect":
+            return "rect"
+        if self._drawing_tool in ("inpaint", "ai"):
+            return (
+                "wand" if self._brush_shape == "magicwand" and self._drawing_tool == "inpaint"
+                else "brush"
+            )
+        return ""
+
+    @Slot(str)
+    def setRepairSelection(self, mode: str) -> None:
+        if self._inpaint_busy_block():
+            return
+        self._clear_inpaint_confirm()
+        value = str(mode or "")
+        if value == "rect":
+            self.setDrawingTool("rect")
+            return
+        if value == "wand":
+            self.setDrawingTool("inpaint")
+            self.setBrushShape("magicwand")
+            return
+        if value == "brush":
+            self.setDrawingTool("inpaint")
+            if self._brush_shape == "magicwand":
+                self.setBrushShape("circle")
+            return
 
     @Property(str, notify=modulesChanged)
     def translatorName(self) -> str:
@@ -6084,7 +6447,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         setattr(pcfg.module, attr, value)
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception as exc:
                 self._error = str(exc)
         self.modulesChanged.emit()
@@ -6170,7 +6533,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if kind == "ocr":
             return self._ocr_name
         if kind == "inpainter":
-            return self._inpaint_name
+            return self._repair_model_value()
         if kind == "translator":
             return self._translator_name
         return ""
@@ -6178,15 +6541,40 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot(str, str)
     def setModuleChoice(self, kind: str, value: str) -> None:
         value = str(value)
+        if kind == "inpainter":
+            if self._inpaint_busy_block():
+                return
+            changed = False
+            if value == "LLMInpaint":
+                if self._repair_override != "LLMInpaint":
+                    self._repair_override = "LLMInpaint"
+                    changed = True
+            else:
+                if self._repair_override:
+                    self._repair_override = ""
+                    changed = True
+                if self._inpaint_name != value:
+                    self._inpaint_name = value
+                    changed = True
+            if changed:
+                self._clear_inpaint_confirm()
+                try:
+                    pcfg.module.inpainter = self._inpaint_name
+                    pcfg.drawpanel.repair_model = self._repair_override
+                    if self._persist:
+                        save_config_now()
+                except Exception as exc:
+                    self._error = str(exc)
+                self.modulesChanged.emit()
+                self.drawingStateChanged.emit()
+                self._set_status(f"inpainter: {self._repair_model_value()}")
+            return
         changed = False
         if kind == "textdetector" and self._detector_name != value:
             self._detector_name = value
             changed = True
         elif kind == "ocr" and self._ocr_name != value:
             self._ocr_name = value
-            changed = True
-        elif kind == "inpainter" and self._inpaint_name != value:
-            self._inpaint_name = value
             changed = True
         elif kind == "translator" and self._translator_name != value:
             self._translator_name = value
@@ -6196,7 +6584,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 try:
                     setattr(pcfg.module, kind, value)
                     if self._persist:
-                        save_config()
+                        save_config_now()
                 except Exception as exc:
                     self._error = str(exc)
             self.modulesChanged.emit()
@@ -6218,9 +6606,21 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._status_message = message
         self.statusChanged.emit()
 
+    @Slot(result=bool)
+    def flushPendingConfigSave(self) -> bool:
+        """Persist coalesced slider/field config edits immediately."""
+        return flush_config_save()
+
     @Slot(str)
     def triggerAction(self, action_id: str) -> None:
         self._last_action = str(action_id)
+        if self._inpaint_busy_block():
+            self.statusChanged.emit()
+            return
+        if self._inpaint_confirm is not None and self._last_action not in (
+            "inpaint_history",
+        ):
+            self._clear_inpaint_confirm()
         if self._last_action == "undo":
             self.undo()
         elif self._last_action == "redo":
@@ -6275,7 +6675,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             pcfg.display_lang = lang
             if self._persist:
                 try:
-                    save_config()
+                    save_config_now()
                 except Exception as exc:
                     self._error = str(exc)
             changed = True
@@ -6306,7 +6706,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.recent_proj_list = []
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception:
             pass
         self.recentChanged.emit()
@@ -6404,7 +6804,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._sync_active_style_from_global(fmt)
             if self._persist:
                 try:
-                    save_config()
+                    schedule_config_save()
                 except Exception:
                     pass
             self.textPanelChanged.emit()
@@ -6572,7 +6972,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._sync_active_style_from_global(fmt)
             if self._persist:
                 try:
-                    save_config()
+                    save_config_now()
                 except Exception:
                     pass
             self.textPanelChanged.emit()
@@ -6605,7 +7005,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._sync_active_style_from_global(fmt)
         if self._persist:
             try:
-                save_config()
+                save_config_now()
             except Exception:
                 pass
         self.textPanelChanged.emit()
@@ -6654,7 +7054,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 setattr(fmt, attr, target_value)
             except Exception:
                 return
-            self._sync_active_style_from_global(fmt)
+            # Avoid rewriting text_styles on every drag step; commitSelectedSpacing
+            # syncs the active preset once the gesture finishes.
             self.textPanelChanged.emit()
 
     @Slot()
@@ -6679,7 +7080,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             self._sync_active_style_from_global(fmt)
             if self._persist:
                 try:
-                    save_config()
+                    save_config_now()
                 except Exception:
                     pass
             self.textPanelChanged.emit()
@@ -6875,6 +7276,112 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return _source_text_from_lines(snap.get("source_lines") or [])
         return str(snap.get("translation") or "")
 
+    @Slot(int, result="QVariantMap")
+    def blockInlineEditData(self, bid: int) -> dict:
+        """Style/geometry snapshot for in-place canvas editing parity."""
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return {}
+        rect = blk.rect()
+        weight = int(getattr(blk, "font_weight", 0) or 0)
+        if weight <= 0:
+            weight = 400
+        try:
+            color = _rgb_hex(tuple(int(v) for v in list(blk.frgb)[:3]))
+        except Exception:
+            color = "#000000"
+        rich_display = ""
+        rich_text = str(getattr(blk, "rich_text", "") or "")
+        if rich_text:
+            try:
+                if plain_text_from_html(rich_text) == str(blk.translation or ""):
+                    rich_display = inline_rich_display_html(rich_text, color)
+            except Exception:
+                rich_display = ""
+        return {
+            "x": float(rect.x()),
+            "y": float(rect.y()),
+            "w": float(rect.width()),
+            "h": float(rect.height()),
+            "angle": float(blk.angle or 0.0),
+            "fontFamily": str(blk.font_family or "Microsoft YaHei UI"),
+            "fontSize": float(blk.font_size),
+            "fontWeight": weight,
+            "italic": bool(getattr(blk, "italic", False)),
+            "underline": bool(getattr(blk, "underline", False)),
+            "strikeout": bool(getattr(blk, "strikeout", False)),
+            "color": color,
+            "alignment": int(getattr(blk, "alignment", 0) or 0),
+            "vertical": bool(getattr(blk, "vertical", False)),
+            "lineSpacing": float(getattr(blk, "line_spacing", 1.2) or 1.2),
+            "letterSpacing": float(getattr(blk, "letter_spacing", 1.0) or 1.0),
+            "richDisplay": rich_display,
+        }
+
+    @Slot(int, result="QVariantList")
+    def blockEditCells(self, bid: int) -> list:
+        """Per-character caret cells for the in-place renderer overlay.
+
+        Only vertical blocks use this map: the inline editor renders through
+        the block texture while these cells position the caret, selection
+        highlight and mouse hit-test.  Returns ``[]`` whenever the renderer's
+        plain text does not match the block translation so QML can fall back
+        to the regular horizontal editor without mismatch.
+        """
+        blk = self._find_block(int(bid))
+        if blk is None or not bool(getattr(blk, "vertical", False)):
+            return []
+        rect = blk.rect()
+        try:
+            cells, plain = block_text_cells(
+                blk, float(rect.width()), float(rect.height())
+            )
+        except Exception:
+            return []
+        preview = getattr(blk, "_edit_preview_text", None)
+        expected = blk.translation if preview is None else preview
+        if plain != str(expected or ""):
+            return []
+        return [
+            [
+                int(cell.start),
+                int(cell.end),
+                float(cell.x),
+                float(cell.y),
+                float(cell.width),
+                float(cell.height),
+            ]
+            for cell in cells
+        ]
+
+    @Slot(int, str)
+    def setBlockEditPreview(self, bid: int, text: str) -> None:
+        """Transient IME composition text rendered by the block texture.
+
+        Never stored in the model or undo history; vertical inline editing
+        uses it so preedit glyphs participate in the real vertical layout.
+        """
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return
+        value = str(text)
+        if getattr(blk, "_edit_preview_text", None) == value:
+            return
+        setattr(blk, "_edit_preview_text", value)
+        self._invalidate_text_texture()
+        self._blocks_model.notify_block(blk)
+        self.repaintRequested.emit()
+
+    @Slot(int)
+    def clearBlockEditPreview(self, bid: int) -> None:
+        blk = self._find_block(int(bid))
+        if blk is None or getattr(blk, "_edit_preview_text", None) is None:
+            return
+        setattr(blk, "_edit_preview_text", None)
+        self._invalidate_text_texture()
+        self._blocks_model.notify_block(blk)
+        self.repaintRequested.emit()
+
     @Slot(int, int)
     def beginTextEdit(self, bid: int, field: int) -> None:
         """Start a coalesced text-edit session (field: 0 source, 1 translation)."""
@@ -6928,9 +7435,24 @@ class MainWindowController(ProjectStylesMixin, QObject):
         else:
             if blk.translation == value:
                 return False
+            before_rich = blk.rich_text
+            before_translation = blk.translation
+            before_snapshot = session.get("before") or {}
             blk.translation = value
-            if blk.rich_text:
-                blk.rich_text = ""
+            if value == str(before_snapshot.get("translation", "")):
+                # Typing back to the pre-session plain text restores the
+                # original markup instead of losing spans during the session.
+                blk.rich_text = str(before_snapshot.get("rich_text", "") or "")
+            elif blk.rich_text:
+                updated = _apply_rich_text_edit(
+                    blk.rich_text, before_translation, value
+                )
+                blk.rich_text = updated if updated is not None else ""
+            if (
+                blk.translation == before_translation
+                and blk.rich_text == before_rich
+            ):
+                return False
         self._after_blocks_edited([blk])
         self._text_edit_timer.start()
         return True
@@ -6962,6 +7484,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
         after = _snapshot_block(blk)
         field = session["field"]
         if self._block_field_from_snapshot(session["before"], field) == self._block_text_field(blk, field):
+            restored = str((session["before"] or {}).get("rich_text", "") or "")
+            if field == 1 and blk.rich_text != restored:
+                blk.rich_text = restored
+                self._blocks_model.notify_block(blk)
+                self._invalidate_text_texture()
+                self.blocksChanged.emit()
+                self.textPanelChanged.emit()
+                self.repaintRequested.emit()
             return
         command = _TextCommand(
             "text", [(session["page_name"], session["bid"], session["before"], after)]
@@ -7015,9 +7545,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if blk.translation == value:
             return False
         before = _snapshot_block(blk)
+        old_translation = blk.translation
+        old_rich = blk.rich_text
         blk.translation = value
-        if blk.rich_text:
-            blk.rich_text = ""
+        if old_rich:
+            updated = _apply_rich_text_edit(old_rich, old_translation, value)
+            blk.rich_text = updated if updated is not None else ""
         self._push_undo_command(
             _TextCommand(
                 "text",
@@ -7034,10 +7567,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
         def mutate(blk: BlockRecord) -> bool:
             if blk.translation == value:
                 return False
-            # Plain-text edits replace any rich-text overlay so the canvas does
-            # not keep rendering stale inline spans.
+            old_translation = blk.translation
+            old_rich = blk.rich_text
             blk.translation = value
-            blk.rich_text = ""
+            if old_rich:
+                updated = _apply_rich_text_edit(old_rich, old_translation, value)
+                blk.rich_text = updated if updated is not None else ""
+            if blk.translation == old_translation and blk.rich_text == old_rich:
+                return False
             return True
 
         self._apply_selected(mutate)
@@ -10195,11 +10732,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(str)
     def setDrawingTool(self, tool: str) -> None:
+        if self._inpaint_busy_block():
+            return
         value = str(tool or "hand")
         if value not in ("hand", "inpaint", "pen", "rect", "shape", "ai", "eraser"):
             value = "hand"
         if value == self._drawing_tool:
             return
+        self._clear_inpaint_confirm()
         self._drawing_tool = value
         if value != "inpaint" or self._brush_shape != "magicwand":
             self.clearMagicWandPreview()
@@ -10218,7 +10758,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 "shape": 6,
             }.get(value, 0)
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10236,7 +10776,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.mask_transparency = value / 100.0
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10265,14 +10805,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(float)
     def setBrushSize(self, size: float) -> None:
+        if self._inpaint_busy_block():
+            return
         value = max(1.0, min(1000.0, float(size)))
         if abs(value - self._brush_size) < 0.01:
             return
+        self._clear_inpaint_confirm()
         self._brush_size = value
         try:
             pcfg.drawpanel.inpainter_width = value
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10283,6 +10826,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(str)
     def setBrushShape(self, shape: str) -> None:
+        if self._inpaint_busy_block():
+            return
         value = str(shape or "circle").lower()
         if value in ("rect", "rectangle", "square"):
             value = "rect"
@@ -10292,6 +10837,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             value = "circle"
         if value == self._brush_shape:
             return
+        self._clear_inpaint_confirm()
         self._brush_shape = value
         if value != "magicwand":
             self.clearMagicWandPreview()
@@ -10302,7 +10848,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 "magicwand": 2,
             }[value]
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10313,14 +10859,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(int)
     def setWandTolerance(self, value: int) -> None:
+        if self._inpaint_busy_block():
+            return
         v = max(0, min(255, int(value)))
         if v == self._wand_tolerance:
             return
+        self._clear_inpaint_confirm()
         self._wand_tolerance = v
         try:
             pcfg.drawpanel.magicwand_tolerance = v
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.clearMagicWandPreview()
@@ -10332,14 +10881,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(int)
     def setWandRange(self, value: int) -> None:
+        if self._inpaint_busy_block():
+            return
         v = max(-50, min(50, int(value)))
         if v == self._wand_range:
             return
+        self._clear_inpaint_confirm()
         self._wand_range = v
         try:
             pcfg.drawpanel.magicwand_range = v
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.clearMagicWandPreview()
@@ -10351,14 +10903,17 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(int)
     def setWandFillMode(self, value: int) -> None:
+        if self._inpaint_busy_block():
+            return
         v = max(0, min(2, int(value)))
         if v == self._wand_fill_mode:
             return
+        self._clear_inpaint_confirm()
         self._wand_fill_mode = v
         try:
             pcfg.drawpanel.magicwand_fill_mode = v
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.clearMagicWandPreview()
@@ -10542,7 +11097,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.pentool_width = value
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10564,7 +11119,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.pentool_shape = 1 if value == "rect" else 0
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10579,7 +11134,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 int(self._pen_alpha),
             ]
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
 
@@ -10600,7 +11155,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.shape_fill_shape = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10618,7 +11173,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.shape_fill_color = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10636,7 +11191,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.shape_fill_alpha = value
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10654,7 +11209,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.shape_border_enabled = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10672,7 +11227,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.shape_border_width = value
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -10690,7 +11245,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.shape_border_color = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -11020,8 +11575,133 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return
         if busy:
             self._reset_bubble_edit()
+            self._inpaint_stage = "preparing"
+            self._inpaint_elapsed_seconds = 0
+            self._inpaint_progress_timer.start()
+            self.inpaintProgressChanged.emit()
+        else:
+            self._inpaint_progress_timer.stop()
+            self._inpaint_stage = "idle"
         self._inpaint_busy = busy
         self.inpaintStateChanged.emit()
+
+    @Property(str, notify=inpaintStateChanged)
+    def inpaintStage(self) -> str:
+        return self._inpaint_stage
+
+    @Property(int, notify=inpaintProgressChanged)
+    def inpaintElapsedSeconds(self) -> int:
+        return int(self._inpaint_elapsed_seconds)
+
+    @Property(bool, notify=inpaintConfirmChanged)
+    def inpaintConfirmPending(self) -> bool:
+        return self._inpaint_confirm is not None
+
+    @Property(str, notify=inpaintConfirmChanged)
+    def inpaintConfirmModel(self) -> str:
+        if not isinstance(self._inpaint_confirm, dict):
+            return ""
+        return str(self._inpaint_confirm.get("model") or "")
+
+    @Property(float, notify=inpaintConfirmChanged)
+    def inpaintConfirmAreaPercent(self) -> float:
+        if not isinstance(self._inpaint_confirm, dict):
+            return 0.0
+        return round(float(self._inpaint_confirm.get("area_ratio") or 0.0) * 100.0, 1)
+
+    @Property(int, notify=inpaintConfirmChanged)
+    def inpaintConfirmEstimateSeconds(self) -> int:
+        if not isinstance(self._inpaint_confirm, dict):
+            return 0
+        return int(round(float(self._inpaint_confirm.get("estimate_seconds") or 0.0)))
+
+    @Property(str, notify=inpaintConfirmChanged)
+    def inpaintConfirmReason(self) -> str:
+        if not isinstance(self._inpaint_confirm, dict):
+            return ""
+        return str(self._inpaint_confirm.get("reason") or "")
+
+    def _clear_inpaint_confirm(self) -> None:
+        if self._inpaint_confirm is None:
+            return
+        self._inpaint_confirm = None
+        self.inpaintConfirmChanged.emit()
+
+    def _start_inpaint_clock(self) -> None:
+        self._inpaint_started_at = time.monotonic()
+        self._inpaint_elapsed_seconds = 0
+        self._inpaint_progress_timer.start()
+        self.inpaintProgressChanged.emit()
+
+    def _on_inpaint_progress_tick(self) -> None:
+        if not self._inpaint_busy:
+            self._inpaint_progress_timer.stop()
+            return
+        elapsed = int(max(0.0, time.monotonic() - self._inpaint_started_at))
+        if elapsed != self._inpaint_elapsed_seconds:
+            self._inpaint_elapsed_seconds = elapsed
+            self.inpaintProgressChanged.emit()
+
+    def _on_inpaint_bridge_stage(self, stage: str) -> None:
+        if not self._inpaint_busy:
+            return
+        value = str(stage or "")
+        if not value or value == self._inpaint_stage:
+            return
+        self._inpaint_stage = value
+        self.inpaintStateChanged.emit()
+
+    @Slot(result=bool)
+    def confirmInpaint(self) -> bool:
+        request = self._inpaint_confirm
+        if not isinstance(request, dict):
+            return False
+        self._clear_inpaint_confirm()
+        kind = str(request.get("kind") or "")
+        if kind == "staged_rect":
+            return self._dispatch_staged_rect_repair()
+        if kind == "mask":
+            info = request.get("info")
+            if not isinstance(info, dict):
+                return False
+            return self._dispatch_mask_repair(info, str(request.get("mode") or "brush"))
+        return False
+
+    @Slot(result=bool)
+    def cancelInpaintConfirm(self) -> bool:
+        if self._inpaint_confirm is None:
+            return False
+        self._clear_inpaint_confirm()
+        return True
+
+    @Slot(result=bool)
+    def cancelInpaint(self) -> bool:
+        if self._inpaint_confirm is not None:
+            self._clear_inpaint_confirm()
+            self._set_status(
+                QCoreApplication.translate("DrawingPanel", "Repair cancelled")
+            )
+            return True
+        if not self._inpaint_busy:
+            return False
+        self._inpaint_cancel_requested = True
+        bridge = self._inpaint_bridge
+        cancel = getattr(bridge, "cancel", None)
+        if callable(cancel):
+            try:
+                if bool(cancel()):
+                    self._set_status(
+                        QCoreApplication.translate(
+                            "DrawingPanel", "Cancelling repair..."
+                        )
+                    )
+            except Exception as exc:
+                self._error = str(exc)
+        else:
+            self._on_inpaint_bridge_finished(
+                {"ok": False, "cancelled": True, "error": ""}
+            )
+        return True
 
     @Property(int, notify=drawingStateChanged)
     def rectDilate(self) -> int:
@@ -11032,16 +11712,19 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(int)
     def setRectDilate(self, value: int) -> None:
+        if self._inpaint_busy_block():
+            return
         v = max(0, min(100, int(value)))
         try:
             if int(getattr(pcfg.drawpanel, "recttool_dilate_ksize", 0)) == v:
                 return
             pcfg.drawpanel.recttool_dilate_ksize = v
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
             return
+        self._clear_inpaint_confirm()
         self._rebuild_staged_rect_mask()
         self.drawingStateChanged.emit()
 
@@ -11054,40 +11737,33 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @Slot(int)
     def setRectMethod(self, value: int) -> None:
+        if self._inpaint_busy_block():
+            return
         v = max(0, min(2, int(value)))
         try:
             if int(getattr(pcfg.drawpanel, "rectool_method", 0)) == v:
                 return
             pcfg.drawpanel.rectool_method = v
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
             return
+        self._clear_inpaint_confirm()
         self._rebuild_staged_rect_mask(recompute_base=True)
         self.drawingStateChanged.emit()
 
     @Property(bool, notify=drawingStateChanged)
     def rectAutoInpaint(self) -> bool:
-        return self._rect_auto
+        return self.repairAutoEnabled
 
     @Slot(bool)
     def setRectAutoInpaint(self, enabled: bool) -> None:
-        value = bool(enabled)
-        if value == self._rect_auto:
-            return
-        self._rect_auto = value
-        try:
-            pcfg.drawpanel.rectool_auto = value
-            if self._persist:
-                save_config()
-        except Exception as exc:
-            self._error = str(exc)
-        self.drawingStateChanged.emit()
+        self.setRepairAutoEnabled(enabled)
 
     @Slot(bool)
     def setAutoInpaintEnabled(self, enabled: bool) -> None:
-        """Test/demo seam; interactive auto-inpaint is enabled by default."""
+        """Test/demo seam; auto repair also requires a low-cost model preference."""
         self._auto_inpaint_enabled = bool(enabled)
 
     # ── AI inpaint tool config / Qwen padding ─────────────────
@@ -11144,7 +11820,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             else:
                 profile["value"] = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
         self.drawingStateChanged.emit()
@@ -11223,7 +11899,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 return
             pcfg.drawpanel.ai_mask_mode = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
             return
@@ -11245,7 +11921,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.inpaint_crop_ratio = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
             return
@@ -11266,7 +11942,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.inpaint_crop_mode = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception as exc:
             self._error = str(exc)
             return
@@ -11289,7 +11965,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Property(bool, notify=drawingStateChanged)
     def qwenPaddingVisible(self) -> bool:
         return (
-            str(self._inpaint_name) == "qwen-image-2-1-turbo"
+            self._repair_model_value() == "qwen-image-2-1-turbo"
             and str(self._drawing_tool) in ("inpaint", "rect")
         )
 
@@ -11305,7 +11981,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.qwen_padding.ratio = round(value, 1)
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
             return
@@ -11329,7 +12005,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.qwen_padding.minimum = v
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
             return
@@ -11345,7 +12021,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.drawpanel.qwen_padding.maximum = v
             if self._persist:
-                save_config()
+                schedule_config_save()
         except Exception as exc:
             self._error = str(exc)
             return
@@ -11357,6 +12033,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         for signal_name, handler in (
             ("finished", self._on_inpaint_bridge_finished),
             ("logMessage", self._on_inpaint_bridge_log),
+            ("stageChanged", self._on_inpaint_bridge_stage),
         ):
             signal = getattr(bridge, signal_name, None)
             if signal is None:
@@ -11374,6 +12051,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         for signal_name, handler in (
             ("finished", self._on_inpaint_bridge_finished),
             ("logMessage", self._on_inpaint_bridge_log),
+            ("stageChanged", self._on_inpaint_bridge_stage),
         ):
             signal = getattr(bridge, signal_name, None)
             if signal is None:
@@ -11403,16 +12081,29 @@ class MainWindowController(ProjectStylesMixin, QObject):
         data = payload if isinstance(payload, dict) else {}
         pending = self._pending_inpaint
         self._pending_inpaint = None
+        cancelled = bool(data.get("cancelled")) or bool(
+            self._inpaint_cancel_requested
+        )
+        self._inpaint_cancel_requested = False
+        elapsed = 0.0
+        if pending is not None and self._inpaint_started_at:
+            elapsed = max(0.0, time.monotonic() - self._inpaint_started_at)
+        model_key = str(
+            (pending or {}).get("model") or self._repair_model_value()
+        )
+        if pending is not None and elapsed >= 0.2:
+            self._inpaint_last_durations[model_key] = elapsed
         self._set_inpaint_busy(False)
         if pending is None:
             return
+        if cancelled:
+            self._set_status(
+                QCoreApplication.translate("DrawingPanel", "Repair cancelled")
+            )
+            return
         if not data.get("ok"):
             error = str(data.get("error") or "Inpainting failed")
-            self._rollback_mask_command(
-                pending.get("mask_command"),
-                str(pending.get("page_name") or ""),
-                pending.get("mask_before"),
-            )
+            # Keep the mask/selection so the user can adjust or retry.
             self._set_status(
                 QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
                 + (f": {error}" if error else "")
@@ -11425,15 +12116,46 @@ class MainWindowController(ProjectStylesMixin, QObject):
             )
         except Exception as exc:
             self._error = str(exc)
-            self._rollback_mask_command(
-                pending.get("mask_command"),
-                str(pending.get("page_name") or ""),
-                pending.get("mask_before"),
-            )
             self._set_status(
                 QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
                 + f": {exc}"
             )
+
+    def _request_mask_inpaint(self, info: dict, mode: str) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        if not isinstance(info, dict):
+            return False
+        page = next(
+            (p for p in self._pages if p.name == str(info.get("page_name") or "")),
+            None,
+        )
+        if page is None:
+            return False
+        model = "LLMInpaint" if mode == "ai" else self._repair_model_value()
+        area_ratio = self._repair_area_ratio(page, info.get("stroke_mask"))
+        if self._repair_needs_confirm(model, area_ratio):
+            self._stage_inpaint_confirm(
+                kind="mask",
+                model=model,
+                area_ratio=area_ratio,
+                info=dict(info),
+                mode=str(mode),
+            )
+            return True
+        self._clear_inpaint_confirm()
+        return self._dispatch_mask_repair(info, mode, model=model)
+
+    def _dispatch_mask_repair(
+        self, info: dict, mode: str, *, model: str | None = None
+    ) -> bool:
+        if self._inpaint_busy_block():
+            return False
+        chosen = str(model or self._repair_model_value())
+        if mode == "ai":
+            chosen = "LLMInpaint"
+        self._clear_inpaint_confirm()
+        return self._trigger_mask_inpaint(info, mode, model=chosen)
 
     def _cancel_accumulated_inpaint(self) -> None:
         self._accum_mask_timer.stop()
@@ -11540,19 +12262,16 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "after": state["after"],
             "erase": False,
         }
-        return self._trigger_mask_inpaint(info, state.get("mode") or "brush")
+        return self._request_mask_inpaint(info, state.get("mode") or "brush")
 
     @Slot(bool, bool, bool, result=bool)
     def finishMaskPaint(self, erase: bool, is_rect: bool, hold: bool = False) -> bool:
-        """Called after the canvas commits a mask stroke/box (auto-inpaint hook)."""
-        if not self._auto_inpaint_enabled or bool(erase):
+        """Called after the canvas commits a mask stroke/box (auto-repair hook)."""
+        if bool(erase):
             return False
-        if self._inpaint_busy:
-            self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "A repair is still in progress. Please wait."
-                )
-            )
+        if not self._should_auto_inpaint():
+            return False
+        if self._inpaint_busy_block():
             return False
         info = self._last_mask_paint
         if not isinstance(info, dict):
@@ -11564,8 +12283,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if tool == "inpaint":
             mode = "brush"
         elif tool == "rect":
-            if not self._rect_auto:
-                return False
             mode = "rect"
         elif tool == "ai":
             mode = "ai"
@@ -11575,36 +12292,18 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return self._accumulate_stroke(info, mode)
         if self._accum_state is not None:
             self._finish_accumulated_inpaint()
-        return self._trigger_mask_inpaint(info, mode)
+        return self._request_mask_inpaint(info, mode)
 
     @Slot(result=bool)
     def inpaintCurrentMask(self) -> bool:
-        """Manually repair the current page's mask / staged rectangle selection."""
-        if self._inpaint_busy:
-            self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "A repair is still in progress. Please wait."
-                )
-            )
+        """Start the unified repair for the current mask / staged rectangle."""
+        if self._inpaint_busy_block():
             return False
         if not (self._pages and 0 <= self._page_index < len(self._pages)):
             return False
         page = self._pages[self._page_index]
-        if self._drawing_tool == "rect":
-            if self._staged_rect is not None:
-                return self._trigger_staged_rect_inpaint()
-            info = self._last_mask_paint
-            if (
-                not isinstance(info, dict)
-                or info.get("page_name") != page.name
-                or not isinstance(info.get("rect"), (list, tuple))
-                or info.get("stroke_mask") is None
-            ):
-                self._set_status(
-                    QCoreApplication.translate("DrawingPanel", "No mask to inpaint")
-                )
-                return False
-            return self._trigger_mask_inpaint(info, "rect")
+        if self._drawing_tool == "rect" and self._staged_rect is not None:
+            return self._request_staged_rect_inpaint()
         mask = self._page_mask_numpy(page)
         if mask is None:
             self._set_status(
@@ -11625,8 +12324,13 @@ class MainWindowController(ProjectStylesMixin, QObject):
         x1, y1 = int(xs.min()), int(ys.min())
         x2, y2 = int(xs.max()) + 1, int(ys.max()) + 1
         cursor_mask = np.ascontiguousarray(mask[y1:y2, x1:x2])
-        mode = "ai" if self._drawing_tool == "ai" else "brush"
-        return self._trigger_mask_inpaint(
+        if self._drawing_tool == "rect":
+            mode = "rect"
+        elif self._drawing_tool == "ai":
+            mode = "ai"
+        else:
+            mode = "brush"
+        return self._request_mask_inpaint(
             {
                 "page_name": page.name,
                 "stroke_mask": cursor_mask,
@@ -11645,13 +12349,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         import numpy as np
 
         self.clearMagicWandPreview()
-        if self._inpaint_busy:
-            self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "A repair is still in progress. Please wait."
-                )
-            )
+        if self._inpaint_busy_block():
             return False
+        self._clear_inpaint_confirm()
         if not (self._pages and 0 <= self._page_index < len(self._pages)):
             return False
         if not self._directory:
@@ -11717,26 +12417,81 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 y2,
                 label=QCoreApplication.translate("UndoCommand", "Erase Inpaint"),
             )
-        return self._trigger_mask_inpaint(
-            {
-                "page_name": page.name,
-                "stroke_mask": region,
-                "rect": [x1, y1, x2, y2],
-                "command": None,
-                "before": None,
-                "after": None,
-                "erase": False,
-            },
-            "brush",
+        info = self._commit_mask_region(
+            page,
+            region,
+            x1,
+            y1,
+            x2,
+            y2,
+            label=QCoreApplication.translate("InpaintPanel", "Magic Wand"),
         )
+        if info is None:
+            return False
+        if self._should_auto_inpaint():
+            return self._request_mask_inpaint(info, "brush")
+        return True
 
-    def _trigger_mask_inpaint(self, info: dict, mode: str) -> bool:
-        if self._inpaint_busy:
-            self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "A repair is still in progress. Please wait."
-                )
-            )
+    def _commit_mask_region(
+        self,
+        page: PageData,
+        region,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        *,
+        label: str,
+    ) -> dict | None:
+        import numpy as np
+
+        if self._inpaint_busy_block():
+            return None
+        if not (0 <= self._page_index < len(self._pages)):
+            return None
+        before = self._ensure_page_mask(page)
+        if before is None:
+            return None
+        before_arr = self._qimage_gray_array(before)
+        if before_arr is None:
+            return None
+        arr = np.ascontiguousarray(np.asarray(region, dtype=np.uint8))
+        if arr.shape[:2] != (y2 - y1, x2 - x1):
+            return None
+        if before_arr.shape[0] < y2 or before_arr.shape[1] < x2:
+            return None
+        working = before_arr.copy()
+        sub = working[y1:y2, x1:x2]
+        merged = np.maximum(sub, arr)
+        if np.array_equal(merged, sub):
+            return None
+        working[y1:y2, x1:x2] = merged
+        before_copy = before.copy()
+        after_img = self._array_to_gray_qimage(working)
+        if after_img is None or after_img.isNull():
+            return None
+        after_copy = after_img.copy()
+        self._set_page_mask_image(page, after_img)
+        command = _MaskCommand("mask", page.name, before_copy, after_copy, label)
+        self._push_undo_command(command)
+        info = {
+            "page_name": page.name,
+            "stroke_mask": np.ascontiguousarray(merged),
+            "rect": [x1, y1, x2, y2],
+            "command": command,
+            "before": before_copy,
+            "after": after_copy,
+            "erase": False,
+        }
+        self._last_mask_paint = info
+        self._mark_unsaved()
+        self._set_status(label)
+        return info
+
+    def _trigger_mask_inpaint(
+        self, info: dict, mode: str, model: str | None = None
+    ) -> bool:
+        if self._inpaint_busy_block():
             return False
         if not self._directory:
             self._set_status(
@@ -11800,10 +12555,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
             config_snapshot = json.loads(json_dump_program_config(pcfg))
         except Exception:
             config_snapshot = {}
-        engine_name = (
-            "LLMInpaint"
-            if mode == "ai"
-            else str(getattr(pcfg.module, "inpainter", "") or "")
+        model_name = str(model or self._repair_model_value())
+        if mode == "ai":
+            model_name = "LLMInpaint"
+        engine_name = model_name or str(
+            getattr(pcfg.module, "inpainter", "") or ""
         )
         self._inpaint_request_serial += 1
         request_id = self._inpaint_request_serial
@@ -11839,6 +12595,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "directory": self._directory,
             "page_name": page.name,
             "mode": mode,
+            "model": engine_name,
             "rect": [x1, y1, x2, y2],
             "base_path": str(base_path),
             "source_digest": source_digest,
@@ -11849,6 +12606,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "mask_after": after_mask.copy() if isinstance(after_mask, QImage) else None,
         }
         self._last_mask_paint = None
+        self._clear_inpaint_confirm()
+        self._inpaint_cancel_requested = False
+        self._inpaint_started_at = time.monotonic()
         self._set_inpaint_busy(True)
         self._set_status(
             QCoreApplication.translate("DrawingPanel", "Inpainting...")
@@ -11862,11 +12622,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if not started:
             self._pending_inpaint = None
             self._set_inpaint_busy(False)
-            self._rollback_mask_command(
-                info.get("command"),
-                str(info.get("page_name") or ""),
-                info.get("before"),
-            )
+            # Keep the selection/mask so the user can retry or adjust it.
             self._set_status(
                 QCoreApplication.translate("InpaintThread", "Inpainting Failed.")
             )
@@ -12085,13 +12841,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return self.edit_in_photoshop()
 
     def edit_in_photoshop(self) -> bool:
-        if self._inpaint_busy:
-            self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "Wait for the current inpaint task to finish."
-                )
-            )
+        if self._inpaint_busy_block():
             return False
+        self._clear_inpaint_confirm()
         proj_ok = (
             self._pages
             and 0 <= self._page_index < len(self._pages)
@@ -12114,7 +12866,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 pcfg.drawpanel.photoshop_path = found
                 if self._persist:
                     try:
-                        save_config()
+                        save_config_now()
                     except Exception:
                         pass
             else:
@@ -12165,13 +12917,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         return self.refresh_from_photoshop()
 
     def refresh_from_photoshop(self) -> bool:
-        if self._inpaint_busy:
-            self._set_status(
-                QCoreApplication.translate(
-                    "DrawingPanel", "Wait for the current inpaint task to finish."
-                )
-            )
+        if self._inpaint_busy_block():
             return False
+        self._clear_inpaint_confirm()
         if not (
             self._pages
             and 0 <= self._page_index < len(self._pages)
@@ -12354,7 +13102,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.gsearch_case = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception:
             pass
         self.refreshSearch()
@@ -12372,7 +13120,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.gsearch_whole_word = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception:
             pass
         self.refreshSearch()
@@ -12390,7 +13138,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.gsearch_regex = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception:
             pass
         self.refreshSearch()
@@ -12408,7 +13156,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         try:
             pcfg.gsearch_range = value
             if self._persist:
-                save_config()
+                save_config_now()
         except Exception:
             pass
         self.refreshSearch()
@@ -13300,6 +14048,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def requestContextMenuAt(self, window_x: float, window_y: float) -> None:
         self.contextMenuRequested.emit(float(window_x), float(window_y))
 
+    @Slot(result=bool)
+    def hasClipboardText(self) -> bool:
+        clipboard = self._clipboard()
+        try:
+            return bool(clipboard is not None and str(clipboard.text() or ""))
+        except Exception:
+            return False
+
     def _panel_text_editor_field(self) -> str:
         if self._window is None:
             return ""
@@ -13481,6 +14237,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 before = list(blk.xyxy)
                 after = [before[0] + dx, before[1] + dy, before[2] + dx, before[3] + dy]
                 blk.xyxy = after
+                _map_bubble_shape_rect(blk, before, after)
                 blk.dirty = True
                 entries.append((blk.bid, before, list(after)))
                 self._blocks_model.notify_block(blk)
@@ -13521,6 +14278,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
             before = list(blk.xyxy)
             after = [before[0] + dx, before[1] + dy, before[2] + dx, before[3] + dy]
             blk.xyxy = after
+            _map_bubble_shape_rect(blk, before, after)
             blk.dirty = True
             entries.append((blk.bid, before, list(after)))
             self._blocks_model.notify_block(blk)
@@ -13542,25 +14300,122 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.geometryCommitted.emit("move")
         return True
 
+    def _cancel_resize_preview(self) -> bool:
+        session = getattr(self, "_resize_preview_session", None)
+        self._resize_preview_session = None
+        if not session:
+            return False
+        page = next(
+            (p for p in self._pages if p.name == session.get("page_name")),
+            None,
+        )
+        blk = (
+            next(
+                (b for b in page.blocks if b.bid == session.get("bid")),
+                None,
+            )
+            if page is not None
+            else None
+        )
+        if blk is None:
+            return False
+        before = list(session.get("before") or blk.xyxy)
+        if [float(v) for v in blk.xyxy] == [float(v) for v in before]:
+            return False
+        blk.xyxy = before
+        if page.name == self._current_page_name():
+            self._blocks_model.notify_block(blk)
+        self._invalidate_text_texture()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        return True
+
+    @Slot(result=bool)
+    def cancelResizePreview(self) -> bool:
+        """Drop a pending interactive resize preview without touching history."""
+        return self._cancel_resize_preview()
+
+    @Slot(int, float, float, float, float, result=bool)
+    def previewResizeBlock(
+        self, bid: int, x: float, y: float, w: float, h: float
+    ) -> bool:
+        """Apply a debounced resize preview without recording an undo step.
+
+        The original geometry is retained in a session until ``resizeBlock``
+        commits it as one transaction (or ``cancelResizePreview`` restores
+        it).  Text textures are invalidated so the canvas reflows at the
+        preview size instead of stretching the old bitmap.
+        """
+        blk = self._find_block(bid)
+        if blk is None:
+            return False
+        page_name = self._current_page_name()
+        session = getattr(self, "_resize_preview_session", None)
+        if (
+            session is None
+            or session.get("bid") != blk.bid
+            or session.get("page_name") != page_name
+        ):
+            self._cancel_resize_preview()
+            session = {
+                "page_name": page_name,
+                "bid": blk.bid,
+                "before": list(blk.xyxy),
+            }
+            self._resize_preview_session = session
+        x1 = float(x)
+        y1 = float(y)
+        x2 = x1 + max(4.0, float(w))
+        y2 = y1 + max(4.0, float(h))
+        target = [x1, y1, x2, y2]
+        if target == [float(v) for v in blk.xyxy]:
+            return False
+        blk.xyxy = target
+        self._blocks_model.notify_block(blk)
+        self._invalidate_text_texture()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+        return True
+
     @Slot(int, float, float, float, float)
     def resizeBlock(self, bid: int, x: float, y: float, w: float, h: float) -> None:
         """Commit a finished resize as one undoable geometry transaction."""
         blk = self._find_block(bid)
         if blk is None:
             return
+        page_name = self._current_page_name()
+        session = getattr(self, "_resize_preview_session", None)
+        has_session = bool(
+            session
+            and session.get("bid") == blk.bid
+            and session.get("page_name") == page_name
+        )
+        before = (
+            list(session["before"])
+            if has_session
+            else list(blk.xyxy)
+        )
+        self._resize_preview_session = None
         x1 = float(x)
         y1 = float(y)
         x2 = x1 + max(4.0, float(w))
         y2 = y1 + max(4.0, float(h))
-        if [x1, y1, x2, y2] == blk.xyxy:
-            return
-        before = list(blk.xyxy)
         after = [x1, y1, x2, y2]
+        if after == before:
+            if [float(v) for v in blk.xyxy] != [float(v) for v in before]:
+                blk.xyxy = before
+                self._blocks_model.notify_block(blk)
+                self._invalidate_text_texture()
+                self.blocksChanged.emit()
+                self.repaintRequested.emit()
+            return
         blk.xyxy = after
+        _map_bubble_shape_rect(blk, before, after)
         blk.dirty = True
         self._blocks_model.notify_block(blk)
+        self._invalidate_text_texture()
         self._push_geometry_command(
-            _GeometryCommand("resize", self._current_page_name(), [(bid, before, after)])
+            _GeometryCommand("resize", page_name, [(bid, before, after)])
         )
         self._mark_unsaved()
         self._refresh_page_dirty()
@@ -14644,7 +15499,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 blk = by_id.get(bid)
                 if blk is None:
                     continue
-                blk.xyxy = list(before if use_before else after)
+                source_rect = after if use_before else before
+                target_rect = before if use_before else after
+                blk.xyxy = list(target_rect)
+                _map_bubble_shape_rect(blk, source_rect, target_rect)
                 blk.dirty = True
                 changed_any = True
                 if page_name == current_name:
@@ -14886,6 +15744,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot()
     def undo(self) -> None:
         self.commitTextEdit()
+        self._cancel_resize_preview()
         if not self._undo_stack:
             return
         command = self._undo_stack.pop()
@@ -14896,6 +15755,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Slot()
     def redo(self) -> None:
         self.commitTextEdit()
+        self._cancel_resize_preview()
         if not self._redo_stack:
             return
         command = self._redo_stack.pop()
@@ -15167,7 +16027,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if not self._persist:
             return
         try:
-            save_config()
+            save_config_now()
         except Exception as exc:
             self._error = str(exc)
 

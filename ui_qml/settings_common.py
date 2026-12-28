@@ -2,8 +2,9 @@
 
 Pure-Python helpers only (no QtWidgets / qtpy).  Controllers wrap the real
 ``utils.config.pcfg`` so QML and the legacy panel keep a single source of
-truth; every mutating slot writes ``pcfg`` and calls ``save_config()`` unless
-the controller was constructed with ``persist=False`` (smoke / tests).
+truth; every mutating slot writes ``pcfg`` and persists through the shared
+coalescing saver unless the controller was constructed with ``persist=False``
+(smoke / tests).  Screens flush pending writes on close/save points.
 """
 
 from __future__ import annotations
@@ -23,6 +24,12 @@ from PySide6.QtCore import (
 
 from utils.config import pcfg, save_config
 from utils.logger import logger as LOGGER
+
+from .config_persistence import (
+    flush_config_save,
+    save_config_now,
+    schedule_config_save,
+)
 
 
 def translate(context: str, text: str) -> str:
@@ -68,13 +75,27 @@ class BaseSettingsController(QObject):
         super().__init__(parent)
         self._persist = bool(persist)
 
-    def _save(self) -> None:
+    def _save(self, deferred: bool = True) -> None:
+        """Persist settings; deferred coalesces slider/field repeats.
+
+        Continuous edits (held stepper keys, repeated writes from the same
+        gesture) are coalesced by the shared timer.  Pass ``deferred=False``
+        at an explicit commit point that must hit disk first.
+        """
         if not self._persist:
             return
         try:
-            save_config()
+            if deferred:
+                schedule_config_save()
+            else:
+                save_config_now()
         except Exception as exc:  # keep QML responsive; log the failure
             LOGGER.error(f"QML settings save failed: {exc}")
+
+    @Slot(result=bool)
+    def flushPendingConfigSave(self) -> bool:
+        """Write any coalesced settings immediately (window close/save)."""
+        return flush_config_save()
 
 
 class StringListModel(QAbstractListModel):
@@ -132,9 +153,12 @@ class StringListModel(QAbstractListModel):
 __all__ = [
     "BaseSettingsController",
     "StringListModel",
+    "flush_config_save",
     "local_path",
     "pcfg",
     "save_config",
+    "save_config_now",
+    "schedule_config_save",
     "signal_has_receivers",
     "translate",
 ]

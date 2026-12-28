@@ -181,6 +181,7 @@ Item {
             value: Math.log(thicknessSlider.pixelValue) / Math.log(1000)
             displayValue: thicknessSlider.pixelValue
             showPercent: false
+            onCommitted: MainWindow.flushPendingConfigSave()
             onMoved: thicknessRow.valueEdited(
                 Math.round(Math.pow(1000, value))
             )
@@ -551,6 +552,7 @@ Item {
                         to: 255
                         stepSize: 1
                         value: MainWindow.wandTolerance
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setWandTolerance(Math.round(value))
                     }
                 }
@@ -574,6 +576,7 @@ Item {
                         to: 50
                         stepSize: 1
                         value: MainWindow.wandRange
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setWandRange(Math.round(value))
                     }
                 }
@@ -628,6 +631,7 @@ Item {
                         to: 255
                         stepSize: 1
                         value: MainWindow.penAlpha
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setPenAlpha(Math.round(value))
                     }
                 }
@@ -743,6 +747,7 @@ Item {
                         to: 255
                         stepSize: 1
                         value: MainWindow.shapeFillAlpha
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setShapeFillAlpha(Math.round(value))
                     }
                 }
@@ -861,6 +866,7 @@ Item {
                         to: 100
                         stepSize: 1
                         value: MainWindow.rectDilate
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setRectDilate(Math.round(value))
                     }
                 }
@@ -1065,6 +1071,7 @@ Item {
                         to: 100
                         stepSize: 1
                         value: MainWindow.rectDilate
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setRectDilate(Math.round(value))
                     }
                 }
@@ -1260,6 +1267,7 @@ Item {
                         to: 100
                         stepSize: 1
                         value: Math.round(MainWindow.qwenAreaRatio * 10)
+                        onCommitted: MainWindow.flushPendingConfigSave()
                         onMoved: MainWindow.setQwenAreaRatio(value / 10)
                     }
                     Shared.AppNumberField {
@@ -1343,6 +1351,7 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     valueWidth: 0
                     value: MainWindow.maskOpacity
+                    onCommitted: MainWindow.flushPendingConfigSave()
                     onMoved: MainWindow.setMaskOpacity(Math.round(value))
                 }
             }

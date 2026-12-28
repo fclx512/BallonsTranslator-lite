@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
+import "../shell/components"
 import "."
 
 Item {
@@ -24,6 +25,8 @@ Item {
     property int translationSelectionEnd: 0
     property int pendingFocusBlockId: -1
     property string pendingFocusField: "translation"
+    property int pendingFocusStart: 0
+    property int pendingFocusEnd: 0
     property int pendingFocusAttempts: 0
 
     readonly property bool showSource: MainWindow.showSourceText
@@ -127,15 +130,34 @@ Item {
             root.lastFocusedTarget = "translation"
         }
         editor.forceActiveFocus()
-        editor.select(0, 0)
+        var docLen = String(editor.text).length
+        var start = Math.max(0, Math.min(docLen, root.pendingFocusStart))
+        var end = Math.max(start, Math.min(docLen, root.pendingFocusEnd))
+        editor.select(start, end)
         root.captureSelection(editor)
     }
 
     function requestEditorFocus(blockId, field) {
         root.pendingFocusBlockId = blockId
         root.pendingFocusField = field
+        root.pendingFocusStart = 0
+        root.pendingFocusEnd = 0
         root.pendingFocusAttempts = 0
         root.applyPendingFocus()
+    }
+
+    function requestSearchResultFocus() {
+        root.pendingFocusBlockId = MainWindow.searchResultFocusBlockId
+        root.pendingFocusField = MainWindow.searchResultFocusField
+        root.pendingFocusStart = MainWindow.searchResultFocusStart
+        root.pendingFocusEnd = MainWindow.searchResultFocusEnd
+        root.pendingFocusAttempts = 0
+        root.applyPendingFocus()
+    }
+
+    function closeSoftKeyboard() {
+        if (root.hostWindow && root.hostWindow.isSectionOpen("symbol"))
+            root.hostWindow.toggleSection("symbol")
     }
 
     function syncSoftKeyboardFor(target) {
@@ -659,15 +681,14 @@ Item {
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: function(eventPoint) {
-                            var win = blockCard.Window.window
-                            if (!win)
-                                return
                             var p = sourceArea.mapToItem(
-                                win.contentItem,
+                                root,
                                 eventPoint.position.x,
                                 eventPoint.position.y
                             )
-                            MainWindow.requestContextMenuAt(p.x, p.y)
+                            textEditContextMenu.openAt(
+                                sourceArea, root, p.x, p.y
+                            )
                         }
                     }
                     onCursorPositionChanged: if (activeFocus) root.captureSelection(sourceArea)
@@ -756,15 +777,14 @@ Item {
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: function(eventPoint) {
-                            var win = blockCard.Window.window
-                            if (!win)
-                                return
                             var p = translationArea.mapToItem(
-                                win.contentItem,
+                                root,
                                 eventPoint.position.x,
                                 eventPoint.position.y
                             )
-                            MainWindow.requestContextMenuAt(p.x, p.y)
+                            textEditContextMenu.openAt(
+                                translationArea, root, p.x, p.y
+                            )
                         }
                     }
                     onCursorPositionChanged: if (activeFocus) root.captureSelection(translationArea)
@@ -822,6 +842,25 @@ Item {
         function onPanelEditorFocusRequested(blockId, field) {
             root.requestEditorFocus(blockId, field)
         }
+        function onSearchResultFocusChanged() {
+            root.requestSearchResultFocus()
+        }
+        function onSoftKeyboardChanged() {
+            if (!MainWindow.softKeyboardEnabled) {
+                root.closeSoftKeyboard()
+                return
+            }
+            var se = root.sourceEditor
+            var te = root.translationEditor
+            if (se && se.activeFocus)
+                root.syncSoftKeyboardFor("source")
+            else if (te && te.activeFocus)
+                root.syncSoftKeyboardFor("translation")
+        }
+    }
+
+    EditorContextMenu {
+        id: textEditContextMenu
     }
 
     Component.onCompleted: {

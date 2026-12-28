@@ -204,7 +204,11 @@ def run(argv: list[str] | None = None) -> int:
         enable_window_shadow(window)
     if context.warnings:
         print("\n".join(context.warnings), file=sys.stderr)
-    return app.exec()
+    code = app.exec()
+    from .config_persistence import flush_config_save
+
+    flush_config_save()
+    return code
 
 
 def main() -> int:
