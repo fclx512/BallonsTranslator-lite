@@ -47,7 +47,7 @@
 | 语言 | Python 3.10+（随包嵌入式 Python 实测 **3.12.4**） |
 | UI 框架 | **PyQt6 6.11 / Qt 6.11**（通过 `qtpy` 兼容层；实际代码基本按 QtWidgets 写） |
 | 样式 | 全局 `config/stylesheet.css`，**约 3,235 行 QSS**；项目自定义 `@variable` 占位符，运行时由 Python 注入替换（2026-12-20 新增 4px 间距/圆角 token 注入 `@space*` / `@radius*`） |
-| 主题 | 内置两套亮/暗色板并存：`antheia-light` / `antheia-dark`（中性灰，默认）与 `eva-light` / `eva-dark`（原蓝灰）；运行时切换会就地重写 `icons/*.svg` 颜色 |
+| 主题 | 内置亮/暗两套色板：`eva-light` / `eva-dark`（经典蓝灰）；切换暗色模式时就地重写 `icons/*.svg` 颜色 |
 | 渲染/画布 | `QGraphicsView` + `QGraphicsScene` + 自定义 `QGraphicsItem`，配合大量 `QPainter` 自绘；QTextDocument/QTextEdit 承载富文本 |
 | 动画 | 手动 `QTimer` 驱动插值（`InOutExpo`），帧率由配置控制；少量 `QPropertyAnimation` |
 | 并发 | `QThread` + Qt 信号槽（大量 `Signal(...)`），管线在工作线程执行，图像处理用 OpenCV/Pillow/NumPy |
