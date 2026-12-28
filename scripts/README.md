@@ -19,21 +19,21 @@ pytest 与独立启动冒烟自动启用 `scripts/test_config_sandbox.py` 的配
 | `scripts/verify.py` | **一键检查**：语法 → 文档 → 审计 → 展示台覆盖 → 上游巡检 → i18n → 动画节奏 → qm → 冒烟；成功每步只打一行（上游巡检漂移只告警不失败） | `python scripts/verify.py`（`--smoke` 强制冒烟，`--all` 全量语法，`--full` 发版门禁追加 ruff+pytest） |
 | `scripts/test_config_sandbox.py` | 测试配置隔离：pytest 收集前与独立启动冒烟共用临时配置目录；Python audit hook 拒绝对真实 config 目录的写入、替换及删除，持续至进程退出 | 非独立入口；由 `tests/conftest.py` 与 `tests/test_startup_imports.py` 自动启用 |
 | `scripts/check_syntax.py` | 语法检查（编译 + 混合缩进 + UTF-8 BOM） | `python scripts/check_syntax.py <文件...>` |
-| `scripts/check_i18n_syntax.py` | 检查 `self.tr()` 首参是否 f-string / 运行时拼接、`QCoreApplication.translate()` 前两参是否字面量——这些写法提取不到，永远不会被翻译；模块参数 description 与饼菜单动态改名登记豁免 | `python scripts/check_i18n_syntax.py [--verbose]` |
+| `scripts/check_i18n_syntax.py` | 检查 `self.tr()` 首参是否 f-string / 运行时拼接 / 相邻字面量隐式拼接、`QCoreApplication.translate()` 前两参是否字面量——这些写法提取不到，永远不会被翻译；跳过审计登记表里的 suspended 文件；模块参数 description 与饼菜单动态改名登记豁免 | `python scripts/check_i18n_syntax.py [--verbose]` |
 | `scripts/check_widget_usage.py` | 阻止 `ui/` 新增原生 `QComboBox`/`QSpinBox`/`QLineEdit`/`QTextEdit`（圆角样式走类名选择器，原生类静默掉样式）；存量 11 处按文件计数登记，只许降不许升 | `python scripts/check_widget_usage.py [--verbose]` |
-| `scripts/check_docs.py` | 校验 `AGENTS.md` 与 `docs/` 活文档的路径/符号引用、行号引用、相对链接目标 + scripts/README 登记齐全 | `python scripts/check_docs.py` |
+| `scripts/check_docs.py` | 校验 `AGENTS.md`、`docs/` 与 `scripts/README.md`、`scripts/probes/README.md` 的路径/符号引用（支持 `类.成员` 点分形式）、行号引用、相对链接目标；跳过 `tmp/` 运行时产物；scripts/ 登记齐全 | `python scripts/check_docs.py` |
 | `scripts/check_audit.py` | 审计登记表契约（deprecated 残留引用 / suspended 被 import） | `python scripts/check_audit.py` |
 | `scripts/check_showcase.py` | 展示台覆盖校验：`ui/custom_widget` 每个导出必须在 `scripts/style_showcase.py` 展示或 `EXCLUDED` 登记（纯 AST，不导入 Qt） | `python scripts/check_showcase.py` |
 | `scripts/check_upstream_drift.py` | **上游契约漂移巡检**（纯 AST，不 import 两侧代码）：比对 `TextBlock`/`FontFormat` 字段与默认值、效果类型注册表、工程写入键，只报「相对基线的新变化」；上游不存在时自动跳过 | `python scripts/check_upstream_drift.py`（`--update-baseline` 重算基线，`--print` 打印契约面）；上游路径用 `--upstream` 或环境变量 `BT_UPSTREAM_ROOT` |
 | `scripts/check_cuda_env.py` | CUDA 索引存活 + 解释器环境**只读**体检（L3 真环境层，不安装任何东西）：索引是否仍可装（`cu124` 已 EOL 就是没查这个才漏掉的）、指定解释器的 torch/onnxruntime 状态与 onnxruntime 双发行名混合态 | `python scripts/check_cuda_env.py [--indexes\|--env] [--python <python.exe>] [--json]`；分层与判据见 `docs/技术实现/CUDA环境与索引_说明.md` |
 | `scripts/install_cuda_bundle.py` | 检查配套 Windows Python 的 GPU 档位与 Torch/ONNX Runtime 运行状态；默认检查不改动，`--json` 仍只读；仅显式 `--install` 才联网更换 bundle 内组件 | `ballontrans_pylibs_win\python.exe scripts\install_cuda_bundle.py [--json\|--install]`；普通用户应下载档位匹配的完整包 |
 | `scripts/check_bundle.py` | 离线核对发行目录的源码兼容契约、Python/profile、精确 distributions 与模型文件；可选写入该发行包的 `runtime-manifest.json`。静态成功不等于真实推理验收 | `ballontrans_pylibs_win\python.exe scripts\check_bundle.py --profile cpu\|cu126\|cu130\|cu132 [--include-vl] [--include-vl18] [--write-manifest --bundle-id ID]`；发行范围见 `runtime_compatibility.json` 与 `docs/基础速查/依赖库说明.md` |
-| `scripts/i18n_check.py` | 审计 i18n（硬编码中文、缺失/多余的 .ts 条目），发版前 `--ci` | `python scripts/i18n_check.py` |
+| `scripts/i18n_check.py` | 审计 i18n（硬编码中文、缺失/多余的 .ts 条目；含 `{}` 占位符与 `\uXXXX`/`\n` 转义），发版前 `--ci` | `python scripts/i18n_check.py` |
 | `scripts/check_anim_rhythm.py` | **演示动画节奏校验器**：检查 `scripts/gen_help_anim.py::SCENES` 全部场景的**有效时间轴**——由 `scripts/anim_kit.py::resolve_timeline` 解析（本类手写 F_* 优先 → `RHYTHM` 档位算出 → 继承值，渲染侧 `scripts/anim_kit.py::apply_timeline` 同源，杜绝"校验读类属性、渲染读实例覆写"的假绿灯）；不变量：`EMPH_SEG` 合法（`None` = 跟随 MOVE 段）、`N_FRAMES >= 10` 且大于 `F_FADE`、`F_PRESS < F_CLICK <= F_MOVE_START <= F_MOVE_END < F_FADE`（点击可就地触发过渡故非严格）。`verify_timeline` / `verify_scene_timeline`（类属性，不建 Qt）与 `verify_plan`（`CursorPlan` 按下/航点/淡出帧序，覆盖无 F_* 常量的 README 大画幅场景）两条线 | `python scripts/check_anim_rhythm.py` |
 | `scripts/check_anim_cursor.py` | **演示动画落点/层级/裁剪校验器**：构造 `scripts/gen_readme_anim.py::FormatTourScene` 与 `scripts/gen_readme_showcase.py::ShowcaseScene`，核对①航点 == 控件场景中心（`scripts/anim_kit.py::widget_scene_center`）/ 手绘色板格子·下拉行落点 == 布点对象（`scripts/anim_kit.py::PopupPalette` / `scripts/anim_kit.py::PopupDropdown`）/ 画布块 == `scripts/anim_kit.py::graphics_item_scene_rect` 中心（**先把布局推进到渲染期最终态再比**：`ensurePolished`+`processEvents`+`grab`，否则构造期读数自洽会把"漏激活布局"漏掉）；②覆盖层每帧置顶（`scripts/anim_kit.py::AnimScene`）；③光标不被手绘弹层裁剪/调暗（`verify_cursor_paint`）。需 QApplication，环境不可用时跳过不阻断；负向回归见 `tests/test_anim_checks.py` | `python scripts/check_anim_cursor.py` |
 | `scripts/qm_compile.py` | 编译 `.ts` → `.qm`（Qt 二进制翻译文件） | `python scripts/qm_compile.py translate/zh_CN.ts translate/zh_CN.qm` |
-| `scripts/ts_auto_fill.py` | 自动同步 `self.tr()` 调用与 `.ts` 文件，`--apply` 后自动重编 .qm | `python scripts/ts_auto_fill.py --apply` |
-| `scripts/i18n_common.py` | i18n_check / ts_auto_fill 共用的提取逻辑与孤儿白名单（非入口，勿单独运行） | — |
+| `scripts/ts_auto_fill.py` | 自动同步 `self.tr()` 调用与 `.ts` 文件（含 `{}` 占位符条目），`--apply` 后自动重编 .qm | `python scripts/ts_auto_fill.py --apply` |
+| `scripts/i18n_common.py` | i18n_check / ts_auto_fill 共用的提取逻辑（含 `{}` 占位符与 Python 转义解码）与孤儿白名单（非入口，勿单独运行） | — |
 
 ### verify.py 两级用法
 
