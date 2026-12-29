@@ -94,7 +94,7 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     "font_family": FieldSpec("fontformat", "str", description="Font family name."),
     "font_size": FieldSpec(
         "fontformat", "number", 4.0, 1000.0,
-        description="Declared font size in page pixels (renderer shrinks to fit when needed).",
+        description="Declared font size in page pixels; wrapping does not shrink it automatically (use fit or lower it for explicit lines).",
     ),
     "font_weight": FieldSpec(
         "fontformat", "weight", 100.0, 900.0,
@@ -117,7 +117,8 @@ FIELD_SPECS: dict[str, FieldSpec] = {
         description="Stroke color [r, g, b]; set it together with stroke_width > 0.",
     ),
     "stroke_width": FieldSpec(
-        "fontformat", "number", 0.0, 64.0, description="Outline width in pixels (0 disables)."
+        "fontformat", "number", 0.0, 2.0,
+        description="Outline width as a multiple of font size (e.g. 0.10 ≈ 5px pen at 50px; 0 disables).",
     ),
     "italic": FieldSpec("fontformat", "bool"),
     "underline": FieldSpec("fontformat", "bool"),

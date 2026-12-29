@@ -114,12 +114,12 @@ class AgentTypesetSessionTest(unittest.TestCase):
 
         edit = core.edit_draft(
             self.work,
-            {"pages": {"p1.png": [{"id": 0, "line_spacing": 1.1, "stroke_width": 2.5}]}},
+            {"pages": {"p1.png": [{"id": 0, "line_spacing": 1.1, "stroke_width": 0.12}]}},
         )
         self.assertTrue(edit["ok"])
         summary = core.show_blocks(self.work)["blocks"][0]
         self.assertAlmostEqual(summary["line_spacing"], 1.1)
-        self.assertAlmostEqual(summary["stroke_width"], 2.5)
+        self.assertAlmostEqual(summary["stroke_width"], 0.12)
 
         proposal = core.build_proposal(self.work, note="test")
         self.assertEqual(proposal["status"], "ready_for_review")
