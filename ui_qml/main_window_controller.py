@@ -4828,26 +4828,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def openImageFile(self, path: str) -> bool:
         return self.open_image_files([path])
 
-    @Slot(str, result=bool)
-    def openAiDraft(self, path: str) -> bool:
-        """Open the project copy produced by the agent, located via its marker."""
-        raw_path = self._local_path(path)
-        target = Path(raw_path)
-        if target.is_file():
-            target = target.parent
-        if not target.is_dir():
-            self._error = f"AI draft directory does not exist: {raw_path}"
-            self._set_status(self._error)
-            return False
-        from .ai_draft import resolve_ai_draft_project
-
-        project_json = resolve_ai_draft_project(target)
-        if project_json is None:
-            self._error = "Selected folder is not a recognized AI draft"
-            self._set_status(self._error)
-            return False
-        return self.load_project(str(project_json))
-
     @Slot("QVariantList", result=bool)
     def openDroppedUrls(self, urls) -> bool:
         paths: list[str] = []

@@ -491,11 +491,6 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
-            name: "openAiDraft"
-            type: "bool"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method {
             name: "openDroppedUrls"
             type: "bool"
             Parameter { name: "arg0"; type: "QVariantList" }

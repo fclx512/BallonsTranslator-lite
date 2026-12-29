@@ -2446,10 +2446,6 @@ No block parameters change; the styles just leave the list.</source>
             <source>Select Directory</source>
             <translation>选择文件夹</translation>
         </message>
-        <message>
-            <source>Open AI Draft ...</source>
-            <translation>打开 AI 初稿...</translation>
-        </message>
     </context>
     <context>
         <name>MainWindow</name>

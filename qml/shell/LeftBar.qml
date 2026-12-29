@@ -139,10 +139,6 @@ Rectangle {
             onTriggered: projectDialog.open()
         }
         ShellMenuItem {
-            text: qsTranslate("LeftBar", "Open AI Draft ...")
-            onTriggered: aiDraftDialog.open()
-        }
-        ShellMenuItem {
             text: qsTranslate("LeftBar", "Open Image ...")
             onTriggered: MainWindow.triggerAction("open_image")
         }
@@ -221,12 +217,6 @@ Rectangle {
         id: folderDialog
         title: qsTranslate("LeftBar", "Select Directory")
         onAccepted: MainWindow.loadProject(selectedFolder)
-    }
-
-    FolderDialog {
-        id: aiDraftDialog
-        title: qsTranslate("LeftBar", "Open AI Draft ...")
-        onAccepted: MainWindow.openAiDraft(selectedFolder)
     }
 
     FileDialog {
