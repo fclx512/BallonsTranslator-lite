@@ -187,7 +187,6 @@ def main():
         (ctx, s)
         for ctx, s in ts_entries
         if (ctx, s) not in all_tr
-        and "{" not in s
         and ctx not in KNOWN_ORPHAN_CONTEXTS
     )
 

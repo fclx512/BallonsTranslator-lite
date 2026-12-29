@@ -21,7 +21,7 @@ UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，�
 
 - 批量写回只走 `ui/batch_ops.py`；批量备份只走 `utils/batch_versions.py`。工作台界面不写几何、不碰 `proj.pages`、不绕开 batch_ops；验收判据是 `utils/block_actions.py::page_data_needs_sync` 为假。
 - 区域再检测的落点判据是几何启发式，改动必须过本地回归台 `scripts/region_redetect_order.py`（无 CI，不会自动跑）。
-- 带权重的模块必须声明 `download_file_list` 落盘路径与 `model_package` 包描述（`save_dir` 字段不可用），见 `docs/技术实现/模型文件管理_设计方案_存档.md`。
+- 带权重的成包模块必须声明 `download_file_list` 逐条 `save_files` 落盘路径与 `model_package` 包描述（文件型包不声明 `dir`；`save_dir` 字段不可用），见 `docs/技术实现/模型文件管理_设计方案_存档.md`。
 - 改 `pcfg` 后显式 `save_config()`；只有 `closeEvent` 与 `ConfigPanel.hideEvent` 自动保存。
 - 模块级翻译表在字面量定义处用 `QCoreApplication.translate("上下文", "...")`，不要 `self.tr(variable)` 间接查表。
 - 删除文件前先在 `scripts/audit_registry.json` 登记 `deprecated`。
