@@ -727,9 +727,9 @@ def run_checks(ctx: TypingPrototypeContext, out_dir: Path, stderr_probe=None) ->
         and int(format_group.property("borderWidth")) == 1
         and int(text_list_group.property("borderWidth")) == 1
         and format_group.property("borderColor").name().lower()
-            == ctx.theme.border.name().lower()
+            == ctx.theme.cardBorder.name().lower()
         and text_list_group.property("borderColor").name().lower()
-            == ctx.theme.border.name().lower()
+            == ctx.theme.cardBorder.name().lower()
         and abs(_scene_rect(text_list_group)[1] - (
             _scene_rect(format_group)[1] + _scene_rect(format_group)[3]
         ) - 8.0) < 1.0,
@@ -788,17 +788,17 @@ def run_checks(ctx: TypingPrototypeContext, out_dir: Path, stderr_probe=None) ->
             wait_ms(20)
 
     check(
-        "page list theme animation starts from the light recessed color",
+        "page list theme animation starts from the light card surface",
         ctx.theme.animationEnabled is True
         and ctx.theme.isDark is False
-        and wait_page_bar_color(ctx.theme.bgRecessed.name()),
+        and wait_page_bar_color(ctx.theme.bgCard.name()),
         f"enabled={ctx.theme.animationEnabled} color={page_bar_color_name()}",
     )
     _click_item(window, _find(window, "themeToggleButton"))
-    dark_expected = ctx.theme.bgRecessed.name()
+    dark_expected = ctx.theme.bgCard.name()
     dark_settled = wait_page_bar_color(dark_expected, 1000)
     check(
-        "theme switch animates page list to dark bgRecessed within 1s",
+        "theme switch animates page list to dark card surface within 1s",
         ctx.theme.animationEnabled is True
         and ctx.theme.isDark is True
         and dark_settled,
@@ -806,10 +806,10 @@ def run_checks(ctx: TypingPrototypeContext, out_dir: Path, stderr_probe=None) ->
         f"actual={page_bar_color_name()}",
     )
     _click_item(window, _find(window, "themeToggleButton"))
-    light_expected = ctx.theme.bgRecessed.name()
+    light_expected = ctx.theme.bgCard.name()
     light_settled = wait_page_bar_color(light_expected, 1000)
     check(
-        "theme switch animates page list back to light bgRecessed within 1s",
+        "theme switch animates page list back to light card surface within 1s",
         ctx.theme.animationEnabled is True
         and ctx.theme.isDark is False
         and light_settled,
@@ -2039,7 +2039,7 @@ def run_checks(ctx: TypingPrototypeContext, out_dir: Path, stderr_probe=None) ->
     # dark theme screenshots with a section popup open
     _click_item(window, _find(window, "themeToggleButton"))
     wait_ms(300)
-    dark_settled_drawer = wait_page_bar_color(ctx.theme.bgRecessed.name(), 1000)
+    dark_settled_drawer = wait_page_bar_color(ctx.theme.bgCard.name(), 1000)
     check(
         "EVA theme toggles to dark with animations enabled",
         ctx.theme.isDark is True
@@ -2904,6 +2904,38 @@ def run_checks(ctx: TypingPrototypeContext, out_dir: Path, stderr_probe=None) ->
         and bool(second_chip.property("strokeVisible")),
         f"presets={presets_with_stroke!r}",
     )
+    names_before_drag = [p["name"] for p in controller.stylePresets]
+    first_chip = _find(window, "stylePresetChip_0")
+    drag_start = _scene_point(first_chip, 0.35, 0.5)
+    drag_end = _scene_point(second_chip, 0.75, 0.5)
+    QTest.mousePress(
+        window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, drag_start
+    )
+    QTest.mouseMove(
+        window,
+        QPoint(
+            round((drag_start.x() + drag_end.x()) / 2),
+            round((drag_start.y() + drag_end.y()) / 2),
+        ),
+        20,
+    )
+    wait_ms(60)
+    QTest.mouseMove(window, drag_end, 20)
+    wait_ms(60)
+    dragging_preset = bool(_find(window, "stylePresetArea").property("dragging"))
+    QTest.mouseRelease(
+        window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, drag_end
+    )
+    wait_ms(240)
+    names_after_drag = [p["name"] for p in controller.stylePresets]
+    check(
+        "dragging a style preset chip reorders the presets",
+        len(names_before_drag) == 2
+        and dragging_preset
+        and names_after_drag == [names_before_drag[1], names_before_drag[0]],
+        f"dragging={dragging_preset} before={names_before_drag} after={names_after_drag}",
+    )
+    second_chip = _find_optional(window, "stylePresetChip_1")
     chip_menu = open_chip_menu(1)
     _click_item(window, _find(window, "deleteStylePresetItem"))
     wait_ms(240)

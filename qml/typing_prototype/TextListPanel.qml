@@ -24,6 +24,8 @@ Item {
     property int translationSelectionEnd: 0
     property int pendingFocusBlockId: -1
     property string pendingFocusField: "translation"
+    property int pendingFocusStart: 0
+    property int pendingFocusEnd: 0
     property int pendingFocusAttempts: 0
 
     readonly property bool showSource: MainWindow.showSourceText
@@ -127,13 +129,27 @@ Item {
             root.lastFocusedTarget = "translation"
         }
         editor.forceActiveFocus()
-        editor.select(0, 0)
+        var docLen = String(editor.text).length
+        var start = Math.max(0, Math.min(docLen, root.pendingFocusStart))
+        var end = Math.max(start, Math.min(docLen, root.pendingFocusEnd))
+        editor.select(start, end)
         root.captureSelection(editor)
     }
 
     function requestEditorFocus(blockId, field) {
         root.pendingFocusBlockId = blockId
         root.pendingFocusField = field
+        root.pendingFocusStart = 0
+        root.pendingFocusEnd = 0
+        root.pendingFocusAttempts = 0
+        root.applyPendingFocus()
+    }
+
+    function requestSearchResultFocus() {
+        root.pendingFocusBlockId = MainWindow.searchResultFocusBlockId
+        root.pendingFocusField = MainWindow.searchResultFocusField
+        root.pendingFocusStart = MainWindow.searchResultFocusStart
+        root.pendingFocusEnd = MainWindow.searchResultFocusEnd
         root.pendingFocusAttempts = 0
         root.applyPendingFocus()
     }
@@ -821,6 +837,19 @@ Item {
         }
         function onPanelEditorFocusRequested(blockId, field) {
             root.requestEditorFocus(blockId, field)
+        }
+        function onSearchResultFocusChanged() {
+            root.requestSearchResultFocus()
+        }
+        function onSoftKeyboardChanged() {
+            if (!MainWindow.softKeyboardEnabled)
+                return
+            var se = root.sourceEditor
+            var te = root.translationEditor
+            if (se && se.activeFocus)
+                root.syncSoftKeyboardFor("source")
+            else if (te && te.activeFocus)
+                root.syncSoftKeyboardFor("translation")
         }
     }
 

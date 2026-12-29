@@ -20,6 +20,7 @@ Module {
         Property { name: "bgPressed"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "bgRecessed"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "border"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "cardBorder"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "textPrimary"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "textSecondary"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "textMuted"; type: "QColor"; isReadonly: true; notify: "changed" }

@@ -27,8 +27,11 @@ Supported rich-text features:
 * Block effects from ``FontFormat`` mirrored on ``BlockRecord``: stroke,
   Gaussian shadow (radius/strength/color/offset, optional ``shadow_include_stroke``
   when the host exposes it), optional linear-gradient fill (``gradient_*``
-  attributes when the host exposes them), opacity, alignment, line spacing,
-  adaptive shrink-to-fit.
+  attributes when the host exposes them), opacity, alignment, line spacing.
+* Canvas edit geometry: layout plans emit UTF-16 offsets and cell/band
+  rectangles (``ui_qml.block_text_renderer::block_edit_layout``) so the QML
+  hidden input overlay maps clicks, carets and selections onto the same
+  layout used for painting.
 * Global typography switches read once per paint through
   ``ui_qml/typography_rules.py``: vertical punctuation position, compact
   vertical punctuation spacing, and half-width corner brackets (vertical and
@@ -40,7 +43,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from html import unescape
 from html.parser import HTMLParser
@@ -154,8 +157,6 @@ EMPHASIS_FONT_SCALE = 0.5
 EMPHASIS_GAP_SCALE = 0.08
 DEFAULT_FONT_FAMILY = "Microsoft YaHei UI"
 MIN_PIXEL_SIZE = 4
-MAX_FIT_ITERATIONS = 24
-FIT_STEP = 0.92
 EFFECT_RASTER_GUARD = 2.0
 
 
@@ -313,6 +314,7 @@ class _RunStyle:
 class _Run:
     text: str
     style: _RunStyle
+    offset: int = -1
 
 
 @dataclass(frozen=True)
@@ -1515,6 +1517,48 @@ def _plain_paragraphs(text: str, base_style: _RunStyle) -> tuple[_Paragraph, ...
     return tuple(paragraphs)
 
 
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _offset_paragraphs(
+    paragraphs: Sequence[_Paragraph],
+) -> tuple[_Paragraph, ...]:
+    """Attach UTF-16 offsets to every run; paragraphs join with one newline."""
+    offset = 0
+    result: list[_Paragraph] = []
+    for index, para in enumerate(paragraphs):
+        runs: list[_Run] = []
+        for run in para.runs:
+            runs.append(_Run(run.text, run.style, offset))
+            offset += _utf16_len(run.text)
+        result.append(
+            _Paragraph(
+                runs=tuple(runs),
+                line_spacing=para.line_spacing,
+                line_distance=para.line_distance,
+                line_height_px=para.line_height_px,
+            )
+        )
+        if index < len(paragraphs) - 1:
+            offset += 1
+    return tuple(result)
+
+
+def _paragraphs_plain_text(paragraphs: Sequence[_Paragraph]) -> str:
+    return "\n".join(
+        "".join(run.text for run in para.runs) for para in paragraphs
+    )
+
+
+def block_edit_plain_text(blk) -> str:
+    base_style = _base_style_from_block(blk)
+    paragraphs = _paragraphs_for_block(blk, base_style)
+    if not paragraphs:
+        return ""
+    return _paragraphs_plain_text(paragraphs)
+
+
 def _paragraphs_for_block(blk, base_style: _RunStyle) -> tuple[_Paragraph, ...]:
     rich_text = str(getattr(blk, "rich_text", "") or "")
     if rich_text:
@@ -1828,7 +1872,9 @@ def _merge_ligature_atoms(atoms: Sequence[object], scale: float) -> list[object]
             if not allowed:
                 continue
             if _ligature_substitutes(text, *_font_key(style, scale)):
-                result.append(_GlyphAtom(text, style))
+                result.append(
+                    _GlyphAtom(text, style, sequence[0].offset)
+                )
                 index += length
                 merged = True
                 break
@@ -1904,6 +1950,7 @@ def _prevent_break(previous: object, current: object) -> bool:
 class _GlyphAtom:
     text: str
     style: _RunStyle
+    offset: int = -1
 
 
 @dataclass(frozen=True)
@@ -1948,6 +1995,64 @@ class _RectDraw:
 
 
 @dataclass
+class _EditCell:
+    start: int
+    end: int
+    x: float
+    y: float
+    width: float
+    height: float
+    rotated: bool = False
+
+
+@dataclass
+class _EditBand:
+    vertical: bool
+    x: float
+    y: float
+    width: float
+    height: float
+    cells: list[_EditCell] = field(default_factory=list)
+    start: int = 0
+    end: int = 0
+
+
+def _resolve_edit_band_offsets(
+    bands: list[_EditBand], total_len: int
+) -> None:
+    for band in bands:
+        if band.cells:
+            band.start = band.cells[0].start
+            band.end = band.cells[-1].end
+    index = 0
+    count = len(bands)
+    while index < count:
+        if bands[index].cells:
+            index += 1
+            continue
+        end = index
+        while end < count and not bands[end].cells:
+            end += 1
+        count_empty = end - index
+        prev_end = bands[index - 1].end if index > 0 else 0
+        if end < count:
+            next_start = bands[end].start
+            gap = max(0, next_start - prev_end)
+            if gap <= 0:
+                offsets = [prev_end] * count_empty
+            else:
+                base = max(prev_end, next_start - count_empty)
+                offsets = [base + step for step in range(count_empty)]
+        else:
+            offsets = [prev_end + 1 + step for step in range(count_empty)]
+        for band, offset in zip(bands[index:end], offsets):
+            value = max(0, min(total_len, offset))
+            band.start = value
+            band.end = value
+        index = end
+
+
+@dataclass
 class _LayoutPlan:
     width: float
     height: float
@@ -1955,6 +2060,7 @@ class _LayoutPlan:
     glyphs: list[_GlyphDraw]
     decorations: list[_RectDraw]
     flow_overflow: bool = False
+    edit_bands: list[_EditBand] = field(default_factory=list)
 
 
 def _line_specs(
@@ -1968,17 +2074,30 @@ def _line_specs(
         emitted = False
         for run in paragraph.runs:
             pieces = run.text.split("\n")
+            pos = run.offset
             for index, piece in enumerate(pieces):
                 if index > 0:
                     yield paragraph, tuple(current)
                     emitted = True
                     current = []
+                    if pos >= 0:
+                        pos += 1
                 if piece:
-                    if current and current[-1].style == run.style:
+                    contiguous = (
+                        pos < 0
+                        or current[-1].offset < 0
+                        or current[-1].offset
+                        + _utf16_len(current[-1].text) == pos
+                    ) if current else False
+                    if current and current[-1].style == run.style and contiguous:
                         last = current[-1]
-                        current[-1] = _Run(last.text + piece, run.style)
+                        current[-1] = _Run(
+                            last.text + piece, run.style, last.offset
+                        )
                     else:
-                        current.append(_Run(piece, run.style))
+                        current.append(_Run(piece, run.style, pos))
+                    if pos >= 0:
+                        pos += _utf16_len(piece)
         if current or not emitted:
             yield paragraph, tuple(current)
 
@@ -2008,8 +2127,11 @@ def _atoms_from_runs(runs: Sequence[_Run]) -> list[object]:
 
     for run in runs:
         style = run.style
+        cursor = run.offset
         for grapheme in _graphemes(run.text):
-            atom = _GlyphAtom(grapheme, style)
+            atom = _GlyphAtom(grapheme, style, cursor)
+            if cursor >= 0:
+                cursor += _utf16_len(grapheme)
             if style.ruby_text and style.ruby_id and style.ruby_unit_id:
                 key = (
                     style.ruby_id,
@@ -2402,6 +2524,7 @@ def _layout_horizontal(
     rules: TypographyRules | None = None,
 ) -> _LayoutPlan:
     rules = rules if rules is not None else read_typography_rules()
+    paragraphs = _offset_paragraphs(paragraphs)
     max_width = max(1.0, float(rect.width()))
     logical: list[tuple[_Paragraph, tuple[object, ...]]] = []
     empty_para: _Paragraph | None = None
@@ -2415,6 +2538,7 @@ def _layout_horizontal(
                 _Run(
                     map_horizontal_halfwidth_corner_brackets(run.text),
                     run.style,
+                    run.offset,
                 )
                 for run in runs
             )
@@ -2703,6 +2827,13 @@ def _layout_horizontal(
             line_x = rect.center().x() - line.line_w / 2.0
         else:
             line_x = rect.right() - line.line_w
+        band = _EditBand(
+            vertical=False,
+            x=line_x,
+            y=base_top,
+            width=max(float(line.line_w), 0.0),
+            height=max(float(line.ink_h), 1.0),
+        )
         cursor_x = line_x
         for atom, atom_w in zip(line.atoms, line.widths):
             if isinstance(atom, _GlyphAtom):
@@ -2715,6 +2846,7 @@ def _layout_horizontal(
                     base_top,
                     baseline,
                     line,
+                    band,
                 )
                 cursor_x += atom_w
             elif isinstance(atom, _RubyAtom):
@@ -2727,6 +2859,7 @@ def _layout_horizontal(
                     base_top,
                     baseline,
                     line,
+                    band,
                 )
                 cursor_x += atom_w
             elif isinstance(atom, _CombineAtom):
@@ -2741,8 +2874,13 @@ def _layout_horizontal(
                         base_top,
                         baseline,
                         line,
+                        band,
                     )
                     cursor_x += width
+        plan.edit_bands.append(band)
+    _resolve_edit_band_offsets(
+        plan.edit_bands, _utf16_len(_paragraphs_plain_text(paragraphs))
+    )
     return plan
 
 
@@ -2766,8 +2904,20 @@ def _emit_horizontal_glyph(
     base_top: float,
     baseline: float,
     line: _HLine,
+    band: _EditBand | None = None,
 ) -> None:
     style = atom.style
+    if band is not None and atom.offset >= 0:
+        band.cells.append(
+            _EditCell(
+                atom.offset,
+                atom.offset + _utf16_len(atom.text),
+                x,
+                base_top,
+                max(float(width), 0.0),
+                max(float(line.ink_h), 1.0),
+            )
+        )
     key = _font_key(style, scale)
     info = _font_info(style, scale)
     shift = style.baseline_shift * style.size * scale
@@ -2824,6 +2974,7 @@ def _emit_horizontal_ruby(
     base_top: float,
     baseline: float,
     line: _HLine,
+    band: _EditBand | None = None,
 ) -> None:
     base_width = sum(_style_advance(base.text, base.style, scale) for base in atom.base)
     base_start = x + (width - base_width) / 2.0
@@ -2839,6 +2990,7 @@ def _emit_horizontal_ruby(
             base_top,
             baseline,
             line,
+            band,
         )
         cursor += base_w
     reading = atom.ruby_text.strip()
@@ -2901,6 +3053,7 @@ def _layout_vertical(
     rules: TypographyRules | None = None,
 ) -> _LayoutPlan:
     rules = rules if rules is not None else read_typography_rules()
+    paragraphs = _offset_paragraphs(paragraphs)
     max_height = max(1.0, float(rect.height()))
     standard_roman = _block_standard_roman(blk)
     logical: list[tuple[_Paragraph, tuple[object, ...]]] = []
@@ -3189,6 +3342,13 @@ def _layout_vertical(
             cursor_y = rect.bottom() - column.content_h
         else:
             cursor_y = rect.center().y() - column.content_h / 2.0
+        band = _EditBand(
+            vertical=True,
+            x=slot_left,
+            y=cursor_y,
+            width=max(float(column.slot_w), 0.0),
+            height=max(float(column.content_h), 0.0),
+        )
         for atom_index, (atom, atom_h) in enumerate(
             zip(column.atoms, column.heights)
         ):
@@ -3208,6 +3368,7 @@ def _layout_vertical(
                     column,
                     rules,
                     first_in_paragraph=first_in_paragraph,
+                    band=band,
                 )
                 cursor_y += atom_h
             elif isinstance(atom, _CombineAtom):
@@ -3223,6 +3384,7 @@ def _layout_vertical(
                     base_right,
                     atom_h,
                     column,
+                    band=band,
                 )
                 cursor_y += atom_h
             elif isinstance(atom, _RubyAtom):
@@ -3262,6 +3424,7 @@ def _layout_vertical(
                             first_in_paragraph and base_index == 0
                         ),
                         compact_allowed=False,
+                        band=band,
                     )
                     base_y += base_cell_h
                 _emit_vertical_ruby(
@@ -3274,7 +3437,11 @@ def _layout_vertical(
                     base_right,
                 )
                 cursor_y += unit_h
+        plan.edit_bands.append(band)
         cursor_right = slot_left
+    _resolve_edit_band_offsets(
+        plan.edit_bands, _utf16_len(_paragraphs_plain_text(paragraphs))
+    )
     return plan
 
 
@@ -3362,6 +3529,7 @@ def _emit_vertical_glyph(
     *,
     first_in_paragraph: bool = False,
     compact_allowed: bool = True,
+    band: _EditBand | None = None,
 ) -> None:
     style = atom.style
     key = _font_key(style, scale)
@@ -3376,6 +3544,18 @@ def _emit_vertical_glyph(
         compact_allowed=compact_allowed,
     )
     rotate = metrics.rotated
+    if band is not None and atom.offset >= 0:
+        band.cells.append(
+            _EditCell(
+                atom.offset,
+                atom.offset + _utf16_len(atom.text),
+                base_left,
+                cell_top,
+                max(float(base_right - base_left), 0.0),
+                max(float(cell_h), 1.0),
+                rotated=rotate,
+            )
+        )
     draw_x = base_center_x
     draw_y = cell_center_y
     if rotate:
@@ -3454,6 +3634,8 @@ def _emit_vertical_combine(
     base_right: float,
     cell_h: float,
     column: _VColumn,
+    *,
+    band: _EditBand | None = None,
 ) -> None:
     style = atom.style
     key = _font_key(style, scale)
@@ -3461,6 +3643,20 @@ def _emit_vertical_combine(
     base_width = max(1.0, base_right - base_left)
     scale_x = min(1.0, base_width / text_width) if text_width > base_width + 1e-4 else 1.0
     cell_top = cell_center_y - cell_h / 2.0
+    if band is not None and atom.atoms and atom.atoms[0].offset >= 0:
+        offsets = [base.offset for base in atom.atoms]
+        start = min(offsets)
+        end = start + sum(_utf16_len(base.text) for base in atom.atoms)
+        band.cells.append(
+            _EditCell(
+                start,
+                end,
+                base_left,
+                cell_top,
+                base_width,
+                max(float(cell_h), 1.0),
+            )
+        )
     if style.bg_color is not None:
         plan.backgrounds.append(
             _RectDraw(base_left, cell_top, base_width, cell_h, style.bg_color)
@@ -4871,6 +5067,7 @@ def _paint_plan(
     padding: float = 0.0,
     logical_width: float | None = None,
     logical_height: float | None = None,
+    render_scale: float = 1.0,
 ) -> None:
     stack = _effect_stack_for_block(blk, font_px)
     slant = _as_float(getattr(blk, "glyph_slant_angle", 0.0), 0.0)
@@ -5051,13 +5248,14 @@ def _paint_plan(
         if isinstance(effect, FilterEffect):
             try:
                 rgba = _rgba_array_from_image(surface)
+                scale = max(0.25, float(render_scale))
                 context = FilterContext(
-                    1.0,
+                    scale,
                     -int(round(padding)),
                     -int(round(padding)),
                     False,
-                    float(logical_width),
-                    float(logical_height),
+                    float(logical_width) / scale,
+                    float(logical_height) / scale,
                 )
                 filtered = apply_filter_rgba(
                     rgba,
@@ -5185,7 +5383,12 @@ def _paint_plan(
 
 
 def _paint_block_bubble_background(
-    image: QImage, blk, width: int, height: int, padding: float = 0.0
+    image: QImage,
+    blk,
+    width: int,
+    height: int,
+    padding: float = 0.0,
+    render_scale: float = 1.0,
 ) -> None:
     raw_bubble = getattr(blk, "bubble", None)
     raw_shape = getattr(blk, "bubble_shape", None)
@@ -5208,6 +5411,11 @@ def _paint_block_bubble_background(
     else:
         style = BubbleStyle()
         region = None
+    render_scale = max(0.25, float(render_scale))
+    if abs(render_scale - 1.0) > 1e-6:
+        style = replace(
+            style, border_width=style.border_width * render_scale
+        )
     padding = max(0.0, float(padding))
     base_rect = QRectF(
         padding,
@@ -5215,11 +5423,16 @@ def _paint_block_bubble_background(
         max(1.0, float(width) - 2.0 * padding),
         max(1.0, float(height) - 2.0 * padding),
     )
-    rect = (
-        QRectF(region).translated(padding, padding)
-        if region is not None
-        else base_rect
-    )
+    if region is not None:
+        scaled_region = QRectF(
+            region.x() * render_scale,
+            region.y() * render_scale,
+            region.width() * render_scale,
+            region.height() * render_scale,
+        )
+        rect = scaled_region.translated(padding, padding)
+    else:
+        rect = base_rect
     body = None
     # Legacy bubble style owns the visible body when present; otherwise paint
     # the upstream cubic flow shape as a default-style bubble body so a
@@ -5300,15 +5513,123 @@ def _warp_image(
     return result.copy()
 
 
+def _layout_text_plan(
+    blk,
+    paragraphs,
+    base_style,
+    rect: QRectF,
+    scale: float,
+    rules,
+    flow_profile,
+) -> _LayoutPlan:
+    if bool(getattr(blk, "vertical", False)):
+        return _layout_vertical(
+            paragraphs,
+            blk,
+            rect,
+            base_style,
+            scale,
+            flow_profile=flow_profile,
+            rules=rules,
+        )
+    return _layout_horizontal(
+        paragraphs,
+        blk,
+        rect,
+        base_style,
+        scale,
+        flow_profile=flow_profile,
+        rules=rules,
+    )
+
+
+def _paragraphs_for_render(blk, base_style, preview_text=None):
+    if preview_text is not None:
+        normalized = str(preview_text).replace("\r\n", "\n").replace("\r", "\n")
+        return _plain_paragraphs(normalized, base_style)
+    return _paragraphs_for_block(blk, base_style)
+
+
+def block_edit_layout(
+    blk,
+    width: float,
+    height: float,
+    *,
+    preview_text: str | None = None,
+) -> dict:
+    """Return JSON-friendly layout data for canvas inline editing.
+
+    Coordinates are block-local logical pixels; ``bands`` follow reading
+    order (horizontal lines top-to-bottom, vertical columns right-to-left)
+    and carry UTF-16 offsets so the QML input overlay can map clicks,
+    carets and selections onto the rendered texture.
+    """
+    width = max(1.0, float(width))
+    height = max(1.0, float(height))
+    base_style = _base_style_from_block(blk)
+    paragraphs = _paragraphs_for_render(blk, base_style, preview_text)
+    if not paragraphs:
+        paragraphs = _plain_paragraphs("", base_style)
+    text = _paragraphs_plain_text(paragraphs)
+    rules = read_typography_rules()
+    plan = _layout_text_plan(
+        blk,
+        paragraphs,
+        base_style,
+        QRectF(0.0, 0.0, width, height),
+        1.0,
+        rules,
+        flow_profile_for_block(blk),
+    )
+    bands = []
+    for band in plan.edit_bands:
+        bands.append(
+            {
+                "v": bool(band.vertical),
+                "s": int(band.start),
+                "e": int(band.end),
+                "x": float(band.x),
+                "y": float(band.y),
+                "w": float(band.width),
+                "h": float(band.height),
+                "cells": [
+                    {
+                        "s": int(cell.start),
+                        "e": int(cell.end),
+                        "x": float(cell.x),
+                        "y": float(cell.y),
+                        "w": float(cell.width),
+                        "h": float(cell.height),
+                        "rot": bool(cell.rotated),
+                    }
+                    for cell in band.cells
+                ],
+            }
+        )
+    return {
+        "text": text,
+        "vertical": bool(getattr(blk, "vertical", False)),
+        "width": width,
+        "height": height,
+        "bands": bands,
+    }
+
+
 def paint_block_text_image(
-    image: QImage, blk, asset_dir=None, *, padding: float = 0.0
+    image: QImage,
+    blk,
+    asset_dir=None,
+    *,
+    padding: float = 0.0,
+    render_scale: float = 1.0,
+    preview_text: str | None = None,
 ) -> None:
     """Paint the translated text of ``blk`` into the transparent ``image``.
 
-    When ``padding`` is positive the caller has allocated a transparent
-    border of ``padding`` logical pixels on every side (image size is the
-    block rect plus ``2 * padding``); layout, bubble background and filter
-    coordinates remain anchored to the original unpadded block rect.
+    ``padding`` is expressed in logical block pixels; ``render_scale`` lets
+    the caller allocate a supersampled image so textures stay sharp on a
+    zoomed canvas. Layout and effects run in image pixels, keeping the 1x
+    and supersampled paths identical.
     """
     if image is None or image.isNull():
         return
@@ -5316,61 +5637,42 @@ def paint_block_text_image(
     height = image.height()
     if width <= 0 or height <= 0:
         return
+    scale = max(0.25, float(render_scale))
     padding = max(0.0, float(padding))
-    if width <= 2.0 * padding or height <= 2.0 * padding:
+    padding_px = padding * scale
+    if width <= 2.0 * padding_px or height <= 2.0 * padding_px:
         padding = 0.0
-    logical_width = max(1.0, float(width) - 2.0 * padding)
-    logical_height = max(1.0, float(height) - 2.0 * padding)
+        padding_px = 0.0
+    logical_width = max(1.0, float(width) - 2.0 * padding_px)
+    logical_height = max(1.0, float(height) - 2.0 * padding_px)
     try:
         _paint_block_bubble_background(
-            image, blk, width, height, padding=padding
+            image,
+            blk,
+            width,
+            height,
+            padding=padding_px,
+            render_scale=scale,
         )
     except Exception:
         pass
     base_style = _base_style_from_block(blk)
-    paragraphs = _paragraphs_for_block(blk, base_style)
+    paragraphs = _paragraphs_for_render(blk, base_style, preview_text)
     if not paragraphs or not _paragraphs_have_text(paragraphs):
         return
-    rect = QRectF(
-        padding, padding, logical_width, logical_height
-    )
+    rect = QRectF(padding_px, padding_px, logical_width, logical_height)
     max_size = _max_style_size(paragraphs, base_style)
-    # Read once per paint: every fit iteration and the final glyph plan must
-    # share one snapshot of the global typography switches.
     rules = read_typography_rules()
-    scale = 1.0
-    plan: _LayoutPlan | None = None
-    vertical = bool(getattr(blk, "vertical", False))
-    flow_profile = flow_profile_for_block(blk)
-    for _attempt in range(MAX_FIT_ITERATIONS):
-        if vertical:
-            plan = _layout_vertical(
-                paragraphs,
-                blk,
-                rect,
-                base_style,
-                scale,
-                flow_profile=flow_profile,
-                rules=rules,
-            )
-        else:
-            plan = _layout_horizontal(
-                paragraphs,
-                blk,
-                rect,
-                base_style,
-                scale,
-                flow_profile=flow_profile,
-                rules=rules,
-            )
-        if _plan_fits(plan, rect):
-            break
-        if max_size * scale <= MIN_PIXEL_SIZE:
-            break
-        scale *= FIT_STEP
-    if plan is None or (
-        not plan.glyphs and not plan.decorations and not plan.backgrounds
-    ):
+    plan = _layout_text_plan(
+        blk,
+        paragraphs,
+        base_style,
+        rect,
+        scale,
+        rules,
+        flow_profile_for_block(blk),
+    )
+    if not plan.glyphs and not plan.decorations and not plan.backgrounds:
         return
     font_px = max_size * scale
     mapper = None
@@ -5392,9 +5694,10 @@ def paint_block_text_image(
             height,
             font_px,
             asset_dir=asset_dir,
-            padding=padding,
+            padding=padding_px,
             logical_width=logical_width,
             logical_height=logical_height,
+            render_scale=scale,
         )
         layer_painter.end()
         warped = _warp_image(layer, mapper, width, height)
@@ -5414,8 +5717,9 @@ def paint_block_text_image(
         height,
         font_px,
         asset_dir=asset_dir,
-        padding=padding,
+        padding=padding_px,
         logical_width=logical_width,
         logical_height=logical_height,
+        render_scale=scale,
     )
     painter.end()

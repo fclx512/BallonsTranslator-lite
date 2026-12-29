@@ -26,6 +26,7 @@ QtObject {
     readonly property color bgPressed: ThemeBridge.bgPressed
     readonly property color bgRecessed: ThemeBridge.bgRecessed
     readonly property color border: ThemeBridge.border
+    readonly property color cardBorder: ThemeBridge.cardBorder
 
     // Text and accents
     readonly property color textPrimary: ThemeBridge.textPrimary

@@ -90,6 +90,7 @@ Item {
                 required property real blockW
                 required property real blockH
                 required property real blockAngle
+                required property bool vertical
                 required property string textImageUrl
                 required property bool textOverflows
                 required property real textRenderW
@@ -113,19 +114,23 @@ Item {
 
                 // Translation texture: with Overflow Clip on, text is clipped
                 // to the block box (yellow warning border when it overflows);
-                // with it off, the texture auto-grows to show the full text.
+                // with it off, or while editing, the texture grows along the
+                // legacy growth axis (height for horizontal, width for
+                // vertical) so the full text stays visible.
                 Image {
                     readonly property real pad: Math.max(0, blockDelegate.textPadding || 0)
+                    readonly property bool expandOverflow: blockDelegate.textOverflows
+                        && (!Settings.clipTextOverflow
+                            || blockDelegate.blockId === root.editingBlockId)
                     x: -pad
                     y: -pad
-                    width: ((!Settings.clipTextOverflow && blockDelegate.textOverflows)
+                    width: (expandOverflow && blockDelegate.vertical
                             ? Math.max(blockDelegate.effectiveW, blockDelegate.textRenderW)
                             : blockDelegate.effectiveW) + 2 * pad
-                    height: ((!Settings.clipTextOverflow && blockDelegate.textOverflows)
+                    height: (expandOverflow && !blockDelegate.vertical
                              ? Math.max(blockDelegate.effectiveH, blockDelegate.textRenderH)
                              : blockDelegate.effectiveH) + 2 * pad
                     visible: blockDelegate.translationText.length > 0
-                             && blockDelegate.blockId !== root.editingBlockId
                     source: blockDelegate.translationText.length > 0
                             ? blockDelegate.textImageUrl : ""
                     asynchronous: true
@@ -138,6 +143,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     visible: blockDelegate.textOverflows && Settings.clipTextOverflow
+                             && blockDelegate.blockId !== root.editingBlockId
                     color: "transparent"
                     border.width: Math.max(1, 2 * root.invZoom)
                     border.color: "#ffc800"
@@ -149,8 +155,9 @@ Item {
                 Shape {
                     id: outlineShape
                     anchors.fill: parent
-                    visible: blockDelegate.selected || root.showOutlines
-                             || blockDelegate.blockId === root.hoveredBlockId
+                    visible: blockDelegate.blockId !== root.editingBlockId
+                             && (blockDelegate.selected || root.showOutlines
+                                 || blockDelegate.blockId === root.hoveredBlockId)
                     opacity: blockDelegate.selected
                              || blockDelegate.blockId === root.hoveredBlockId
                              ? 1.0 : root.textOpacity

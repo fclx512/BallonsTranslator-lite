@@ -67,6 +67,7 @@ Module {
         Property { name: "transformsCountLabel"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "stylePresets"; type: "QVariantList"; isReadonly: true; notify: "stylePresetsChanged" }
         Property { name: "activeStyleIndex"; type: "int"; isReadonly: true; notify: "stylePresetsChanged" }
+        Property { name: "interactiveEditActive"; type: "bool"; isReadonly: true; notify: "undoStateChanged" }
         Property { name: "selectedSourceText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedTranslationText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedRichText"; type: "QString"; isReadonly: true; notify: "textPanelChanged" }
@@ -75,6 +76,7 @@ Module {
         Property { name: "fontFamilyOptionsRevision"; type: "int"; isReadonly: true; notify: "fontFamilyOptionsChanged" }
         Property { name: "selectedFontSize"; type: "double"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedBold"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
+        Property { name: "selectedFontWeight"; type: "int"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedItalic"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedUnderline"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
         Property { name: "selectedStrikeout"; type: "bool"; isReadonly: true; notify: "textPanelChanged" }
@@ -489,6 +491,11 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
+            name: "openAiDraft"
+            type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
             name: "openDroppedUrls"
             type: "bool"
             Parameter { name: "arg0"; type: "QVariantList" }
@@ -672,6 +679,11 @@ Module {
             Parameter { name: "arg1"; type: "QString" }
         }
         Method {
+            name: "moveStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
             name: "deleteStylePreset"
             Parameter { name: "arg0"; type: "int" }
         }
@@ -684,6 +696,10 @@ Module {
             name: "applyStylePreset"
             Parameter { name: "arg0"; type: "int" }
         }
+        Method {
+            name: "updateStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+        }
         Method { name: "resetGlobalFormat" }
         Method { name: "beginFormatSpacingDrag" }
         Method {
@@ -692,6 +708,9 @@ Module {
             Parameter { name: "arg1"; type: "double" }
         }
         Method { name: "commitSelectedSpacing" }
+        Method { name: "beginInteractiveEdit" }
+        Method { name: "commitInteractiveEdit" }
+        Method { name: "cancelInteractiveEdit" }
         Method {
             name: "applyGlobalFontFormat"
             type: "bool"
@@ -711,6 +730,29 @@ Module {
             Parameter { name: "arg0"; type: "int" }
             Parameter { name: "arg1"; type: "int" }
             Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "setBlockEditPreview"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "clearBlockEditPreview"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "inlineEditPlainText"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "inlineEditLayoutJson"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setCanvasRenderScale"
+            Parameter { name: "arg0"; type: "double" }
         }
         Method {
             name: "endTextEdit"
@@ -763,6 +805,14 @@ Module {
         Method {
             name: "setSelectedBold"
             Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setSelectedFontWeight"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "fontWeightOptions"
+            type: "QVariantList"
         }
         Method {
             name: "setSelectedItalic"
@@ -1080,6 +1130,15 @@ Module {
             Parameter { name: "arg2"; type: "double" }
             Parameter { name: "arg3"; type: "double" }
             Parameter { name: "arg4"; type: "double" }
+        }
+        Method {
+            name: "createSelectedBubbleOutline"
+            type: "bool"
+        }
+        Method {
+            name: "setSelectedBubbleConstraint"
+            type: "bool"
+            Parameter { name: "arg0"; type: "bool" }
         }
         Method {
             name: "setSelectedBubbleLayout"

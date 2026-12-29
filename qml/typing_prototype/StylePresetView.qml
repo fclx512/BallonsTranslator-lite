@@ -16,6 +16,10 @@ Item {
     property int contextIndex: -1
     property real contextX: 0
     property real contextY: 0
+    property int dragFrom: -1
+    property int dragTo: -1
+    property bool dragging: false
+    property bool suppressClick: false
 
     implicitHeight: Math.min(root.maxHeight, stylePresetFlow.height)
     width: parent ? parent.width : Theme.space10 * 8
@@ -25,6 +29,35 @@ Item {
         presetMenu.x = x
         presetMenu.y = y
         presetMenu.open()
+    }
+
+    function chipItems() {
+        var items = []
+        var kids = stylePresetFlow.children
+        for (var i = 0; i < kids.length; ++i) {
+            var child = kids[i]
+            if (child && String(child.objectName || "").indexOf("stylePresetChip_") === 0)
+                items.push(child)
+        }
+        return items
+    }
+
+    function dropIndexAt(x, y) {
+        var chips = root.chipItems()
+        var best = -1
+        var bestDist = -1
+        for (var i = 0; i < chips.length; ++i) {
+            var chip = chips[i]
+            var center = chip.mapToItem(root, chip.width / 2, chip.height / 2)
+            var dx = x - center.x
+            var dy = y - center.y
+            var dist = dx * dx + dy * dy * 4
+            if (best < 0 || dist < bestDist) {
+                best = i
+                bestDist = dist
+            }
+        }
+        return best
     }
 
     Flickable {
@@ -58,11 +91,14 @@ Item {
                     width: presetRow.implicitWidth + Theme.space2
                     height: root.rowHeight
                     radius: Theme.radiusSm
+                    opacity: root.dragging && root.dragFrom === presetBadge.presetIndex ? 0.45 : 1
                     color: presetBadge.modelData.active
                            ? Theme.accentSelected
                            : presetMouse.containsMouse ? Theme.bgHover : Theme.bgInput
                     border.width: 1
                     border.color: presetBadge.modelData.active
+                                  || (root.dragging && root.dragTo === presetBadge.presetIndex
+                                      && root.dragFrom !== presetBadge.presetIndex)
                                   ? Theme.accent : "transparent"
 
                     property bool naming: false
@@ -73,7 +109,7 @@ Item {
                         return family.length > 0 ? family : Theme.fontFamily
                     }
 
-                    ToolTip.visible: presetMouse.containsMouse && !presetBadge.naming
+                    ToolTip.visible: presetMouse.containsMouse && !presetBadge.naming && !root.dragging
                     ToolTip.text: qsTranslate(
                         "TextStyleLabel",
                         "Click to set as Global format. Double click to edit name."
@@ -203,18 +239,72 @@ Item {
                         z: -1
                         enabled: !presetBadge.naming
                         hoverEnabled: true
+                        preventStealing: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
+                        cursorShape: root.dragging && root.dragFrom === presetBadge.presetIndex
+                                     ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                        property real pressRootX: 0
+                        property real pressRootY: 0
                         onPressed: function(mouse) {
-                            if (mouse.button === Qt.LeftButton)
-                                presetBadge.z = 1
+                            if (mouse.button !== Qt.LeftButton)
+                                return
+                            presetBadge.z = 1
+                            var p = presetBadge.mapToItem(root, mouse.x, mouse.y)
+                            pressRootX = p.x
+                            pressRootY = p.y
+                            root.suppressClick = false
+                            root.dragging = false
+                            root.dragFrom = presetBadge.presetIndex
+                            root.dragTo = presetBadge.presetIndex
+                        }
+                        onPositionChanged: function(mouse) {
+                            if (!pressed || root.dragFrom !== presetBadge.presetIndex)
+                                return
+                            var p = presetBadge.mapToItem(root, mouse.x, mouse.y)
+                            if (!root.dragging) {
+                                if (Math.abs(p.x - pressRootX) < Theme.space2
+                                        && Math.abs(p.y - pressRootY) < Theme.space2)
+                                    return
+                                root.dragging = true
+                                clickTimer.stop()
+                            }
+                            var target = root.dropIndexAt(p.x, p.y)
+                            if (target >= 0)
+                                root.dragTo = target
+                        }
+                        onReleased: function(mouse) {
+                            if (root.dragging) {
+                                var fromIndex = root.dragFrom
+                                var toIndex = root.dragTo
+                                root.dragging = false
+                                root.dragFrom = -1
+                                root.dragTo = -1
+                                root.suppressClick = true
+                                if (fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex)
+                                    MainWindow.moveStylePreset(fromIndex, toIndex)
+                            } else {
+                                root.dragFrom = -1
+                                root.dragTo = -1
+                            }
+                            presetBadge.z = 0
+                        }
+                        onCanceled: {
+                            root.dragging = false
+                            root.dragFrom = -1
+                            root.dragTo = -1
+                            presetBadge.z = 0
                         }
                         onClicked: function(mouse) {
                             if (mouse.button === Qt.RightButton) {
+                                root.suppressClick = false
                                 var p = presetBadge.mapToItem(
                                     root, mouse.x, mouse.y
                                 )
                                 root.openChipMenu(presetBadge.presetIndex, p.x, p.y)
+                                return
+                            }
+                            if (root.suppressClick) {
+                                root.suppressClick = false
                                 return
                             }
                             if (presetBadge.naming)

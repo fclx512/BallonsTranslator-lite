@@ -27,6 +27,7 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusSm
         color: root.selected ? Theme.accent
+             : mouse.pressed ? Theme.bgPressed
              : mouse.containsMouse ? Theme.bgHover : "transparent"
     }
 

@@ -400,7 +400,8 @@ Item {
                 options: root.weightLabels
                 selectedIndex: root.currentWeightIndex
                 displayText: root.weightLabels.length > 0
-                             ? root.weightLabels[Math.max(0, root.currentWeightIndex)]
+                             ? String(root.weightLabels[Math.max(0, root.currentWeightIndex)]
+                                      || "")
                              : ""
                 onActivated: function(index) {
                     var option = root.weightOptions[index]

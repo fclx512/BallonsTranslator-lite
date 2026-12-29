@@ -34,16 +34,57 @@ ApplicationWindow {
     readonly property int searchPanelWidth: Theme.space10 * 7 + Theme.space5
     readonly property int rightPanelWidth: Theme.space10 * 9
     readonly property var shortcutMap: MainWindow.shortcutMap
+    function isEditableFocusItem(item) {
+        return item !== null
+            && (item.cursorPosition !== undefined || item.editable === true)
+    }
+    readonly property bool editingText: window.isEditableFocusItem(window.activeFocusItem)
     property real pageListAnimatedWidth: MainWindow.pageListVisible ? pageListWidth : 0
     property real searchPanelAnimatedWidth: MainWindow.searchPanelVisible ? searchPanelWidth : 0
+    property bool leftPanelTransitionAnimated: true
+    readonly property int leftRailWidth: Theme.space10 + Theme.space2
+    readonly property int leftPanelsRawWidth: leftRailWidth + Theme.space1
+        + (MainWindow.pageListVisible ? pageListWidth : 0)
+        + (MainWindow.searchPanelVisible ? searchPanelWidth : 0)
+    readonly property bool sectionOverlayNeedsLeftYield: {
+        if (!sectionOverlay.anyPopupOpen)
+            return false
+        if (!MainWindow.pageListVisible && !MainWindow.searchPanelVisible)
+            return false
+        var popupWidth = sectionOverlay.reservedWidth
+        if (!(popupWidth > 0))
+            return false
+        var host = sectionOverlay.hostMetrics
+        var available = host.sidebarLeft - host.rightGap - leftPanelsRawWidth
+        return popupWidth > available + 0.5
+    }
+
+    function syncLeftPanelWidths(instant) {
+        window.leftPanelTransitionAnimated = !instant
+        window.pageListAnimatedWidth = (MainWindow.pageListVisible
+            && !window.sectionOverlayNeedsLeftYield) ? window.pageListWidth : 0
+        window.searchPanelAnimatedWidth = (MainWindow.searchPanelVisible
+            && !window.sectionOverlayNeedsLeftYield) ? window.searchPanelWidth : 0
+    }
+
+    onSectionOverlayNeedsLeftYieldChanged: {
+        window.syncLeftPanelWidths(window.sectionOverlayNeedsLeftYield)
+    }
+
+    Connections {
+        target: MainWindow
+        function onLeftPanelChanged() {
+            window.syncLeftPanelWidths(false)
+        }
+    }
 
     Behavior on pageListAnimatedWidth {
-        enabled: Theme.animationEnabled
-        NumberAnimation { duration: 350; easing.type: Easing.InOutExpo }
+        enabled: Theme.animationEnabled && window.leftPanelTransitionAnimated
+        NumberAnimation { duration: Theme.motionNormal; easing.type: Easing.OutCubic }
     }
     Behavior on searchPanelAnimatedWidth {
-        enabled: Theme.animationEnabled
-        NumberAnimation { duration: 350; easing.type: Easing.InOutExpo }
+        enabled: Theme.animationEnabled && window.leftPanelTransitionAnimated
+        NumberAnimation { duration: Theme.motionNormal; easing.type: Easing.OutCubic }
     }
 
     Behavior on color {
@@ -136,6 +177,22 @@ ApplicationWindow {
         onActivated: window.openTitleMenu(3)
     }
 
+    // Section floating-card host hooks (TypingPanel / TextListPanel bind these
+    // through hostWindow).
+    function isSectionOpen(key) {
+        return sectionOverlay ? sectionOverlay.isSectionOpen(key) : false
+    }
+
+    function toggleSection(key) {
+        if (sectionOverlay)
+            sectionOverlay.toggleSection(key)
+    }
+
+    function closeSection(key) {
+        if (sectionOverlay)
+            sectionOverlay.closeSection(key)
+    }
+
     Item {
         id: contentRoot
         anchors.fill: parent
@@ -194,6 +251,7 @@ ApplicationWindow {
                     spacing: Theme.space1
 
                     CanvasView {
+                        id: canvasView
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                     }
@@ -203,8 +261,10 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         clip: true
                         RightPanel {
+                            id: rightPanel
                             anchors.fill: parent
                             visible: MainWindow.rightPanelVisible
+                            openSections: sectionOverlay.openSections
                         }
                     }
 
@@ -218,6 +278,16 @@ ApplicationWindow {
             BottomBar {
                 enabled: !Pipeline.isRunning
             }
+        }
+
+        // Typing section floating cards sit above the shell content and below
+        // pipeline/pie/status overlays; each card morphs from its trigger icon.
+        TypingSectionOverlay {
+            id: sectionOverlay
+            anchors.fill: parent
+            z: 70
+            panel: rightPanel.typingPanel
+            canvasItem: canvasView
         }
 
         // Pipeline run scrim/progress card over the shell content below the
@@ -248,9 +318,14 @@ ApplicationWindow {
             color: Theme.bgCard
             border.width: 1
             border.color: Theme.border
-            opacity: 0.96
-            visible: active && MainWindow.statusMessage.length > 0
-            z: 90
+            opacity: statusToast.active && MainWindow.statusMessage.length > 0 ? 0.96 : 0.0
+            visible: opacity > 0.01
+            z: 75
+
+            Behavior on opacity {
+                enabled: Theme.animationEnabled
+                NumberAnimation { duration: Theme.motionFast }
+            }
 
             Text {
                 id: statusToastText
@@ -430,12 +505,12 @@ ApplicationWindow {
 
     Shortcut {
         sequences: window.shortcutMap["undo"] || []
-        enabled: MainWindow.canUndo && !Pipeline.isRunning
+        enabled: MainWindow.canUndo && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.triggerAction("undo")
     }
     Shortcut {
         sequences: window.shortcutMap["redo"] || []
-        enabled: MainWindow.canRedo && !Pipeline.isRunning
+        enabled: MainWindow.canRedo && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.triggerAction("redo")
     }
     Shortcut {
@@ -451,43 +526,43 @@ ApplicationWindow {
     Shortcut {
         sequences: window.shortcutMap["prev_page"] || []
         enabled: (MainWindow.pageCount > 1 || MainWindow.textEditMode)
-                 && !Pipeline.isRunning && !MainWindow.inlineEditing
+                 && !Pipeline.isRunning && !window.editingText
         onActivated: window.navigatePrev(false)
     }
     Shortcut {
         sequences: window.shortcutMap["next_page"] || []
         enabled: (MainWindow.pageCount > 1 || MainWindow.textEditMode)
-                 && !Pipeline.isRunning && !MainWindow.inlineEditing
+                 && !Pipeline.isRunning && !window.editingText
         onActivated: window.navigateNext(false)
     }
     Shortcut {
         sequences: window.shortcutMap["prev_page_alt"] || []
-        enabled: !Pipeline.isRunning
+        enabled: !Pipeline.isRunning && !window.editingText
         onActivated: window.navigatePrev(true)
     }
     Shortcut {
         sequences: window.shortcutMap["next_page_alt"] || []
-        enabled: !Pipeline.isRunning
+        enabled: !Pipeline.isRunning && !window.editingText
         onActivated: window.navigateNext(true)
     }
     Shortcut {
         sequences: window.shortcutMap["textedit_mode"] || []
-        enabled: !Pipeline.isRunning
+        enabled: !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setTextEditMode(!MainWindow.textEditMode)
     }
     Shortcut {
         sequences: window.shortcutMap["drawboard_mode"] || []
-        enabled: !Pipeline.isRunning
+        enabled: !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setPaintMode(!MainWindow.paintMode)
     }
     Shortcut {
         sequences: window.shortcutMap["textblock_mode"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setTextBlockMode(!MainWindow.textBlockMode)
     }
     Shortcut {
         sequences: window.shortcutMap["delete_blks"] || []
-        enabled: !Pipeline.isRunning
+        enabled: !Pipeline.isRunning && !window.editingText
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
                 MainWindow.cancelStagedRect()
@@ -497,7 +572,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["delete_blks_alt"] || []
-        enabled: !Pipeline.isRunning
+        enabled: !Pipeline.isRunning && !window.editingText
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
                 MainWindow.cancelStagedRect()
@@ -507,12 +582,12 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+Shift+D"
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.deleteSelectedBlocks(1)
     }
     Shortcut {
         sequences: window.shortcutMap["select_all"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.selectAllBlocks()
     }
     Shortcut {
@@ -535,27 +610,27 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["merge_blks"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.mergeSelectedBlocks()
     }
     Shortcut {
         sequences: window.shortcutMap["move_up"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.moveSelectedBlocks("up")
     }
     Shortcut {
         sequences: window.shortcutMap["move_down"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.moveSelectedBlocks("down")
     }
     Shortcut {
         sequences: window.shortcutMap["move_top"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.moveSelectedBlocks("top")
     }
     Shortcut {
         sequences: window.shortcutMap["move_bottom"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.moveSelectedBlocks("bottom")
     }
     Shortcut {
@@ -582,27 +657,27 @@ ApplicationWindow {
     Shortcut {
         sequences: window.shortcutMap["space_inpaint"] || []
         enabled: MainWindow.paintMode && MainWindow.drawingTool === "rect"
-                 && !Pipeline.isRunning
+                 && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.inpaintCurrentMask()
     }
     Shortcut {
         sequences: window.shortcutMap["hand_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setDrawingTool("hand")
     }
     Shortcut {
         sequences: window.shortcutMap["rect_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setDrawingTool("rect")
     }
     Shortcut {
         sequences: window.shortcutMap["inpaint_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setDrawingTool("inpaint")
     }
     Shortcut {
         sequences: window.shortcutMap["ai_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.setDrawingTool("ai")
     }
     Shortcut {

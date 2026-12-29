@@ -218,6 +218,16 @@ class ThemeBridge(QObject):
     def border(self) -> QColor:
         return self._color("@borderColor", "#b3b6bf")
 
+    @Property(QColor, notify=changed)
+    def cardBorder(self) -> QColor:
+        # Quiet hairline for card/panel outlines, pre-blended toward the card
+        # surface so large containers do not compete with controls.
+        return _mix_over(
+            self._raw("@borderColor") or "#b3b6bf",
+            self._raw("@cardBackgroundColor") or "#ebeef5",
+            0.60,
+        )
+
     # ── text & accents ────────────────────────────────────────
 
     @Property(QColor, notify=changed)
@@ -226,7 +236,13 @@ class ThemeBridge(QObject):
 
     @Property(QColor, notify=changed)
     def textSecondary(self) -> QColor:
-        return self._color("_iconFill", "#b3b6bf")
+        # Derived from textColor instead of the icon fill so 12px secondary
+        # labels keep readable contrast in both themes.
+        return _mix_over(
+            self._raw("@textColor") or "#5d5d5f",
+            self._raw("@widgetBackgroundColor") or "#ebeef5",
+            0.85,
+        )
 
     @Property(QColor, notify=changed)
     def textMuted(self) -> QColor:

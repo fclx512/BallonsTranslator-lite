@@ -134,9 +134,12 @@ from .block_format_effects import (
 )
 from .block_text_renderer import (
     block_effect_padding,
+    block_edit_layout,
+    block_edit_plain_text,
     measure_block_render_metrics,
     paint_block_text_image,
 )
+from .rich_text_edit import rich_text_for_plain_edit
 from .inpaint_bridge import InpaintBridge
 from .pipeline_bridge import PipelineBridge, PipelineJob
 from .project_styles_mixin import ProjectStylesMixin
@@ -1866,6 +1869,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._redo_stack: list[_GeometryCommand] = []
         self._saved_history_index = 0
         self._text_edit_session: dict | None = None
+        self._text_edit_preview: tuple[int, str] | None = None
+        self._canvas_render_scale = 1.0
         self._text_edit_timer = QTimer(self)
         self._text_edit_timer.setSingleShot(True)
         self._text_edit_timer.setInterval(1500)
@@ -2213,6 +2218,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if editing == self._inline_editing:
             return
         self._inline_editing = editing
+        if not editing:
+            self._clear_text_edit_preview()
+        with self._cache_lock:
+            self._block_text_cache.clear()
+        self._text_revision += 1
+        self._blocks_model.notify_all()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
         self.inlineEditingChanged.emit()
 
     # ── quick menu (pie/ring) runtime ─────────────────────────
@@ -2368,11 +2381,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return False
         if watched is window:
             return True
-        try:
-            if hasattr(watched, "window") and watched.window() is window:
-                return True
-        except Exception:
-            pass
         try:
             if isinstance(watched, QObject):
                 obj = watched
@@ -4820,6 +4828,26 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def openImageFile(self, path: str) -> bool:
         return self.open_image_files([path])
 
+    @Slot(str, result=bool)
+    def openAiDraft(self, path: str) -> bool:
+        """Open the project copy produced by the agent, located via its marker."""
+        raw_path = self._local_path(path)
+        target = Path(raw_path)
+        if target.is_file():
+            target = target.parent
+        if not target.is_dir():
+            self._error = f"AI draft directory does not exist: {raw_path}"
+            self._set_status(self._error)
+            return False
+        from .ai_draft import resolve_ai_draft_project
+
+        project_json = resolve_ai_draft_project(target)
+        if project_json is None:
+            self._error = "Selected folder is not a recognized AI draft"
+            self._set_status(self._error)
+            return False
+        return self.load_project(str(project_json))
+
     @Slot("QVariantList", result=bool)
     def openDroppedUrls(self, urls) -> bool:
         paths: list[str] = []
@@ -4943,25 +4971,45 @@ class MainWindowController(ProjectStylesMixin, QObject):
             blk = blocks[row]
             width = max(1, int(round(blk.xyxy[2] - blk.xyxy[0])))
             height = max(1, int(round(blk.xyxy[3] - blk.xyxy[1])))
-            if not bool(getattr(pcfg, "clip_text_overflow", True)):
+            editing_block = (
+                self._inline_editing and self._primary_block() is blk
+            )
+            if (not bool(getattr(pcfg, "clip_text_overflow", True))
+                    or editing_block):
                 overflow, render_w, render_h = self.block_render_metrics(
                     page_index, row
                 )
                 if overflow:
-                    width = max(width, int(render_w + 0.999))
-                    height = max(height, int(render_h + 0.999))
+                    # Legacy grows horizontal blocks only in height and
+                    # vertical blocks only in width; changing the other axis
+                    # would re-wrap the text during layout.
+                    if bool(getattr(blk, "vertical", False)):
+                        width = max(width, int(math.ceil(render_w)))
+                    else:
+                        height = max(height, int(math.ceil(render_h)))
             pad = int(round(self.block_text_padding(page_index, row)))
+            render_scale = float(self._canvas_render_scale)
+            pixel_w = max(1, int(math.ceil((width + 2 * pad) * render_scale)))
+            pixel_h = max(1, int(math.ceil((height + 2 * pad) * render_scale)))
             image = QImage(
-                width + 2 * pad,
-                height + 2 * pad,
+                pixel_w,
+                pixel_h,
                 QImage.Format.Format_ARGB32_Premultiplied,
             )
             image.fill(Qt.GlobalColor.transparent)
+            preview = None
+            if (
+                self._text_edit_preview is not None
+                and self._text_edit_preview[0] == blk.bid
+            ):
+                preview = self._text_edit_preview[1]
             paint_block_text_image(
                 image,
                 blk,
                 asset_dir=self.projectPath or None,
                 padding=float(pad),
+                render_scale=render_scale,
+                preview_text=preview,
             )
             self._block_text_cache[key] = image
             self._block_text_cache.move_to_end(key)
@@ -6517,6 +6565,26 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.stylePresetsChanged.emit()
         self.textPanelChanged.emit()
 
+    @Slot(int, int)
+    def moveStylePreset(self, fromIndex: int, toIndex: int) -> None:
+        src = int(fromIndex)
+        dst = int(toIndex)
+        count = len(text_styles)
+        if src == dst or not (0 <= src < count) or not (0 <= dst < count):
+            return
+        preset = text_styles.pop(src)
+        text_styles.insert(dst, preset)
+        active = self._active_style_index
+        if active == src:
+            active = dst
+        elif src < active <= dst:
+            active -= 1
+        elif dst <= active < src:
+            active += 1
+        self._active_style_index = active
+        self._persist_text_styles()
+        self.stylePresetsChanged.emit()
+
     @Slot(int)
     def deleteStylePreset(self, index: int) -> None:
         idx = int(index)
@@ -6928,12 +6996,97 @@ class MainWindowController(ProjectStylesMixin, QObject):
         else:
             if blk.translation == value:
                 return False
-            blk.translation = value
             if blk.rich_text:
-                blk.rich_text = ""
+                old_plain = block_edit_plain_text(blk)
+                blk.rich_text = rich_text_for_plain_edit(
+                    blk.rich_text, value, old_plain
+                )
+            blk.translation = value
+            self._clear_text_edit_preview()
         self._after_blocks_edited([blk])
         self._text_edit_timer.start()
         return True
+
+    def _invalidate_block_texture(self, blk: BlockRecord) -> None:
+        self._invalidate_text_texture()
+        self._blocks_model.notify_block(blk)
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
+
+    def _clear_text_edit_preview(self) -> None:
+        preview = self._text_edit_preview
+        if preview is None:
+            return
+        self._text_edit_preview = None
+        blk = self._find_block(preview[0])
+        if blk is not None:
+            self._invalidate_block_texture(blk)
+
+    @Slot(int, str)
+    def setBlockEditPreview(self, bid: int, text: str) -> None:
+        """Transient IME preedit rendering; never touches model or history."""
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return
+        value = str(text)
+        if value == "":
+            self.clearBlockEditPreview(int(bid))
+            return
+        if self._text_edit_preview == (blk.bid, value):
+            return
+        self._text_edit_preview = (blk.bid, value)
+        self._invalidate_block_texture(blk)
+
+    @Slot(int)
+    def clearBlockEditPreview(self, bid: int) -> None:
+        preview = self._text_edit_preview
+        if preview is None or preview[0] != int(bid):
+            return
+        self._text_edit_preview = None
+        blk = self._find_block(int(bid))
+        if blk is not None:
+            self._invalidate_block_texture(blk)
+
+    @Slot(int, result=str)
+    def inlineEditPlainText(self, bid: int) -> str:
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return ""
+        if blk.rich_text:
+            return block_edit_plain_text(blk)
+        return blk.translation
+
+    @Slot(int, result=str)
+    def inlineEditLayoutJson(self, bid: int) -> str:
+        blk = self._find_block(int(bid))
+        if blk is None:
+            return "{}"
+        rect = blk.rect()
+        preview = None
+        if self._text_edit_preview is not None and self._text_edit_preview[0] == blk.bid:
+            preview = self._text_edit_preview[1]
+        try:
+            layout = block_edit_layout(
+                blk, rect.width(), rect.height(), preview_text=preview
+            )
+        except Exception:
+            return "{}"
+        return json.dumps(layout, ensure_ascii=False)
+
+    @Slot(float)
+    def setCanvasRenderScale(self, scale: float) -> None:
+        """Quantized texture supersampling tied to canvas zoom / DPR."""
+        value = max(1.0, min(3.0, round(float(scale) * 2.0) / 2.0))
+        if abs(value - self._canvas_render_scale) < 1e-6:
+            return
+        self._canvas_render_scale = value
+        with self._cache_lock:
+            self._block_text_cache.clear()
+        self._block_metric_cache.clear()
+        self._text_revision += 1
+        self._blocks_model.notify_all()
+        self.blocksChanged.emit()
+        self.repaintRequested.emit()
 
     @Slot(int, int)
     def endTextEdit(self, bid: int, field: int) -> None:
@@ -6944,6 +7097,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if session["bid"] != int(bid) or session["field"] != (0 if int(field) == 0 else 1):
             return
         self.commitTextEdit()
+        self.clearBlockEditPreview(int(bid))
 
     @Slot()
     def commitTextEdit(self) -> None:

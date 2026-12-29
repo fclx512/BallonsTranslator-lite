@@ -15,9 +15,9 @@ Rectangle {
 
     objectName: "searchPanel"
     color: Theme.bgCard
-    radius: Theme.radiusMd
+    radius: Theme.radiusLg
     border.width: 1
-    border.color: Theme.border
+    border.color: Theme.cardBorder
     clip: true
 
     readonly property var defaultFormatFields: ({

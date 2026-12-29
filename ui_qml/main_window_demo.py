@@ -76,6 +76,7 @@ from .settings_shortcuts import ShortcutsController
 from .settings_typesetting import FontExclusionController, TypesettingController
 from .settings_workbench import WorkbenchController
 from .theme_bridge import ThemeBridge
+from .typing_prototype_controller import TypingPrototypeBridge
 from .window_chrome import enable_window_shadow
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -260,6 +261,10 @@ def create_main_window_context(
     )
     qmlRegisterSingletonInstance(PageListModel, "Ballons.Shell", 1, 0, "Pages", controller.pages_model)
     qmlRegisterSingletonInstance(TextBlockModel, "Ballons.Shell", 1, 0, "Blocks", controller.blocks_model)
+    prototype_bridge = TypingPrototypeBridge(controller)
+    qmlRegisterSingletonInstance(
+        TypingPrototypeBridge, "Ballons.Prototype", 1, 0, "Prototype", prototype_bridge
+    )
     # QQmlEngine takes ownership of image providers; keep Python wrappers alive
     # only through the context/dataclass until the engine is destroyed.
     image_provider = ProjectImageProvider(controller)
@@ -294,6 +299,7 @@ def create_main_window_context(
         extra_controllers=[
             nav_model, project, typesetting, fonts, app_settings, workbench,
             models, settings_pipeline, llm, shortcuts, quick_menus,
+            prototype_bridge,
         ],
         run_pipeline=run_pipeline,
         shortcuts=shortcuts,
@@ -697,6 +703,19 @@ def run_smoke(ctx: MainWindowContext) -> int:
         checks.append((name, ok))
         results.append(f"{'PASS' if ok else 'FAIL'} {name}{(': ' + detail) if detail else ''}")
 
+    def section_open(key: str) -> bool:
+        overlay = find_item(window, "typingSectionOverlay")
+        if overlay is None:
+            return False
+        opened = overlay.property("openSections")
+        try:
+            opened = opened.toVariant()
+        except Exception:
+            pass
+        if not isinstance(opened, (list, tuple)):
+            return False
+        return any(str(item) == key for item in opened)
+
     # 1. project / title / page list model
     check("project loaded", controller.pageCount == 3, f"pages={controller.pageCount}")
     check("title text", controller.projectName in controller.titleText and controller.currentPageName in controller.titleText, controller.titleText)
@@ -739,13 +758,13 @@ def run_smoke(ctx: MainWindowContext) -> int:
 
         if initial_dark:
             ctx.settings.setDarkMode(False)
-        light_expected = ctx.theme.bgRecessed.name()
+        light_expected = ctx.theme.bgCard.name()
         wait_left_panel_color(light_expected, 1000)
         ctx.settings.setDarkMode(True)
-        dark_expected = ctx.theme.bgRecessed.name()
+        dark_expected = ctx.theme.bgCard.name()
         dark_settled = wait_left_panel_color(dark_expected, 1000)
         check(
-            "runtime theme switch animates left panel to dark bgRecessed within 1s",
+            "runtime theme switch animates left panel to dark card surface within 1s",
             ctx.theme.animationEnabled is True
             and ctx.settings.darkMode is True
             and left_panel is not None
@@ -754,10 +773,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"actual={left_panel.property('color').name() if left_panel is not None else None}",
         )
         ctx.settings.setDarkMode(False)
-        light_expected = ctx.theme.bgRecessed.name()
+        light_expected = ctx.theme.bgCard.name()
         light_settled = wait_left_panel_color(light_expected, 1000)
         check(
-            "runtime theme switch animates left panel back to light bgRecessed within 1s",
+            "runtime theme switch animates left panel back to light card surface within 1s",
             ctx.theme.animationEnabled is True
             and ctx.settings.darkMode is False
             and left_panel is not None
@@ -1009,6 +1028,327 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         controller.requestFitToWindow()
         _wait(80)
+
+    # 5b. text-mode canvas pointer gestures: blank left-drag pans without
+    #     touching selection/geometry; right-drag box-selects and replaces the
+    #     selection ignoring modifiers; right click keeps the menu; a short
+    #     zero-selection right drag in text-block mode still creates a block.
+    if canvas is not None:
+        old_text_block_mode = bool(controller.textBlockMode)
+        try:
+            controller.setTextEditMode(True)
+            controller.setTextBlockMode(False)
+            if controller.colorSampleMode:
+                controller.setColorSampleMode(False)
+            controller.clearBlockSelection()
+            controller.selectBlockOnly(0)
+            controller.requestFitToWindow()
+            _wait(120)
+            force_frame(window)
+            _wait(60)
+            ctx_menu = find_item(window, "canvasContextMenu")
+            geometry_before = [controller.blockRect(i) for i in range(3)]
+
+            canvas.setProperty("zoom", 2.0)
+            canvas.setProperty(
+                "panX", float(canvas.property("width")) / 2.0 - 380.0 * 2.0
+            )
+            canvas.setProperty(
+                "panY", float(canvas.property("height")) / 2.0 - 360.0 * 2.0
+            )
+            _wait(60)
+            before_pan = (
+                float(canvas.property("panX")),
+                float(canvas.property("panY")),
+            )
+            blank_scene = canvas.mapToScene(
+                QPointF(
+                    float(canvas.property("width")) / 2.0,
+                    float(canvas.property("height")) / 2.0,
+                )
+            )
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(blank_scene.x()), round(blank_scene.y())),
+            )
+            _wait(60)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    QPointF(blank_scene.x() + 30, blank_scene.y() + 20),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                ),
+            )
+            _wait(60)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(blank_scene.x() + 30), round(blank_scene.y() + 20)),
+            )
+            _wait(80)
+            after_pan = (
+                float(canvas.property("panX")),
+                float(canvas.property("panY")),
+            )
+            geometry_after = [controller.blockRect(i) for i in range(3)]
+            check(
+                "left blank drag pans without changing selection or geometry",
+                abs((after_pan[0] - before_pan[0]) - 30.0) < 2.0
+                and abs((after_pan[1] - before_pan[1]) - 20.0) < 2.0
+                and controller.selectedBlockCount == 1
+                and controller.selectedBlockId == 0
+                and geometry_after == geometry_before
+                and not bool(canvas.property("panning"))
+                and not bool(canvas.property("rubberBandActive")),
+                f"pan=({after_pan[0]-before_pan[0]:.1f},{after_pan[1]-before_pan[1]:.1f}) "
+                f"selected={controller.selectedBlockCount}/{controller.selectedBlockId} "
+                f"geometry_changed={geometry_after != geometry_before}",
+            )
+
+            controller.requestFitToWindow()
+            _wait(160)
+            force_frame(window)
+            _wait(60)
+            zoom_now = float(canvas.property("zoom"))
+            pan_x_now = float(canvas.property("panX"))
+            pan_y_now = float(canvas.property("panY"))
+
+            def gesture_scene(page_x: float, page_y: float) -> QPointF:
+                return canvas.mapToScene(
+                    QPointF(
+                        page_x * zoom_now + pan_x_now,
+                        page_y * zoom_now + pan_y_now,
+                    )
+                )
+
+            mods = (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.ShiftModifier
+            )
+            start = gesture_scene(70.0, 360.0)
+            end = gesture_scene(480.0, 680.0)
+            mid = QPointF(
+                (start.x() + end.x()) / 2.0,
+                (start.y() + end.y()) / 2.0,
+            )
+
+            def right_box_drag(
+                button_mods, with_selection: bool
+            ) -> tuple[bool, bool, bool]:
+                controller.clearBlockSelection()
+                if with_selection:
+                    controller.selectBlockOnly(0)
+                _wait(40)
+                selected_before = (
+                    controller.selectedBlockCount,
+                    controller.selectedBlockId,
+                )
+                QTest.mousePress(
+                    window,
+                    Qt.MouseButton.RightButton,
+                    button_mods,
+                    QPoint(round(start.x()), round(start.y())),
+                )
+                _wait(50)
+                kept_on_press = (
+                    controller.selectedBlockCount,
+                    controller.selectedBlockId,
+                ) == selected_before
+                QCoreApplication.sendEvent(
+                    window,
+                    _mouse_event(
+                        QEvent.Type.MouseMove,
+                        mid,
+                        Qt.MouseButton.NoButton,
+                        Qt.MouseButton.RightButton,
+                        button_mods,
+                    ),
+                )
+                _wait(50)
+                feedback = bool(canvas.property("rubberBandActive")) and bool(
+                    canvas.property("rubberMoved")
+                )
+                QCoreApplication.sendEvent(
+                    window,
+                    _mouse_event(
+                        QEvent.Type.MouseMove,
+                        end,
+                        Qt.MouseButton.NoButton,
+                        Qt.MouseButton.RightButton,
+                        button_mods,
+                    ),
+                )
+                _wait(50)
+                QTest.mouseRelease(
+                    window,
+                    Qt.MouseButton.RightButton,
+                    button_mods,
+                    QPoint(round(end.x()), round(end.y())),
+                )
+                _wait(120)
+                menu_open = (
+                    bool(ctx_menu.property("opened"))
+                    or bool(ctx_menu.property("visible"))
+                ) if ctx_menu is not None else False
+                replaced = (
+                    controller.selectedBlockCount == 1
+                    and controller.selectedBlockId == 1
+                )
+                return kept_on_press, feedback, replaced and not menu_open
+
+            plain_kept, plain_feedback, plain_replaced = right_box_drag(
+                Qt.KeyboardModifier.NoModifier, False
+            )
+            check(
+                "right drag box-selects in non-text-block mode",
+                plain_kept and plain_feedback and plain_replaced,
+                f"press_kept={plain_kept} feedback={plain_feedback} "
+                f"replaced={plain_replaced} "
+                f"selected={controller.selectedBlockCount}/{controller.selectedBlockId}",
+            )
+            controller.setTextBlockMode(True)
+            _wait(60)
+            mod_kept, mod_feedback, mod_replaced = right_box_drag(mods, True)
+            check(
+                "right drag replaces selection and ignores Ctrl/Shift",
+                mod_kept and mod_feedback and mod_replaced,
+                f"press_kept={mod_kept} feedback={mod_feedback} "
+                f"replaced={mod_replaced} "
+                f"selected={controller.selectedBlockCount}/{controller.selectedBlockId}",
+            )
+
+            controller.clearBlockSelection()
+            controller.selectBlockOnly(0)
+            controller.setTextBlockMode(True)
+            _wait(60)
+            click_point = gesture_scene(70.0, 360.0)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(click_point.x()), round(click_point.y())),
+            )
+            _wait(60)
+            press_kept = (
+                controller.selectedBlockCount == 1
+                and controller.selectedBlockId == 0
+            )
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(click_point.x()), round(click_point.y())),
+            )
+            _wait(140)
+            menu_open = (
+                (
+                    bool(ctx_menu.property("opened"))
+                    or bool(ctx_menu.property("visible"))
+                )
+                if ctx_menu is not None
+                else False
+            )
+            check(
+                "right click keeps selection and opens context menu",
+                press_kept
+                and menu_open
+                and controller.selectedBlockCount == 1
+                and controller.selectedBlockId == 0
+                and not bool(canvas.property("rubberBandActive")),
+                f"press_kept={press_kept} menu={menu_open} "
+                f"selected={controller.selectedBlockCount}/{controller.selectedBlockId} "
+                f"rubber={bool(canvas.property('rubberBandActive'))}",
+            )
+            if menu_open:
+                QTest.keyClick(window, Qt.Key.Key_Escape)
+                _wait(100)
+
+            controller.clearBlockSelection()
+            controller.setTextBlockMode(True)
+            _wait(60)
+            before_count = len(controller.current_blocks())
+            create_start = gesture_scene(40.0, 40.0)
+            create_end = gesture_scene(120.0, 110.0)
+            QTest.mousePress(
+                window,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(create_start.x()), round(create_start.y())),
+            )
+            _wait(50)
+            creating_active = bool(canvas.property("creatingBlock"))
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    QPointF(
+                        (create_start.x() + create_end.x()) / 2.0,
+                        (create_start.y() + create_end.y()) / 2.0,
+                    ),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.RightButton,
+                ),
+            )
+            _wait(50)
+            QCoreApplication.sendEvent(
+                window,
+                _mouse_event(
+                    QEvent.Type.MouseMove,
+                    create_end,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.RightButton,
+                ),
+            )
+            _wait(50)
+            QTest.mouseRelease(
+                window,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(create_end.x()), round(create_end.y())),
+            )
+            _wait(160)
+            after_blocks = controller.current_blocks()
+            new_block = after_blocks[-1] if len(after_blocks) > before_count else None
+            create_menu_open = (
+                (
+                    bool(ctx_menu.property("opened"))
+                    or bool(ctx_menu.property("visible"))
+                )
+                if ctx_menu is not None
+                else False
+            )
+            create_ok = (
+                creating_active
+                and new_block is not None
+                and len(after_blocks) == before_count + 1
+                and controller.selectedBlockId == new_block.bid
+                and not create_menu_open
+                and all(
+                    abs(new_block.xyxy[i] - [40.0, 40.0, 120.0, 110.0][i]) <= 1.5
+                    for i in range(4)
+                )
+            )
+            check(
+                "zero-selection text-block right short drag creates a block",
+                create_ok,
+                f"active={creating_active} count={len(after_blocks)}/{before_count} "
+                f"rect={new_block.xyxy if new_block is not None else None} "
+                f"selected={controller.selectedBlockId} menu={create_menu_open}",
+            )
+            if len(after_blocks) > before_count:
+                controller.undo()
+                _wait(80)
+        finally:
+            controller.setTextBlockMode(old_text_block_mode)
+            controller.clearBlockSelection()
+            controller.selectBlockOnly(0)
+            controller.requestFitToWindow()
+            _wait(80)
 
     # 6. bottom bar mode toggles → right panel switch / visibility
     paint_button = find_item(window, "paintModeButton")
@@ -1264,10 +1604,14 @@ def run_smoke(ctx: MainWindowContext) -> int:
 
     align_right = find_item(window, "alignRightButton")
     if align_right is not None:
+        controller.selectBlockOnly(0)
+        controller.setSelectedVertical(False)
         controller.setSelectedAlignment(0)
         _wait(80)
         _click_item(window, align_right)
         check("alignment button writes selected block", controller.selectedAlignment == 2, f"align={controller.selectedAlignment}")
+        controller.setSelectedVertical(True)
+        _wait(60)
     controller.selectBlockOnly(0)
     controller.clickBlock(1, True)
     controller.setSelectedAlignment(0)
@@ -2790,34 +3134,34 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setTextEditMode(True)
         controller.selectBlockOnly(0)
         _wait(80)
-        rail_bubble = find_item(window, "railBubbleButton")
+        rail_bubble = find_item(window, "sectionBubbleButton")
         if rail_bubble is not None:
             _click_item(window, rail_bubble)
             force_frame(window)
             _wait(100)
-            bubble_panel = find_item(window, "bubblePanel")
+            bubble_panel = find_item(window, "sectionPopup_bubble")
             bubble_fields_ok = (
                 bubble_panel is not None
-                and find_item(window, "bubbleEnabledCheck") is not None
-                and find_item(window, "bubbleFillField") is not None
-                and find_item(window, "bubbleShapeCombo") is not None
-                and find_item(window, "bubbleTailCheck") is not None
+                and find_item(window, "bubbleEnabledToggle") is not None
+                and find_item(window, "bubbleFillSwatch") is not None
+                and find_item(window, "bubbleShapeSegment") is not None
+                and find_item(window, "bubbleTailToggle") is not None
             )
-            close_button = find_item(window, "railPopupClose")
+            close_button = find_item(window, "sectionPopupClose_bubble")
             if close_button is not None:
                 _click_item(window, close_button)
             else:
                 _click_item(window, rail_bubble)
             _wait(80)
-            rail_history = find_item(window, "railHistoryButton")
+            rail_history = find_item(window, "sectionHistoryButton")
             if rail_history is not None:
                 _click_item(window, rail_history)
                 force_frame(window)
                 _wait(100)
-                history_panel = find_item(window, "historyPanel")
+                history_panel = find_item(window, "sectionPopup_history")
                 history_list = find_item(window, "historyList")
                 history_ui_ok = history_panel is not None and history_list is not None
-                close_button = find_item(window, "railPopupClose")
+                close_button = find_item(window, "sectionPopupClose_history")
                 if close_button is not None:
                     _click_item(window, close_button)
                 else:
@@ -3348,27 +3692,25 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _wait(60)
         controller.setSoftKeyboardEnabled(True)
         _wait(80)
-        rail_popup = find_item(window, "railPopup")
-        symbol_closed_initially = rail_popup is None or not bool(rail_popup.property("opened"))
+        symbol_closed_initially = not section_open("symbol")
         source_editor = find_item(window, "sourceTextEditor")
         translation_editor = find_item(window, "translationTextEditor")
         if translation_editor is not None:
             _click_item(window, translation_editor)
             _wait(100)
-        translation_no_popup = rail_popup is None or not bool(rail_popup.property("opened"))
+        translation_no_popup = not section_open("symbol")
         if source_editor is not None:
             _click_item(window, source_editor)
             _wait(120)
         symbol_panel = find_item(window, "symbolPanel")
         soft_open_ok = (
-            rail_popup is not None
-            and bool(rail_popup.property("opened"))
+            section_open("symbol")
             and symbol_panel is not None
             and symbol_panel.property("customChars") == controller.quickSymbolCustomChars
         )
         controller.setSoftKeyboardEnabled(False)
         _wait(120)
-        soft_close_ok = rail_popup is not None and not bool(rail_popup.property("opened"))
+        soft_close_ok = not section_open("symbol")
         pcfg.symbol_keyboard_source_only = old_source_only
         check(
             "soft keyboard toggle drives symbol panel from source editor focus",
@@ -3822,7 +4164,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _wait(120)
         tcy_on = controller.selectedTcyEnabled
         tcy_markup = tcy_block.rich_text
-        tcy_checked = bool(tcy_button.property("checked")) if tcy_button is not None else False
+        tcy_checked = bool(tcy_button.property("selected")) if tcy_button is not None else False
         tcy_img_after = controller.block_text_image(0, 0)
 
         def _late_img_sum(image) -> int:
@@ -3908,8 +4250,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _wait(140)
             translation_editor.setProperty("cursorPosition", 4)
             _wait(40)
-        rail_popup = find_item(window, "railPopup")
-        translation_open_ok = rail_popup is not None and bool(rail_popup.property("opened"))
+        translation_open_ok = section_open("symbol")
         backspace_key = find_item(window, "symbolBackspaceKey")
         if backspace_key is not None:
             _click_item(window, backspace_key)
@@ -3919,15 +4260,15 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.undo()
         after_backspace_undo = controller.selectedTranslationText
         # Clicking a non-focusable MouseArea also dismisses the soft keyboard.
-        # The first click outside may only dismiss the popup (CloseOnPressOutside
-        # consumes the press), so click the editor twice to reopen it.
+        # The first click outside only dismisses the symbol card (it consumes
+        # the press), so click the editor twice to reopen it.
         if translation_editor is not None:
             _click_item(window, translation_editor)
             _wait(120)
-            if not bool(rail_popup.property("opened")):
+            if not section_open("symbol"):
                 _click_item(window, translation_editor)
                 _wait(140)
-        reopened_for_click_away = rail_popup is not None and bool(rail_popup.property("opened"))
+        reopened_for_click_away = section_open("symbol")
         block_list = find_item(window, "blockListView")
         if block_list is not None:
             _click_qml(
@@ -3939,7 +4280,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 ),
             )
             _wait(160)
-        click_away_closed = rail_popup is not None and not bool(rail_popup.property("opened"))
+        click_away_closed = not section_open("symbol")
         # Focus leaving the editor to another focusable control closes popup.
         if translation_editor is not None:
             _click_item(window, translation_editor)
@@ -3951,11 +4292,11 @@ def run_smoke(ctx: MainWindowContext) -> int:
         elif translation_editor is not None:
             translation_editor.setProperty("focus", False)
             _wait(160)
-        focus_close_ok = rail_popup is not None and not bool(rail_popup.property("opened"))
+        focus_close_ok = not section_open("symbol")
         active_focus = window.activeFocusItem()
         focus_name = active_focus.objectName() if active_focus is not None else ""
-        panel_root = find_item(window, "textPanelSkeleton")
-        panel_panel_key = panel_root.property("activeRailPanel") if panel_root is not None else ""
+        panel_root = find_item(window, "typingPanel")
+        panel_panel_key = "symbol-open" if section_open("symbol") else ""
         controller.setSoftKeyboardEnabled(False)
         _wait(100)
         pcfg.symbol_keyboard_source_only = old_late_keyboard_source_only
@@ -3987,7 +4328,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.selectBlockOnly(first_blk.bid)
         controller.clickBlock(second_blk.bid, True)
         _wait(80)
-        convert_rail = find_item(window, "railConvertButton")
+        convert_rail = find_item(window, "symbolConvertButton")
         if convert_rail is not None:
             _click_item(window, convert_rail)
             force_frame(window)
@@ -4005,8 +4346,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         controller.undo()
         convert_undo_ok = first_blk.translation == "ＡＢ" and second_blk.translation == "ＣＤ"
-        if rail_popup is not None:
-            close_btn = find_item(window, "railPopupClose")
+        if section_open("convert"):
+            close_btn = find_item(window, "sectionPopupClose_convert")
             if close_btn is not None:
                 _click_item(window, close_btn)
                 _wait(60)
@@ -4171,7 +4512,18 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 and inline_editor.property("text") == controller.selectedTranslationText
             )
             inline_typed = False
+            inline_page_kept = False
             if inline_open:
+                page_before_inline_keys = controller.currentPageIndex
+                blocks_before_inline_keys = len(controller.current_blocks())
+                _QTest.keyClick(window, Qt.Key.Key_PageDown)
+                _QTest.keyClick(window, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+                force_frame(window)
+                _wait(100)
+                inline_page_kept = (
+                    controller.currentPageIndex == page_before_inline_keys
+                    and len(controller.current_blocks()) == blocks_before_inline_keys
+                )
                 _QTest.keyClick(window, Qt.Key.Key_W)
                 force_frame(window)
                 _wait(100)
@@ -4187,14 +4539,450 @@ def run_smoke(ctx: MainWindowContext) -> int:
             inline_closed = inline_frame is not None and not bool(
                 inline_frame.property("visible")
             )
-            inline_ok = inline_open and inline_typed and inline_closed
-            inline_detail = f"open={inline_open} typed={inline_typed} closed={inline_closed}"
+            focus_after_inline = (
+                window.activeFocusItem().objectName()
+                if window.activeFocusItem() is not None
+                else ""
+            )
+            inline_ok = (
+                inline_open
+                and inline_typed
+                and inline_page_kept
+                and inline_closed
+                and focus_after_inline == "canvasMouse"
+            )
+            inline_detail = (
+                f"open={inline_open} typed={inline_typed} "
+                f"keys_kept={inline_page_kept} closed={inline_closed} "
+                f"focus={focus_after_inline}"
+            )
             controller.undo()
             _wait(60)
         check(
             "double-click canvas block opens inline editor and updates text",
             inline_ok,
             inline_detail,
+        )
+
+        # Horizontal inline caret follows the double-click point and typing
+        # lands at that insertion point instead of always appending.
+        inline_caret_ok = False
+        inline_caret_detail = "no-canvas"
+        if canvas_view is not None:
+            caret_text = "你好，吗"
+            caret_len = len(caret_text)
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedAlignment(1)
+            controller.setSelectedVertical(False)
+            controller.setSelectedTranslationText(caret_text)
+            force_frame(window)
+            _wait(100)
+            caret_rect = controller.blockRect(edit_block.bid)
+
+            def _dclick_block_point(page_x: float, page_y: float) -> None:
+                zoom_now = float(canvas_view.property("zoom"))
+                local = QPointF(
+                    float(canvas_view.property("panX")) + page_x * zoom_now,
+                    float(canvas_view.property("panY")) + page_y * zoom_now,
+                )
+                scene_point = canvas_view.mapToItem(
+                    window.contentItem(), local
+                )
+                _QTest.mouseDClick(
+                    window,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    scene_point.toPoint(),
+                )
+                force_frame(window)
+                _wait(180)
+
+            line_y = caret_rect[1] + caret_rect[3] * 0.15
+            left_x = caret_rect[0] + caret_rect[2] * 0.08
+            right_x = caret_rect[0] + caret_rect[2] * 0.92
+
+            _dclick_block_point(left_x, line_y)
+            left_editor = find_item(window, "inlineTextEditor")
+            left_cursor = (
+                int(left_editor.property("cursorPosition"))
+                if left_editor is not None else -1
+            )
+            left_focus = (
+                left_editor is not None
+                and bool(left_editor.property("activeFocus"))
+            )
+            _QTest.keyClick(window, Qt.Key.Key_X)
+            force_frame(window)
+            _wait(100)
+            left_text = str(controller.selectedTranslationText)
+            left_inserted = left_text == "x" + caret_text
+            _QTest.keyClick(window, Qt.Key.Key_Escape)
+            force_frame(window)
+            _wait(100)
+            controller.undo()
+            _wait(80)
+
+            controller.selectBlockOnly(edit_block.bid)
+            force_frame(window)
+            _wait(80)
+            _dclick_block_point(right_x, line_y)
+            right_editor = find_item(window, "inlineTextEditor")
+            right_cursor = (
+                int(right_editor.property("cursorPosition"))
+                if right_editor is not None else -1
+            )
+            right_focus = (
+                right_editor is not None
+                and bool(right_editor.property("activeFocus"))
+            )
+            _QTest.keyClick(window, Qt.Key.Key_X)
+            force_frame(window)
+            _wait(100)
+            right_text = str(controller.selectedTranslationText)
+            right_inserted = right_text == caret_text + "x"
+            _QTest.keyClick(window, Qt.Key.Key_Escape)
+            force_frame(window)
+            _wait(100)
+            controller.undo()
+            _wait(80)
+
+            if str(controller.selectedTranslationText) == caret_text:
+                controller.undo()
+                _wait(60)
+            inline_caret_ok = (
+                left_focus
+                and right_focus
+                and left_cursor == 0
+                and right_cursor == caret_len
+                and left_cursor < right_cursor
+                and left_inserted
+                and right_inserted
+            )
+            inline_caret_detail = (
+                f"left={left_cursor} right={right_cursor} "
+                f"focus={left_focus}/{right_focus} "
+                f"left_ins={left_inserted} right_ins={right_inserted} "
+                f"left_text={left_text!r} right_text={right_text!r}"
+            )
+        check(
+            "double-click sets horizontal inline caret at click position",
+            inline_caret_ok,
+            inline_caret_detail,
+        )
+
+        # Vertical inline editing renders the live vertical texture and maps
+        # caret/selection/navigation onto layout cells instead of a horizontal
+        # text card.
+        vertical_inline_ok = False
+        vertical_inline_detail = "no-canvas"
+        if canvas_view is not None:
+            original_font_size = float(controller.selectedFontSize)
+            original_alignment = int(controller.selectedAlignment)
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedVertical(True)
+            controller.setSelectedAlignment(1)
+            controller.setSelectedFontSize(36.0)
+            controller.setSelectedTranslationText("竖排文本编辑测试内容比较长")
+            force_frame(window)
+            _wait(120)
+            vrect = controller.blockRect(edit_block.bid)
+            v_layout = json.loads(controller.inlineEditLayoutJson(edit_block.bid))
+            v_bands = v_layout.get("bands", [])
+            v_open = False
+            v_nav = False
+            v_typed = False
+            v_closed = False
+            v_cursor_start = v_cursor_down = v_cursor_left = -1
+            if v_bands and v_bands[0].get("cells"):
+                v_cell = v_bands[0]["cells"][0]
+                target_x = vrect[0] + v_cell["x"] + v_cell["w"] * 0.5
+                target_y = vrect[1] + v_cell["y"] + v_cell["h"] * 0.5
+                _dclick_block_point(target_x, target_y)
+                v_frame = find_item(window, "inlineTextEditFrame")
+                v_editor = find_item(window, "inlineTextEditor")
+                v_canvas = find_item(window, "inlineTextEditCanvas")
+                v_layout_now = canvas_view.property("inlineLayout")
+                v_cursor_start = int(canvas_view.property("inlineCursorPos"))
+                v_open = (
+                    v_frame is not None
+                    and bool(v_frame.property("visible"))
+                    and v_editor is not None
+                    and bool(v_editor.property("activeFocus"))
+                    and v_canvas is not None
+                    and v_layout_now is not None
+                    and bool(v_layout.get("vertical"))
+                    and bool(v_editor.property("text"))
+                    and v_editor.property("text")
+                        == controller.selectedTranslationText
+                )
+                _QTest.keyClick(window, Qt.Key.Key_Down)
+                force_frame(window)
+                _wait(60)
+                v_cursor_down = int(canvas_view.property("inlineCursorPos"))
+                _QTest.keyClick(window, Qt.Key.Key_Left)
+                force_frame(window)
+                _wait(60)
+                v_cursor_left = int(canvas_view.property("inlineCursorPos"))
+                v_nav = (
+                    v_cursor_down != v_cursor_start
+                    and (len(v_bands) < 2 or v_cursor_left != v_cursor_down)
+                )
+                v_before = str(controller.selectedTranslationText)
+                _QTest.keyClick(window, Qt.Key.Key_X)
+                force_frame(window)
+                _wait(120)
+                v_after = str(controller.selectedTranslationText)
+                v_typed = (
+                    len(v_after) == len(v_before) + 1
+                    and v_editor is not None
+                    and v_editor.property("text") == v_after
+                )
+                _QTest.keyClick(window, Qt.Key.Key_Escape)
+                force_frame(window)
+                _wait(100)
+                v_closed = (
+                    v_frame is not None
+                    and not bool(v_frame.property("visible"))
+                    and bool(controller.selectedVertical)
+                )
+                controller.undo()
+                _wait(60)
+            vertical_inline_ok = v_open and v_nav and v_typed and v_closed
+            vertical_inline_detail = (
+                f"open={v_open} nav={v_nav} "
+                f"cursor={v_cursor_start}->{v_cursor_down}->{v_cursor_left} "
+                f"typed={v_typed} closed={v_closed} bands={len(v_bands)} "
+                f"frame={v_frame is not None} "
+                f"focus={bool(v_editor.property('activeFocus')) if v_editor is not None else None} "
+                f"canvas={v_canvas is not None} "
+                f"layoutType={type(v_layout_now).__name__}"
+            )
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedVertical(False)
+            controller.setSelectedAlignment(original_alignment)
+            controller.setSelectedFontSize(original_font_size)
+            controller.setSelectedTranslationText("你好，\n最近好吗？")
+            force_frame(window)
+            _wait(80)
+        check(
+            "vertical inline editor keeps vertical layout, caret and navigation",
+            vertical_inline_ok,
+            vertical_inline_detail,
+        )
+
+        # Rotated blocks keep their angle while editing; the overlay frame and
+        # hit-tested caret follow the same rotation.
+        rotated_inline_ok = False
+        rotated_inline_detail = "no-canvas"
+        if canvas_view is not None:
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedVertical(False)
+            controller.setSelectedAlignment(1)
+            controller.setSelectedFontSize(24.0)
+            controller.setSelectedTranslationText("旋转文本")
+            controller.setBlockAngle(edit_block.bid, 25.0)
+            force_frame(window)
+            _wait(100)
+            rrect = controller.blockRect(edit_block.bid)
+            r_layout = json.loads(controller.inlineEditLayoutJson(edit_block.bid))
+            r_bands = r_layout.get("bands", [])
+            r_open = False
+            r_angle = -1.0
+            r_cursor = -1
+            if r_bands and r_bands[0].get("cells"):
+                r_cell = r_bands[0]["cells"][0]
+                local_x = rrect[0] + r_cell["x"] + r_cell["w"] * 0.5
+                local_y = rrect[1] + r_cell["y"] + r_cell["h"] * 0.5
+                cx = rrect[0] + rrect[2] / 2.0
+                cy = rrect[1] + rrect[3] / 2.0
+                import math as _math_v
+                rad = _math_v.radians(25.0)
+                dx = local_x - cx
+                dy = local_y - cy
+                page_x = cx + dx * _math_v.cos(rad) - dy * _math_v.sin(rad)
+                page_y = cy + dx * _math_v.sin(rad) + dy * _math_v.cos(rad)
+                _dclick_block_point(page_x, page_y)
+                r_frame = find_item(window, "inlineTextEditFrame")
+                r_editor = find_item(window, "inlineTextEditor")
+                r_angle = float(r_frame.property("rotation")) if r_frame is not None else -1.0
+                r_cursor = int(canvas_view.property("inlineCursorPos"))
+                r_open = (
+                    r_frame is not None
+                    and bool(r_frame.property("visible"))
+                    and abs(r_angle - 25.0) < 0.01
+                    and r_editor is not None
+                    and bool(r_editor.property("activeFocus"))
+                    and r_cursor == int(r_cell["s"])
+                )
+                _QTest.keyClick(window, Qt.Key.Key_Escape)
+                force_frame(window)
+                _wait(80)
+                controller.undo()
+                _wait(60)
+            rotated_inline_ok = r_open
+            rotated_inline_detail = (
+                f"open={r_open} angle={r_angle} cursor={r_cursor} "
+                f"bands={len(r_bands)}"
+            )
+            controller.selectBlockOnly(edit_block.bid)
+            force_frame(window)
+            _wait(60)
+        check(
+            "rotated inline editor follows block angle and cell hit-test",
+            rotated_inline_ok,
+            rotated_inline_detail,
+        )
+
+        # Rich-text blocks edit through a plain input but splice the diff back
+        # into the HTML so spans/ruby survive single-node edits.
+        rich_inline_ok = False
+        rich_inline_detail = "no-canvas"
+        if canvas_view is not None:
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedVertical(False)
+            controller.setSelectedAlignment(1)
+            controller.setSelectedFontSize(24.0)
+            rich_html = '<p>你<span style="color:#ff0000">好</span></p>'
+            edit_block.translation = "你好"
+            edit_block.rich_text = rich_html
+            controller._after_blocks_edited([edit_block])
+            force_frame(window)
+            _wait(100)
+            rich_rect = controller.blockRect(edit_block.bid)
+            _dclick_block_point(
+                rich_rect[0] + rich_rect[2] * 0.15,
+                rich_rect[1] + rich_rect[3] * 0.5,
+            )
+            rich_editor = find_item(window, "inlineTextEditor")
+            rich_open = (
+                rich_editor is not None
+                and bool(rich_editor.property("activeFocus"))
+                and rich_editor.property("text") == "你好"
+            )
+            _QTest.keyClick(window, Qt.Key.Key_X)
+            force_frame(window)
+            _wait(120)
+            rich_text_now = str(edit_block.rich_text)
+            rich_plain = str(edit_block.translation)
+            rich_typed = (
+                "x" in rich_plain
+                and "color:#ff0000" in rich_text_now
+                and "<span" in rich_text_now
+                and len(rich_plain) == 3
+            )
+            _QTest.keyClick(window, Qt.Key.Key_Escape)
+            force_frame(window)
+            _wait(80)
+            rich_inline_ok = rich_open and rich_typed
+            rich_inline_detail = (
+                f"open={rich_open} typed={rich_typed} "
+                f"text={rich_plain!r} html={rich_text_now!r}"
+            )
+            controller.undo()
+            _wait(60)
+            controller.selectBlockOnly(edit_block.bid)
+            controller.setSelectedTranslationText("你好，\n最近好吗？")
+            force_frame(window)
+            _wait(80)
+        check(
+            "rich text inline edit preserves span structure on plain typing",
+            rich_inline_ok,
+            rich_inline_detail,
+        )
+
+        # Inline and right-panel editing must not leak page/block shortcuts.
+        editor_focus_ok = False
+        editor_focus_detail = "missing"
+        if canvas_view is not None and trans_editor is not None:
+            controller.selectBlockOnly(edit_block.bid)
+            force_frame(window)
+            _wait(80)
+            _click_item(window, trans_editor)
+            force_frame(window)
+            _wait(100)
+            focus_trans = (
+                window.activeFocusItem().objectName()
+                if window.activeFocusItem() is not None
+                else ""
+            )
+            page_before_editor = controller.currentPageIndex
+            blocks_before_editor = len(controller.current_blocks())
+            block_before_editor = controller.selectedBlockId
+            trans_before_editor = controller.selectedTranslationText
+            mode_before_editor = controller.textEditMode
+            _QTest.keyClick(window, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+            _QTest.keyClick(
+                window,
+                Qt.Key.Key_D,
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+            )
+            force_frame(window)
+            _wait(120)
+            shortcuts_guarded = (
+                controller.currentPageIndex == page_before_editor
+                and len(controller.current_blocks()) == blocks_before_editor
+                and controller.selectedBlockId == block_before_editor
+                and controller.textEditMode == mode_before_editor
+                and controller.selectedTranslationText == trans_before_editor
+            )
+            _QTest.keyClick(window, Qt.Key.Key_PageDown)
+            force_frame(window)
+            _wait(120)
+            page_kept = controller.currentPageIndex == page_before_editor
+            controller.selectBlockOnly(edit_block.bid)
+            _click_item(window, trans_editor)
+            force_frame(window)
+            _wait(80)
+            trans_before_click = controller.selectedTranslationText
+            q = QPointF(
+                float(canvas_view.property("panX")) + 20.0 * float(canvas_view.property("zoom")),
+                float(canvas_view.property("panY")) + 20.0 * float(canvas_view.property("zoom")),
+            )
+            if controller.hitTestBlock(20.0, 20.0) >= 0:
+                q = QPointF(8.0, 8.0)
+            canvas_blank = canvas_view.mapToScene(q)
+            _QTest.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(canvas_blank.x()), round(canvas_blank.y())),
+            )
+            force_frame(window)
+            _wait(120)
+            focus_canvas = (
+                window.activeFocusItem().objectName()
+                if window.activeFocusItem() is not None
+                else ""
+            )
+            trans_after_click = controller.selectedTranslationText
+            _QTest.keyClick(window, Qt.Key.Key_T)
+            force_frame(window)
+            _wait(120)
+            canvas_shortcut_ok = (
+                not controller.textEditMode
+                and controller.selectedTranslationText == trans_after_click
+            )
+            controller.setTextEditMode(True)
+            controller.selectBlockOnly(edit_block.bid)
+            force_frame(window)
+            _wait(80)
+            editor_focus_ok = (
+                focus_trans == "translationTextEditor"
+                and shortcuts_guarded
+                and page_kept
+                and focus_canvas == "canvasMouse"
+                and trans_after_click == trans_before_click
+                and canvas_shortcut_ok
+            )
+            editor_focus_detail = (
+                f"trans_focus={focus_trans} guarded={shortcuts_guarded} "
+                f"page_kept={page_kept} canvas_focus={focus_canvas} "
+                f"shortcut={canvas_shortcut_ok}"
+            )
+        check(
+            "editing guards shortcuts and canvas click restores canvas focus",
+            editor_focus_ok,
+            editor_focus_detail,
         )
 
         # 19f'. Right panel selection/list contracts: ctrl toggle, shift range,
@@ -6267,7 +7055,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.setTextEditMode(True)
         _wait(80)
         typography_panel_ok = False
-        rail_annotation = find_item(window, "railAnnotationButton")
+        rail_annotation = find_item(window, "sectionAdvancedButton")
         if rail_annotation is not None:
             _click_item(window, rail_annotation)
             force_frame(window)
@@ -6275,48 +7063,57 @@ def run_smoke(ctx: MainWindowContext) -> int:
             typography_panel_ok = all(
                 find_item(window, name) is not None
                 for name in (
-                    "oldstyleNumsCombo",
-                    "ligatureCommonCombo",
-                    "ligatureContextualCombo",
-                    "ligatureDiscretionaryCombo",
+                    "oldstyleNumsSegment",
+                    "ligatureCommonSegment",
+                    "ligatureContextualSegment",
+                    "ligatureDiscretionarySegment",
                 )
             )
-            close_button = find_item(window, "railPopupClose")
+            close_button = find_item(window, "sectionPopupClose_advanced")
             if close_button is not None:
                 _click_item(window, close_button)
                 force_frame(window)
                 _wait(80)
-        rail_transform = find_item(window, "railTransformButton")
+        rail_effects = find_item(window, "sectionEffectsButton")
         filter_panel_ok = False
         filter_detail_panel = "no-rail"
-        if rail_transform is not None:
-            _click_item(window, rail_transform)
+        if rail_effects is not None:
+            _click_item(window, rail_effects)
             force_frame(window)
             _wait(120)
-            add_filter_button = find_item(window, "addFilterEffectButton")
-            add_filter_combo = find_item(window, "addFilterCombo")
+            add_filter_button = find_item(window, "effectAddButton")
+            filter_item = None
             if add_filter_button is not None:
                 _click_item(window, add_filter_button)
                 force_frame(window)
-                _wait(100)
-                filter_card_ok = any(
-                    item.get("effectType") == "filter"
-                    for item in controller.selectedEffects
-                )
-                filter_panel_ok = (
-                    add_filter_combo is not None
-                    and filter_card_ok
-                    and find_visual_item(window, "effectEnabled_0") is not None
-                )
-            filter_detail_panel = (
-                f"button={add_filter_button is not None} combo={add_filter_combo is not None} "
-                f"card={any(item.get('effectType') == 'filter' for item in controller.selectedEffects)}"
+                _wait(140)
+                for idx in range(len(controller.filterDefinitions)):
+                    candidate = find_visual_item(window, f"effectAddFilter_{idx}")
+                    if candidate is not None:
+                        filter_item = candidate
+                        break
+                if filter_item is not None:
+                    _click_item(window, filter_item)
+                    force_frame(window)
+                    _wait(140)
+            filter_card_ok = any(
+                item.get("effectType") == "filter"
+                for item in controller.selectedEffects
             )
-            close_button = find_item(window, "railPopupClose")
+            filter_panel_ok = (
+                filter_item is not None
+                and filter_card_ok
+                and find_visual_item(window, "effectEnabled_0") is not None
+            )
+            filter_detail_panel = (
+                f"button={add_filter_button is not None} item={filter_item is not None} "
+                f"card={filter_card_ok}"
+            )
+            close_button = find_item(window, "sectionPopupClose_effects")
             if close_button is not None:
                 _click_item(window, close_button)
             else:
-                _click_item(window, rail_transform)
+                _click_item(window, rail_effects)
             _wait(80)
         adv_clear_effects()
         check(
@@ -6331,6 +7128,882 @@ def run_smoke(ctx: MainWindowContext) -> int:
         except Exception:
             pass
         shutil.rmtree(adv_root, ignore_errors=True)
+
+    # 20h. Typing section cards morph out of and retract back into their trigger icon.
+    controller.setTextEditMode(True)
+    controller.selectPage(0)
+    controller.selectBlockOnly(0)
+    _wait(80)
+    animation_was_enabled = ctx.theme.animationEnabled
+    ctx.theme.set_animation_enabled(True)
+    section_morph_ok = False
+    section_detail = "missing-button"
+    effects_button = find_item(window, "sectionEffectsButton")
+    if effects_button is not None:
+        if section_open("effects"):
+            existing_close = find_item(window, "sectionPopupClose_effects")
+            if existing_close is not None:
+                _click_item(window, existing_close)
+                _wait(160)
+        anchor_scene = item_scene_center(effects_button)
+        QTest.mouseClick(
+            window,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            QPoint(round(anchor_scene.x()), round(anchor_scene.y())),
+        )
+        _wait(35)
+        popup_item = find_item(window, "sectionPopup_effects")
+        early_appear = float(popup_item.property("appear")) if popup_item is not None else -1.0
+        early_center = item_scene_center(popup_item) if popup_item is not None else None
+        _wait(320)
+        popped_item = find_item(window, "sectionPopup_effects")
+        settled_appear = float(popped_item.property("appear")) if popped_item is not None else -1.0
+        settled_center = item_scene_center(popped_item) if popped_item is not None else None
+        anchor_x = float(anchor_scene.x())
+        anchor_y = float(anchor_scene.y())
+        early_dist = (
+            abs(early_center.x() - anchor_x) + abs(early_center.y() - anchor_y)
+            if early_center is not None else -1.0
+        )
+        settled_dist = (
+            abs(settled_center.x() - anchor_x) + abs(settled_center.y() - anchor_y)
+            if settled_center is not None else -1.0
+        )
+        open_morph_ok = (
+            popup_item is not None
+            and popped_item is not None
+            and 0.0 <= early_appear < 0.98
+            and abs(settled_appear - 1.0) < 0.02
+            and early_dist >= 0.0
+            and early_dist < settled_dist - 4.0
+        )
+        close_item = find_item(window, "sectionPopupClose_effects")
+        closing_appear = -1.0
+        closing_dist = -1.0
+        if close_item is not None:
+            close_scene = item_scene_center(close_item)
+            QTest.mouseClick(
+                window,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(round(close_scene.x()), round(close_scene.y())),
+            )
+            _wait(60)
+            closing_item = find_item(window, "sectionPopup_effects")
+            if closing_item is not None:
+                closing_appear = float(closing_item.property("appear"))
+                closing_center = item_scene_center(closing_item)
+                closing_dist = (
+                    abs(closing_center.x() - anchor_x)
+                    + abs(closing_center.y() - anchor_y)
+                )
+            _wait(160)
+        gone_after_close = find_item(window, "sectionPopup_effects") is None
+        close_morph_ok = (
+            close_item is not None
+            and closing_appear >= 0.0
+            and closing_appear < 0.98
+            and closing_dist >= 0.0
+            and closing_dist < settled_dist - 4.0
+            and gone_after_close
+        )
+        section_morph_ok = open_morph_ok and close_morph_ok
+        section_detail = (
+            f"earlyAppear={early_appear:.2f} settled={settled_appear:.2f} "
+            f"dist={early_dist:.1f}->{settled_dist:.1f} "
+            f"closing={closing_appear:.2f}/{closing_dist:.1f} gone={gone_after_close}"
+        )
+    ctx.theme.set_animation_enabled(animation_was_enabled)
+    check("section cards morph from trigger icon and retract back", section_morph_ok, section_detail)
+
+    # 20i. Section overlay exit layout, pointer pass-through, animation kill
+    # switch and mode-change reset.
+    animation_before_overlay = ctx.theme.animationEnabled
+    ctx.theme.set_animation_enabled(True)
+    overlay_item = find_item(window, "typingSectionOverlay")
+    canvas_item = find_item(window, "canvasView")
+    section_reflow_ok = False
+    section_reflow_detail = "missing-overlay"
+    section_last_exit_ok = False
+    section_last_exit_detail = "missing-overlay"
+    section_pointer_ok = False
+    section_pointer_detail = "missing-overlay"
+    section_anim_toggle_ok = False
+    section_anim_toggle_detail = "missing-overlay"
+    section_mode_clear_ok = False
+    section_mode_clear_detail = "missing-overlay"
+
+    def _overlay_value(item, name):
+        value = item.property(name)
+        try:
+            return value.toVariant()
+        except Exception:
+            return value
+
+    def _scene_rect(item):
+        width = float(item.property("width"))
+        height = float(item.property("height"))
+        top_left = item.mapToScene(QPointF(0, 0))
+        bottom_right = item.mapToScene(QPointF(width, height))
+        return (
+            top_left.x(),
+            top_left.y(),
+            bottom_right.x() - top_left.x(),
+            bottom_right.y() - top_left.y(),
+        )
+
+    def _raw_click_point(point):
+        QTest.mouseClick(
+            window,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            QPoint(round(point.x()), round(point.y())),
+        )
+
+    def _overlay_open_keys():
+        return list(_overlay_value(overlay_item, "openSections") or [])
+
+    def _overlay_items():
+        layout = _overlay_value(overlay_item, "sectionLayout")
+        if not isinstance(layout, dict):
+            return {}, {}
+        return layout, layout.get("items", {})
+
+    def _close_overlay_popup(key):
+        button = find_item(window, f"sectionPopupClose_{key}")
+        if button is not None:
+            _raw_click_point(item_scene_center(button))
+            return True
+        return False
+
+    try:
+        if overlay_item is not None and canvas_item is not None:
+            if DEMO_DIR.exists():
+                controller.loadProject(str(DEMO_DIR))
+                wait_for_image(ctx)
+                _wait(80)
+            controller.setTextEditMode(True)
+            controller.selectPage(0)
+            controller.selectBlockOnly(1)
+            controller.requestFitToWindow()
+            _wait(150)
+            force_frame(window)
+
+            effects_trigger = find_item(window, "sectionEffectsButton")
+            advanced_trigger = find_item(window, "sectionAdvancedButton")
+            if effects_trigger is not None and advanced_trigger is not None:
+                _raw_click_point(item_scene_center(effects_trigger))
+                _wait(260)
+                _raw_click_point(item_scene_center(advanced_trigger))
+                _wait(300)
+                force_frame(window)
+                effects_card = find_item(window, "sectionPopup_effects")
+                advanced_card = find_item(window, "sectionPopup_advanced")
+                if effects_card is not None and advanced_card is not None:
+                    old_effects_rect = _scene_rect(effects_card)
+                    old_advanced_rect = _scene_rect(advanced_card)
+                    old_layout_y = float(advanced_card.property("layoutY"))
+                    old_layout, old_items = _overlay_items()
+                    old_advanced_target = old_items.get("advanced") or {}
+                    old_width = float(old_layout.get("width", 0.0))
+
+                    # A canvas block under the upper card must be clickable
+                    # through the exiting card after the close click. Pan the
+                    # page so block 0 sits under the card's left portion.
+                    zoom = float(canvas_item.property("zoom"))
+                    block0_rect = controller.blockRect(0)
+                    if zoom > 0.0 and block0_rect and len(block0_rect) >= 4:
+                        canvas_origin = canvas_item.mapToScene(QPointF(0, 0))
+                        desired_x = old_effects_rect[0] + min(
+                            60.0, old_effects_rect[2] * 0.2
+                        )
+                        desired_y = old_effects_rect[1] + old_effects_rect[3] * 0.5
+                        page_cx = float(block0_rect[0] + block0_rect[2] / 2.0)
+                        page_cy = float(block0_rect[1] + block0_rect[3] / 2.0)
+                        canvas_item.setProperty(
+                            "panX",
+                            desired_x - canvas_origin.x() - page_cx * zoom,
+                        )
+                        canvas_item.setProperty(
+                            "panY",
+                            desired_y - canvas_origin.y() - page_cy * zoom,
+                        )
+                        _wait(80)
+                        force_frame(window)
+                    pan_x = float(canvas_item.property("panX"))
+                    pan_y = float(canvas_item.property("panY"))
+                    pointer_target = None
+                    pointer_target_block = -1
+                    selected_before_pointer = controller.selectedBlockId
+                    scan_left = int(old_effects_rect[0]) + 12
+                    scan_right = int(old_effects_rect[0] + old_effects_rect[2]) - 12
+                    remaining_left = int(old_advanced_rect[0]) - 4
+                    if remaining_left > scan_left + 8:
+                        scan_right = min(scan_right, remaining_left)
+                    for sx in range(scan_left, scan_right, 12):
+                        for sy in range(
+                            int(old_effects_rect[1]) + 10,
+                            int(old_effects_rect[1] + old_effects_rect[3]) - 10,
+                            6,
+                        ):
+                            local = canvas_item.mapFromScene(QPointF(sx, sy))
+                            page_x = (local.x() - pan_x) / zoom
+                            page_y = (local.y() - pan_y) / zoom
+                            hit = controller.hitTestBlock(page_x, page_y)
+                            if hit >= 0 and hit != selected_before_pointer:
+                                pointer_target = QPoint(sx, sy)
+                                pointer_target_block = int(hit)
+                                break
+                        if pointer_target is not None:
+                            break
+
+                    close_effects = find_item(window, "sectionPopupClose_effects")
+                    if close_effects is not None:
+                        _raw_click_point(item_scene_center(close_effects))
+                    exit_card = find_item(window, "sectionPopup_effects")
+                    exit_rect = (
+                        _scene_rect(exit_card) if exit_card is not None else None
+                    )
+                    new_layout, new_items = _overlay_items()
+                    new_advanced_target = new_items.get("advanced") or {}
+                    new_width = float(new_layout.get("width", 0.0))
+                    exit_stable = (
+                        exit_card is not None
+                        and not bool(exit_card.property("enabled"))
+                        and exit_rect is not None
+                        and abs(exit_rect[0] - old_effects_rect[0]) <= 3.0
+                        and abs(exit_rect[1] - old_effects_rect[1]) <= 3.0
+                        and abs(exit_rect[2] - old_effects_rect[2]) <= 3.0
+                        and abs(exit_rect[3] - old_effects_rect[3]) <= 3.0
+                    )
+                    immediate_layout = (
+                        _overlay_open_keys() == ["advanced"]
+                        and set(new_items.keys()) == {"advanced"}
+                        and abs(
+                            float(new_advanced_target.get("y", -1.0))
+                            - float(old_advanced_target.get("y", -2.0))
+                        ) >= 20.0
+                        and new_width < old_width - 50.0
+                    )
+                    exit_present_for_pointer = exit_card is not None
+                    if pointer_target is not None and exit_present_for_pointer:
+                        _raw_click_point(pointer_target)
+                    _wait(70)
+                    advanced_mid = find_item(window, "sectionPopup_advanced")
+                    mid_layout_y = (
+                        float(advanced_mid.property("layoutY"))
+                        if advanced_mid is not None
+                        else -1.0
+                    )
+                    exit_still_present = find_item(window, "sectionPopup_effects") is not None
+                    selected_after_pointer = controller.selectedBlockId
+                    _wait(240)
+                    final_card = find_item(window, "sectionPopup_advanced")
+                    final_rect = _scene_rect(final_card) if final_card is not None else None
+                    final_layout_y = (
+                        float(final_card.property("layoutY"))
+                        if final_card is not None
+                        else -1.0
+                    )
+                    _wait(220)
+                    stable_card = find_item(window, "sectionPopup_advanced")
+                    stable_rect = (
+                        _scene_rect(stable_card) if stable_card is not None else None
+                    )
+                    final_stable = (
+                        final_rect is not None
+                        and stable_rect is not None
+                        and abs(final_rect[0] - stable_rect[0]) <= 0.6
+                        and abs(final_rect[1] - stable_rect[1]) <= 0.6
+                        and abs(final_rect[2] - stable_rect[2]) <= 0.6
+                        and abs(final_rect[3] - stable_rect[3]) <= 0.6
+                        and abs(
+                            stable_rect[1]
+                            - float(new_advanced_target.get("y", -100.0))
+                        )
+                        <= 1.5
+                    )
+                    section_reflow_ok = (
+                        exit_stable
+                        and immediate_layout
+                        and exit_still_present
+                        and 0.0 <= mid_layout_y < old_layout_y - 10.0
+                        and final_stable
+                        and find_item(window, "sectionPopup_effects") is None
+                    )
+                    section_reflow_detail = (
+                        f"oldY={old_layout_y:.1f} midY={mid_layout_y:.1f} "
+                        f"finalY={final_layout_y:.1f} width={old_width:.0f}->{new_width:.0f} "
+                        f"exit={exit_rect} old={old_effects_rect} "
+                        f"stable={exit_stable}/{immediate_layout}/{final_stable}"
+                    )
+                    section_pointer_ok = (
+                        pointer_target is not None
+                        and exit_present_for_pointer
+                        and pointer_target_block >= 0
+                        and selected_before_pointer != pointer_target_block
+                        and selected_after_pointer == pointer_target_block
+                        and controller.selectedBlockCount == 1
+                    )
+                    section_pointer_detail = (
+                        f"target={pointer_target} hit={pointer_target_block} "
+                        f"exit={exit_present_for_pointer} rect={old_effects_rect} "
+                        f"selected={selected_before_pointer}->{selected_after_pointer} "
+                        f"count={controller.selectedBlockCount}"
+                    )
+
+                    # Closing the final card must keep its exit card at the
+                    # frozen rect while the column collapses.
+                    last_card = find_item(window, "sectionPopup_advanced")
+                    if last_card is not None:
+                        last_rect = _scene_rect(last_card)
+                        close_advanced = find_item(
+                            window, "sectionPopupClose_advanced"
+                        )
+                        if close_advanced is not None:
+                            _raw_click_point(item_scene_center(close_advanced))
+                        last_exit = find_item(window, "sectionPopup_advanced")
+                        last_exit_rect = (
+                            _scene_rect(last_exit) if last_exit is not None else None
+                        )
+                        last_layout, last_items = _overlay_items()
+                        last_exit_stable = (
+                            last_exit is not None
+                            and bool(last_exit.property("visible"))
+                            and not bool(last_exit.property("enabled"))
+                            and last_exit_rect is not None
+                            and abs(last_exit_rect[0] - last_rect[0]) <= 3.0
+                            and abs(last_exit_rect[1] - last_rect[1]) <= 3.0
+                            and abs(last_exit_rect[2] - last_rect[2]) <= 3.0
+                            and abs(last_exit_rect[3] - last_rect[3]) <= 3.0
+                            and _overlay_open_keys() == []
+                            and not last_items
+                        )
+                        _wait(60)
+                        last_mid_visible = (
+                            find_item(window, "sectionPopup_advanced") is not None
+                        )
+                        _wait(180)
+                        last_gone = (
+                            find_item(window, "sectionPopup_advanced") is None
+                        )
+                        section_last_exit_ok = (
+                            last_exit_stable and last_mid_visible and last_gone
+                        )
+                        section_last_exit_detail = (
+                            f"rect={last_exit_rect} old={last_rect} "
+                            f"stable={last_exit_stable} mid={last_mid_visible} "
+                            f"gone={last_gone} items={list(last_items.keys())}"
+                        )
+
+            # animationEnabled toggle mid open / mid close and direct use.
+            ctx.theme.set_animation_enabled(True)
+            controller.selectBlockOnly(1)
+            _wait(60)
+            effects_trigger = find_item(window, "sectionEffectsButton")
+            advanced_trigger = find_item(window, "sectionAdvancedButton")
+            if effects_trigger is not None and advanced_trigger is not None:
+                _raw_click_point(item_scene_center(effects_trigger))
+                _raw_click_point(item_scene_center(advanced_trigger))
+                _wait(25)
+                early_effects = find_item(window, "sectionPopup_effects")
+                early_advanced = find_item(window, "sectionPopup_advanced")
+                early_appear = (
+                    float(early_effects.property("appear"))
+                    if early_effects is not None
+                    else -1.0,
+                    float(early_advanced.property("appear"))
+                    if early_advanced is not None
+                    else -1.0,
+                )
+                ctx.theme.set_animation_enabled(False)
+                _wait(20)
+                settled_effects = find_item(window, "sectionPopup_effects")
+                settled_advanced = find_item(window, "sectionPopup_advanced")
+                open_settled = (
+                    0.0 <= early_appear[0] < 0.98
+                    and 0.0 <= early_appear[1] < 0.98
+                    and settled_effects is not None
+                    and settled_advanced is not None
+                    and abs(float(settled_effects.property("appear")) - 1.0) <= 0.02
+                    and abs(float(settled_advanced.property("appear")) - 1.0) <= 0.02
+                    and _overlay_open_keys() == ["effects", "advanced"]
+                )
+                _close_overlay_popup("effects")
+                _wait(20)
+                close_without_animation = (
+                    find_item(window, "sectionPopup_effects") is None
+                    and _overlay_open_keys() == ["advanced"]
+                )
+                _close_overlay_popup("advanced")
+                _wait(20)
+                close_without_animation = (
+                    close_without_animation
+                    and find_item(window, "sectionPopup_advanced") is None
+                    and _overlay_open_keys() == []
+                )
+                ctx.theme.set_animation_enabled(True)
+                _wait(20)
+                _raw_click_point(item_scene_center(effects_trigger))
+                _wait(240)
+                _close_overlay_popup("effects")
+                _wait(35)
+                closing_mid = find_item(window, "sectionPopup_effects")
+                closing_mid_live = (
+                    closing_mid is not None
+                    and float(closing_mid.property("appear")) < 0.999
+                )
+                ctx.theme.set_animation_enabled(False)
+                _wait(20)
+                closing_cleared = (
+                    find_item(window, "sectionPopup_effects") is None
+                    and _overlay_open_keys() == []
+                )
+                section_anim_toggle_ok = (
+                    open_settled
+                    and close_without_animation
+                    and closing_mid_live
+                    and closing_cleared
+                )
+                section_anim_toggle_detail = (
+                    f"early={early_appear} openSettled={open_settled} "
+                    f"directClose={close_without_animation} "
+                    f"closingMid={closing_mid_live} cleared={closing_cleared}"
+                )
+
+            # Leaving text mode clears active and exiting cards immediately.
+            ctx.theme.set_animation_enabled(True)
+            _wait(20)
+            controller.selectBlockOnly(1)
+            _wait(60)
+            effects_trigger = find_item(window, "sectionEffectsButton")
+            advanced_trigger = find_item(window, "sectionAdvancedButton")
+            if effects_trigger is not None and advanced_trigger is not None:
+                _raw_click_point(item_scene_center(effects_trigger))
+                _wait(240)
+                _raw_click_point(item_scene_center(advanced_trigger))
+                _wait(240)
+                exit_started = _close_overlay_popup("effects")
+                controller.setTextEditMode(False)
+                _wait(20)
+                _, mode_items = _overlay_items()
+                mode_immediate = (
+                    exit_started
+                    and _overlay_open_keys() == []
+                    and not mode_items
+                    and find_item(window, "sectionPopup_effects") is None
+                    and find_item(window, "sectionPopup_advanced") is None
+                )
+                _wait(220)
+                _, after_items = _overlay_items()
+                mode_after = (
+                    _overlay_open_keys() == []
+                    and not after_items
+                    and find_item(window, "sectionPopup_effects") is None
+                    and find_item(window, "sectionPopup_advanced") is None
+                )
+                controller.setTextEditMode(True)
+                _wait(100)
+                _, return_items = _overlay_items()
+                mode_returned_empty = (
+                    _overlay_open_keys() == []
+                    and not return_items
+                    and find_item(window, "sectionPopup_effects") is None
+                    and find_item(window, "sectionPopup_advanced") is None
+                )
+                effects_trigger = find_item(window, "sectionEffectsButton")
+                reopened = False
+                if effects_trigger is not None:
+                    _raw_click_point(item_scene_center(effects_trigger))
+                    _wait(260)
+                    popup_reopened = find_item(window, "sectionPopup_effects")
+                    reopened = (
+                        popup_reopened is not None
+                        and abs(float(popup_reopened.property("appear")) - 1.0)
+                        <= 0.02
+                        and _overlay_open_keys() == ["effects"]
+                    )
+                section_mode_clear_ok = (
+                    mode_immediate
+                    and mode_after
+                    and mode_returned_empty
+                    and reopened
+                )
+                section_mode_clear_detail = (
+                    f"immediate={mode_immediate} after={mode_after} "
+                    f"empty={mode_returned_empty} reopened={reopened} "
+                    f"open={_overlay_open_keys()} items={list(return_items.keys())}"
+                )
+    finally:
+        try:
+            ctx.theme.set_animation_enabled(False)
+            if overlay_item is not None:
+                for key in _overlay_open_keys():
+                    _close_overlay_popup(key)
+                _wait(50)
+        except Exception:
+            pass
+        try:
+            ctx.theme.set_animation_enabled(animation_before_overlay)
+            controller.setTextEditMode(True)
+            controller.selectBlockOnly(0)
+            _wait(80)
+        except Exception:
+            pass
+
+    check(
+        "closing section reflows remaining card once with frozen exit rect",
+        section_reflow_ok,
+        section_reflow_detail,
+    )
+    check(
+        "closing last section keeps exit card visible until animation ends",
+        section_last_exit_ok,
+        section_last_exit_detail,
+    )
+    check(
+        "exiting section card passes pointer events to underlying canvas",
+        section_pointer_ok,
+        section_pointer_detail,
+    )
+    check(
+        "animation toggle settles open and closing section cards",
+        section_anim_toggle_ok,
+        section_anim_toggle_detail,
+    )
+    check(
+        "leaving text mode clears section cards immediately and reopens empty",
+        section_mode_clear_ok,
+        section_mode_clear_detail,
+    )
+
+    # 20j. Narrow-window section cards make the visible left panel yield to
+    # zero without changing controller visibility; 1280 keeps both panels.
+    animation_before_left_yield = ctx.theme.animationEnabled
+    left_yield_window = (
+        float(window.property("width")),
+        float(window.property("height")),
+    )
+    left_yield_page_visible = controller.pageListVisible
+    left_yield_search_visible = controller.searchPanelVisible
+    left_narrow_ok = True
+    left_wide_ok = True
+    left_resize_ok = True
+    left_restore_ok = True
+    left_yield_details: list[str] = []
+    overlay_item = find_item(window, "typingSectionOverlay")
+
+    def _qml_value(item, name):
+        value = item.property(name)
+        try:
+            return value.toVariant()
+        except Exception:
+            return value
+
+    def _wait_smoke(predicate, timeout_ms: int = 1600) -> bool:
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            _wait(20)
+        return bool(predicate())
+
+    def _rect_of(item):
+        if item is None:
+            return None
+        width = float(item.property("width"))
+        height = float(item.property("height"))
+        top_left = item.mapToScene(QPointF(0, 0))
+        bottom_right = item.mapToScene(QPointF(width, height))
+        return (
+            top_left.x(),
+            top_left.y(),
+            bottom_right.x() - top_left.x(),
+            bottom_right.y() - top_left.y(),
+        )
+
+    def _click_scene_point(point) -> None:
+        QTest.mouseClick(
+            window,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            QPoint(round(point.x()), round(point.y())),
+        )
+
+    def _card_inside_canvas(card_rect, canvas_rect, right_rect, left_bar_rect) -> bool:
+        if not all((card_rect, canvas_rect, right_rect, left_bar_rect)):
+            return False
+        card_left, card_top, card_w, card_h = card_rect
+        canvas_left, canvas_top, canvas_w, canvas_h = canvas_rect
+        return (
+            canvas_w + 0.5 >= card_w
+            and card_left >= canvas_left - 0.5
+            and card_top >= canvas_top - 0.5
+            and card_left + card_w <= canvas_left + canvas_w + 0.5
+            and card_top + card_h <= canvas_top + canvas_h + 0.5
+            and card_left + card_w <= right_rect[0] + 0.5
+            and card_left >= left_bar_rect[0] + left_bar_rect[2] - 0.5
+        )
+
+    def _effect_settled() -> bool:
+        card = find_item(window, "sectionPopup_effects")
+        if card is None:
+            return False
+        try:
+            return abs(float(card.property("appear")) - 1.0) <= 0.02
+        except Exception:
+            return False
+
+    try:
+        if overlay_item is not None:
+            ctx.theme.set_animation_enabled(False)
+            controller.setTextEditMode(True)
+            controller.selectPage(0)
+            controller.selectBlockOnly(1)
+            window.setWidth(900)
+            window.setHeight(700)
+            _wait(120)
+            force_frame(window)
+            for mode in ("page", "search"):
+                panel_name = "leftPanel" if mode == "page" else "searchPanel"
+                visible_attr = (
+                    "pageListVisible" if mode == "page" else "searchPanelVisible"
+                )
+                width_prop = (
+                    "pageListAnimatedWidth"
+                    if mode == "page"
+                    else "searchPanelAnimatedWidth"
+                )
+                full_width = 248.0 if mode == "page" else 300.0
+
+                ctx.theme.set_animation_enabled(False)
+                controller.setPageListVisible(False)
+                controller.setSearchPanelVisible(False)
+                _wait(30)
+                if mode == "page":
+                    controller.setPageListVisible(True)
+                else:
+                    controller.setSearchPanelVisible(True)
+                force_frame(window)
+                _wait(40)
+                setup_width = float(window.property(width_prop))
+                setup_ok = (
+                    abs(setup_width - full_width) <= 0.6
+                    and bool(getattr(controller, visible_attr))
+                )
+                ctx.theme.set_animation_enabled(True)
+                _wait(30)
+
+                effects_trigger = find_item(window, "sectionEffectsButton")
+                if effects_trigger is None or not setup_ok:
+                    left_narrow_ok = False
+                    left_wide_ok = False
+                    left_resize_ok = False
+                    left_restore_ok = False
+                    left_yield_details.append(
+                        f"{mode}: setup={setup_ok} width={setup_width:.1f} "
+                        f"trigger={effects_trigger is not None}"
+                    )
+                    continue
+
+                _click_scene_point(item_scene_center(effects_trigger))
+                _wait(30)
+                immediate_width = float(window.property(width_prop))
+                immediate_open = bool(_qml_value(overlay_item, "anyPopupOpen"))
+                immediate_visible = bool(getattr(controller, visible_attr))
+                opened = _wait_smoke(_effect_settled, 1500)
+                force_frame(window)
+                _wait(50)
+
+                card_rect = _rect_of(find_item(window, "sectionPopup_effects"))
+                canvas_rect = _rect_of(find_item(window, "canvasView"))
+                right_rect = _rect_of(find_item(window, "rightPanel"))
+                left_bar_rect = _rect_of(find_item(window, "leftBar"))
+                panel_item = find_item(window, panel_name)
+                panel_item_width = (
+                    float(panel_item.property("width"))
+                    if panel_item is not None
+                    else -1.0
+                )
+                narrow_geom_ok = _card_inside_canvas(
+                    card_rect, canvas_rect, right_rect, left_bar_rect
+                )
+                narrow_ok = (
+                    immediate_open
+                    and immediate_visible
+                    and immediate_width <= 0.5
+                    and opened
+                    and panel_item_width <= 0.5
+                    and abs(float(window.property(width_prop))) <= 0.5
+                    and bool(getattr(controller, visible_attr))
+                    and narrow_geom_ok
+                )
+
+                window.setWidth(1280)
+                force_frame(window)
+                _wait(60)
+                wide_restored = _wait_smoke(
+                    lambda wp=width_prop, fw=full_width: (
+                        abs(float(window.property(wp)) - fw) <= 0.6
+                    ),
+                    1800,
+                )
+                force_frame(window)
+                wide_card_rect = _rect_of(
+                    find_item(window, "sectionPopup_effects")
+                )
+                wide_canvas_rect = _rect_of(find_item(window, "canvasView"))
+                wide_right_rect = _rect_of(find_item(window, "rightPanel"))
+                wide_left_bar_rect = _rect_of(find_item(window, "leftBar"))
+                wide_geom_ok = _card_inside_canvas(
+                    wide_card_rect,
+                    wide_canvas_rect,
+                    wide_right_rect,
+                    wide_left_bar_rect,
+                )
+                wide_ok = (
+                    wide_restored
+                    and wide_geom_ok
+                    and bool(getattr(controller, visible_attr))
+                    and abs(float(window.property(width_prop)) - full_width) <= 0.6
+                )
+
+                window.setWidth(900)
+                force_frame(window)
+                shrink_width = float(window.property(width_prop))
+                _wait(40)
+                shrink_width_after = float(window.property(width_prop))
+                _wait(80)
+                force_frame(window)
+                shrunk_card_rect = _rect_of(
+                    find_item(window, "sectionPopup_effects")
+                )
+                shrunk_canvas_rect = _rect_of(find_item(window, "canvasView"))
+                shrunk_right_rect = _rect_of(find_item(window, "rightPanel"))
+                shrunk_left_bar_rect = _rect_of(find_item(window, "leftBar"))
+                shrink_yield_ok = (
+                    shrink_width <= 0.5
+                    and shrink_width_after <= 0.5
+                    and bool(getattr(controller, visible_attr))
+                    and _card_inside_canvas(
+                        shrunk_card_rect,
+                        shrunk_canvas_rect,
+                        shrunk_right_rect,
+                        shrunk_left_bar_rect,
+                    )
+                )
+                resize_ok = wide_ok and shrink_yield_ok
+
+                close_button = find_item(window, "sectionPopupClose_effects")
+                close_clicked = close_button is not None
+                exit_hold_ok = False
+                exited = False
+                restore_animated = False
+                restore_full = False
+                if close_button is not None:
+                    _click_scene_point(item_scene_center(close_button))
+                    _wait(30)
+                    exit_hold_ok = (
+                        bool(_qml_value(overlay_item, "anyPopupOpen"))
+                        and float(window.property(width_prop)) <= 0.5
+                        and bool(getattr(controller, visible_attr))
+                    )
+                    exited = _wait_smoke(
+                        lambda: not bool(
+                            _qml_value(overlay_item, "anyPopupOpen")
+                        ),
+                        1600,
+                    )
+                    restore_animated = _wait_smoke(
+                        lambda wp=width_prop, fw=full_width: (
+                            0.5 < float(window.property(wp)) < fw - 0.5
+                        ),
+                        900,
+                    )
+                    restore_full = _wait_smoke(
+                        lambda wp=width_prop, fw=full_width: (
+                            abs(float(window.property(wp)) - fw) <= 0.6
+                        ),
+                        1800,
+                    )
+                restore_ok = (
+                    close_clicked
+                    and exit_hold_ok
+                    and exited
+                    and restore_animated
+                    and restore_full
+                    and bool(getattr(controller, visible_attr))
+                )
+
+                left_narrow_ok = left_narrow_ok and narrow_ok
+                left_wide_ok = left_wide_ok and wide_ok
+                left_resize_ok = left_resize_ok and resize_ok
+                left_restore_ok = left_restore_ok and restore_ok
+                left_yield_details.append(
+                    f"{mode}: setup={setup_ok} immediate={immediate_width:.1f} "
+                    f"panelItem={panel_item_width:.1f} y={narrow_geom_ok} "
+                    f"card={card_rect} canvas={canvas_rect} "
+                    f"wide={wide_restored}/{wide_geom_ok} "
+                    f"shrink={shrink_width:.1f}/{shrink_width_after:.1f} "
+                    f"exitHold={exit_hold_ok} mid={restore_animated} "
+                    f"full={restore_full}"
+                )
+    finally:
+        try:
+            ctx.theme.set_animation_enabled(False)
+            if overlay_item is not None:
+                for key in list(_qml_value(overlay_item, "openSections") or []):
+                    button = find_item(window, f"sectionPopupClose_{key}")
+                    if button is not None:
+                        _click_scene_point(item_scene_center(button))
+                _wait(80)
+        except Exception:
+            pass
+        try:
+            window.setWidth(left_yield_window[0])
+            window.setHeight(left_yield_window[1])
+            force_frame(window)
+        except Exception:
+            pass
+        try:
+            controller.setPageListVisible(False)
+            controller.setSearchPanelVisible(False)
+            if left_yield_search_visible:
+                controller.setSearchPanelVisible(True)
+            if left_yield_page_visible:
+                controller.setPageListVisible(True)
+        except Exception:
+            pass
+        try:
+            ctx.theme.set_animation_enabled(animation_before_left_yield)
+            controller.setTextEditMode(True)
+            controller.selectBlockOnly(0)
+            _wait(80)
+            force_frame(window)
+        except Exception:
+            pass
+
+    check(
+        "narrow section cards yield left page/search panels while controller state stays true",
+        left_narrow_ok,
+        " | ".join(left_yield_details),
+    )
+    check(
+        "1280 wide section cards keep left panels at full width",
+        left_wide_ok,
+        " | ".join(left_yield_details),
+    )
+    check(
+        "resizing narrow/wide restores and re-yields left panels around open section cards",
+        left_resize_ok,
+        " | ".join(left_yield_details),
+    )
+    check(
+        "left panels restore only after section card exit completes with animation",
+        left_restore_ok,
+        " | ".join(left_yield_details),
+    )
 
     # 21. Dynamic shortcuts + quick-menu runtime + typesetting invalidation.
     from PySide6.QtTest import QTest as _QTest2
