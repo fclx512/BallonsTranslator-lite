@@ -1,9 +1,9 @@
-"""AI draft marker shared by the agent CLI and the QML main window.
+"""Metadata marker written into the review copy produced by the agent CLI.
 
-The agent writes the marker into the project copy it produces.  The GUI uses
-it to recognize an AI draft folder and locate the project JSON inside it.
-The marker is metadata only: it carries no undo state and grants no special
-editing mode; after opening, the draft is edited like any other project.
+The review copy is a normal Ballon project opened with the regular
+Open Folder / Open Project flow; this marker only records provenance
+(source project, work directory, report name) for tools and scripts.
+It carries no undo state and grants no special editing mode.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ def write_ai_draft_marker(
     base_hash: str = "",
     applied_changes: int = 0,
     note: str = "",
+    work_dir: str = "",
+    review_report: str = "",
 ) -> Path:
     directory = Path(project_dir).expanduser().resolve()
     name = str(project_json)
@@ -47,6 +49,10 @@ def write_ai_draft_marker(
         marker["applied_changes"] = int(applied_changes)
     if note:
         marker["note"] = str(note)
+    if work_dir:
+        marker["work_dir"] = str(work_dir)
+    if review_report:
+        marker["review_report"] = str(review_report)
     path = directory / AI_DRAFT_MARKER_NAME
     path.write_text(
         json.dumps(marker, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

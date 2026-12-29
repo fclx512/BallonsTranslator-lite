@@ -15,8 +15,11 @@ Workflow primitives:
 * ``render_draft``   - render draft pages and contact sheets;
 * ``crop_blocks``    - original | base | draft triple crops for close review;
 * ``run_qa``         - deterministic issues (overflow, bounds, overlap, ...);
+* ``inspect_work``   - page overviews, attention crops and review.json scaffold;
+* ``validate_review``- gate the agent's visual review record before propose;
 * ``build_proposal`` - reviewable diff against the baseline plus QA status;
-* ``apply_proposal`` - apply a proposal to a project copy for human review.
+* ``apply_proposal`` - apply a proposal to a project copy for human review,
+  writing ``AI_REVIEW.md`` next to the project JSON.
 
 Nothing in this module imports the QML window controller; a lightweight
 ``AgentBlock`` view mirrors the attributes consumed by the shared renderer.
@@ -29,9 +32,11 @@ import hashlib
 import html
 import json
 import math
+import os
 import re
 import shutil
 import time
+import unicodedata
 from dataclasses import dataclass, fields as dataclass_fields
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -71,6 +76,11 @@ class FieldSpec:
 
 
 FIELD_SPECS: dict[str, FieldSpec] = {
+    "source": FieldSpec(
+        "block", "str",
+        description="Source/OCR text; newlines become separate source lines. "
+                    "Editing it clears the ocr_low_conf program tag.",
+    ),
     "translation": FieldSpec(
         "block", "str",
         description="Rendered text (newlines start a new paragraph). "
@@ -126,7 +136,7 @@ FIELD_SPECS: dict[str, FieldSpec] = {
 }
 
 _FIELD_GROUPS = {
-    "text": ("translation", "rich_text"),
+    "text": ("source", "translation", "rich_text"),
     "geometry": ("xyxy", "angle"),
     "layout": ("bubble_layout", "vertical", "alignment", "font_size",
                "line_spacing", "letter_spacing"),
@@ -138,14 +148,23 @@ _FIELD_GROUPS = {
 # full field contract is queried on demand via the ``fields`` command.
 _CAPABILITY_SUMMARY = {
     "observe": "show / crop / render",
-    "edit": "edit draft fields (layout, style, text); query `fields` for details",
+    "edit": "edit draft fields (source OCR text, translation, layout, style); query `fields` for details",
     "auto_layout": "fit deterministic auto layout on eligible blocks",
-    "check": "qa deterministic layout checks",
+    "check": "qa deterministic layout checks; inspect builds overviews, attention crops "
+             "and the review.json scaffold",
+    "review": "review validates the agent's visual check record; propose requires it",
     "propose": "propose emits a diff proposal for human review; apply writes a review copy "
-               "with an AI draft marker for the GUI",
+               "with an AI draft marker, AI_REVIEW.md handoff notes and the GUI can open it",
     "manual_only": "bubble contour, effect stacks and per-span rich-text styling "
                    "stay manual in Ballon",
+    "guide": "run `guide` for the full operating protocol and review contract",
 }
+
+_REVIEW_CATEGORIES = ("ocr", "translation", "line_break", "style", "layout", "cleanup", "other")
+_REVIEW_SEVERITIES = ("obvious", "minor")
+_REVIEW_ACTIONS = ("fixed", "accepted", "needs_human")
+_HEAVY_STROKE_THRESHOLD = 0.3
+_MAX_OVERVIEW_HEIGHT = 1400
 
 
 def field_catalog(names: Sequence[str] | None = None) -> dict[str, Any]:
@@ -398,6 +417,15 @@ def _source_text(raw: Mapping[str, Any]) -> str:
     return out.strip()
 
 
+def _source_lines_value(raw: Mapping[str, Any]) -> str:
+    text = raw.get("text")
+    if isinstance(text, str):
+        return text
+    if isinstance(text, (list, tuple)):
+        return "\n".join(str(item or "") for item in text)
+    return ""
+
+
 def _source_font_size_hint(blk: AgentBlock) -> float | None:
     """Cap source size for auto layout (mirrors the QML controller helper)."""
     source = blk._source_font_size
@@ -502,6 +530,8 @@ def _normalize_field_value(key: str, value: Any) -> Any:
 
 
 def _block_field_value(blk: AgentBlock, key: str) -> Any:
+    if key == "source":
+        return _source_lines_value(blk.raw)
     if key == "translation":
         return str(blk.translation or "")
     if key == "rich_text":
@@ -545,7 +575,7 @@ def _normalize_for_compare(key: str, value: Any) -> Any:
         return [round(float(v), 4) for v in value]
     if key in ("frgb", "srgb"):
         return [int(v) for v in value]
-    if key in ("translation", "rich_text", "font_family"):
+    if key in ("source", "translation", "rich_text", "font_family"):
         return str(value)
     if key in ("font_weight",):
         return int(value) if value not in (None, 0) else None
@@ -573,7 +603,18 @@ def _apply_fields_to_raw(
         if spec is None:
             raise KeyError(key)
         if spec.scope == "block":
-            if key == "bubble_layout":
+            if key == "source":
+                text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+                out["text"] = text.split("\n") if text else []
+                tags = out.get("tags")
+                if isinstance(tags, dict) and "ocr_low_conf" in tags:
+                    tags = dict(tags)
+                    tags.pop("ocr_low_conf", None)
+                    if tags:
+                        out["tags"] = tags
+                    else:
+                        out.pop("tags", None)
+            elif key == "bubble_layout":
                 if bool(value):
                     out["bubble_layout"] = True
                 else:
@@ -592,6 +633,9 @@ def _apply_fields_to_raw(
             out["fg_r"], out["fg_g"], out["fg_b"] = [int(v) for v in value]
         if key == "srgb" and any(k in out for k in ("bg_r", "bg_g", "bg_b")):
             out["bg_r"], out["bg_g"], out["bg_b"] = [int(v) for v in value]
+    if "translation" in fields and "rich_text" not in fields:
+        # A new plain translation must not be shadowed by stale rich HTML.
+        out["rich_text"] = ""
     return out
 
 
@@ -607,6 +651,57 @@ def _find_project_json(directory: Path) -> Path | None:
         return candidates[0]
     candidates = sorted(p for p in directory.glob("*.json") if p.is_file())
     return candidates[0] if candidates else None
+
+
+def _find_source_project_json(directory: Path) -> Path | None:
+    preferred = directory / f"imgtrans_{directory.name}.json"
+    if preferred.is_file():
+        return preferred
+    candidates = sorted(directory.glob("imgtrans_*.json"))
+    if candidates:
+        return candidates[0]
+    for candidate in sorted(directory.glob("*.json")):
+        if not candidate.is_file():
+            continue
+        try:
+            payload = _read_json(candidate)
+        except Exception:
+            continue
+        if isinstance(payload, dict) and isinstance(payload.get("pages"), dict):
+            return candidate
+    return None
+
+
+def _link_or_copy_file(src: Path, dst: Path, *, force_copy: bool = False) -> bool:
+    """Hardlink when possible (same volume), fall back to copying."""
+    if not force_copy:
+        try:
+            os.link(src, dst)
+            return True
+        except OSError:
+            pass
+    shutil.copy2(src, dst)
+    return False
+
+
+def _copy_project_tree(
+    source: Path, dest: Path, *, link_originals: bool = True
+) -> dict[str, int]:
+    """Copy a project directory, hardlinking top-level original images."""
+    stats = {"originals_linked": 0, "originals_copied": 0}
+
+    def copy_file(src_path: str, dst_path: str) -> str:
+        src = Path(src_path)
+        if link_originals and src.parent == source and src.suffix.lower() in _IMG_EXTS:
+            if _link_or_copy_file(src, Path(dst_path)):
+                stats["originals_linked"] += 1
+            else:
+                stats["originals_copied"] += 1
+            return dst_path
+        return shutil.copy2(src_path, dst_path)
+
+    shutil.copytree(source, dest, copy_function=copy_file)
+    return stats
 
 
 def _inpainted_base_path(directory: Path, page_name: str) -> Path | None:
@@ -766,6 +861,134 @@ def _block_checks(blk: AgentBlock, page_w: int, page_h: int) -> dict[str, Any]:
     return checks
 
 
+def _display_plain_text(blk: AgentBlock) -> str:
+    """Plain text the renderer actually shows (rich_text wins when present)."""
+    if blk.rich_text.strip():
+        stripped = html.unescape(re.sub(r"<[^>]+>", "", blk.rich_text)).strip()
+        if stripped:
+            return stripped
+    return blk.translation
+
+
+def _line_extent(blk: AgentBlock, line: str) -> tuple[float, float]:
+    probe = copy.copy(blk)
+    probe.translation = line
+    probe.rich_text = ""
+    measure = measure_block_layout(
+        probe,
+        QRectF(0.0, 0.0, 1.0e6, 1.0e6),
+        float(blk.font_size),
+        flow_profile=None,
+        include_ink=False,
+    )
+    return float(measure.width), float(measure.height)
+
+
+def _block_attention(
+    blk: AgentBlock, checks: Mapping[str, Any], page_w: int, page_h: int
+) -> list[dict[str, Any]]:
+    """High-signal checks an agent must inspect/triage before proposing."""
+    flags: list[dict[str, Any]] = []
+    source_raw = _source_lines_value(blk.raw)
+    source = source_raw.strip()
+    tags = blk.raw.get("tags") if isinstance(blk.raw, Mapping) else None
+    if isinstance(tags, dict) and "ocr_low_conf" in tags:
+        tag = tags.get("ocr_low_conf")
+        score = tag.get("score") if isinstance(tag, dict) else tag
+        flags.append(
+            {
+                "code": "ocr_low_conf",
+                "message": "OCR result is low-confidence; verify source text against the image",
+                "detail": {"score": score, "source": source_raw[:80]},
+            }
+        )
+    if not source:
+        flags.append(
+            {
+                "code": "missing_source",
+                "message": "block has no source text; verify the crop or record a finding",
+                "detail": {},
+            }
+        )
+    if source and not checks.get("has_text"):
+        flags.append(
+            {
+                "code": "missing_translation",
+                "message": "source text has no translation or rich_text",
+                "detail": {"source": source[:80]},
+            }
+        )
+    text = _display_plain_text(blk).strip()
+    if source and text:
+        normalized_source = re.sub(r"\s+", "", source)
+        normalized_text = re.sub(r"\s+", "", text)
+        if len(normalized_source) > 1 and normalized_source == normalized_text:
+            flags.append(
+                {
+                    "code": "source_untranslated",
+                    "message": "translation is identical to source text",
+                    "detail": {"text": text[:80]},
+                }
+            )
+    if blk.translation.strip() and not blk.rich_text.strip():
+        translation = blk.translation.replace("\r\n", "\n").replace("\r", "\n")
+        if "\n" in translation:
+            lines = [line for line in translation.split("\n") if line.strip()]
+            if len(lines) > 1:
+                orphans = []
+                for line in lines:
+                    compact = re.sub(r"\s+", "", line)
+                    punctuation_only = bool(compact) and all(
+                        unicodedata.category(ch).startswith(("P", "S"))
+                        for ch in compact
+                    )
+                    if len(compact) == 1 or (
+                        punctuation_only and len(compact) <= 2
+                    ):
+                        orphans.append(line.strip()[:40])
+                if orphans:
+                    flags.append(
+                        {
+                            "code": "orphan_line",
+                            "message": "a line is a single character or punctuation only",
+                            "detail": {"lines": orphans},
+                        }
+                    )
+                width = max(1.0, float(blk.xyxy[2] - blk.xyxy[0]))
+                height = max(1.0, float(blk.xyxy[3] - blk.xyxy[1]))
+                overlong: list[str] = []
+                for line in lines:
+                    try:
+                        natural_w, natural_h = _line_extent(blk, line)
+                    except Exception:
+                        continue
+                    need = natural_h if blk.vertical else natural_w
+                    limit = height if blk.vertical else width
+                    if need > limit + 0.5:
+                        overlong.append(line.strip()[:40])
+                if overlong:
+                    flags.append(
+                        {
+                            "code": "line_rewrap",
+                            "message": "explicit line exceeds the block box and will be rewrapped",
+                            "detail": {
+                                "axis": "height" if blk.vertical else "width",
+                                "lines": overlong,
+                            },
+                        }
+                    )
+    stroke = float(blk.stroke_width or 0.0)
+    if stroke > _HEAVY_STROKE_THRESHOLD:
+        flags.append(
+            {
+                "code": "heavy_stroke",
+                "message": "stroke_width is unusually large (it is a multiple of font size)",
+                "detail": {"stroke_width": round(stroke, 3)},
+            }
+        )
+    return flags
+
+
 def _block_summary(
     raw: Mapping[str, Any],
     bid: int,
@@ -776,10 +999,11 @@ def _block_summary(
 ) -> dict[str, Any]:
     blk = AgentBlock(raw, bid)
     source = _source_font_size_hint(blk)
+    checks = _block_checks(blk, page_w, page_h)
     return {
         "id": bid,
         "ref": f"{page_index}:{bid}",
-        "source": _source_text(raw),
+        "source": _source_lines_value(raw),
         "translation": blk.translation,
         "rich_text": blk.rich_text,
         "xyxy": [round(v, 2) for v in blk.xyxy],
@@ -802,7 +1026,8 @@ def _block_summary(
         "det_model": blk.det_model,
         "label": blk.label,
         "source_font_size": round(source, 2) if source else None,
-        "checks": _block_checks(blk, page_w, page_h),
+        "checks": checks,
+        "attention": _block_attention(blk, checks, page_w, page_h),
     }
 
 
@@ -1153,6 +1378,139 @@ def _block_image_sizes(project: ProjectRef, page_name: str) -> tuple[int, int]:
         return _image_size(base)
 
 
+# ── workspace preparation ───────────────────────────────────────────────────
+
+
+def prepare_workspace(
+    source_dir: str | Path,
+    workspace_dir: str | Path,
+    *,
+    name: str | None = None,
+    copy_originals: bool = False,
+) -> dict[str, Any]:
+    """Create the standard job layout from an image or project directory.
+
+    Layout::
+
+        <workspace>/
+          <name>/              # Ballon project (images + imgtrans_<name>.json)
+          <name>_ai_work/      # CLI work directory
+          <name>_ai_review/    # reserved apply destination (created by apply)
+
+    Originals are hardlinked when possible (copy fallback) so the CLI-side and
+    review copies share storage with the canonical project.
+    """
+    source = Path(source_dir).expanduser().resolve()
+    if not source.is_dir():
+        raise ValueError(f"Source directory not found: {source}")
+    workspace = Path(workspace_dir).expanduser().resolve()
+    if workspace == source or source in workspace.parents:
+        raise ValueError("Workspace must be outside the source directory")
+    clean_name = (name if name is not None else source.name).strip()
+    if not clean_name or Path(clean_name).name != clean_name or clean_name in (".", ".."):
+        raise ValueError("name must be a single directory name")
+    project_dir = workspace / clean_name
+    work_dir = workspace / f"{clean_name}_ai_work"
+    review_dir = workspace / f"{clean_name}_ai_review"
+    for existing in (project_dir, work_dir, review_dir):
+        if existing.exists():
+            raise ValueError(f"Target already exists: {existing}")
+
+    images = sorted(
+        (
+            item
+            for item in source.iterdir()
+            if item.is_file() and item.suffix.lower() in _IMG_EXTS
+        ),
+        key=lambda item: _natural_key(item.name),
+    )
+    if not images:
+        raise ValueError(f"No images found in source directory: {source}")
+    source_json = _find_source_project_json(source)
+    source_payload: dict[str, Any] = {}
+    if source_json is not None:
+        loaded = _read_json(source_json)
+        if isinstance(loaded, dict):
+            source_payload = loaded
+
+    workspace.mkdir(parents=True, exist_ok=True)
+    project_dir.mkdir(parents=False, exist_ok=False)
+    linked = 0
+    copied = 0
+    for image in images:
+        if _link_or_copy_file(
+            image, project_dir / image.name, force_copy=copy_originals
+        ):
+            linked += 1
+        else:
+            copied += 1
+    if source_json is not None:
+        excluded_names = {
+            source_json.name,
+            ".ballon_ai_draft.json",
+            "AI_REVIEW.md",
+        }
+        for item in source.iterdir():
+            if item.name in excluded_names:
+                continue
+            if item.is_file():
+                if item.suffix.lower() in _IMG_EXTS:
+                    continue
+                if item.suffix.lower() == ".json" and item.name.startswith("imgtrans_"):
+                    continue
+                shutil.copy2(item, project_dir / item.name)
+            elif item.is_dir():
+                shutil.copytree(item, project_dir / item.name)
+        payload = source_payload
+        pages = payload.get("pages")
+        if not isinstance(pages, dict):
+            pages = {}
+            payload["pages"] = pages
+    else:
+        payload = {"pages": {}}
+        pages = payload["pages"]
+    page_names = [image.name for image in images]
+    for page_name in page_names:
+        if page_name not in pages:
+            pages[page_name] = []
+    payload["directory"] = str(project_dir)
+    current = payload.get("current_img")
+    if not isinstance(current, str) or current not in page_names:
+        payload["current_img"] = page_names[0]
+    target_json = project_dir / f"imgtrans_{clean_name}.json"
+    _write_json(target_json, payload)
+    work_dir.mkdir(parents=False, exist_ok=False)
+    block_count = sum(
+        len(pages[name]) for name in page_names if isinstance(pages.get(name), list)
+    )
+    result: dict[str, Any] = {
+        "ok": True,
+        "workspace": str(workspace),
+        "source": str(source),
+        "source_kind": "project" if source_json is not None else "images",
+        "project_dir": str(project_dir),
+        "project_json": str(target_json),
+        "work_dir": str(work_dir),
+        "review_dir": str(review_dir),
+        "images": len(images),
+        "blocks": block_count,
+        "originals_linked": linked,
+        "originals_copied": copied,
+        "next": [
+            f"package {project_dir} -w {work_dir}",
+            "inspect -w <work_dir>  # review overviews and attention crops",
+            "edit / fit ... -> render -> inspect -> qa -> review -> propose",
+            f"apply {project_dir} <work_dir>/proposal.json --dest {review_dir}",
+        ],
+    }
+    if block_count == 0:
+        result["note"] = (
+            "No text blocks in the prepared project yet; run detection/OCR on "
+            "the project before typesetting."
+        )
+    return result
+
+
 # ── package / show / edit / fit ─────────────────────────────────────────────
 
 
@@ -1167,6 +1525,8 @@ def build_package(
     total = len(project.page_names)
     page_indices = parse_page_spec(pages, total)
     work = Path(work_dir).expanduser().resolve()
+    if work == project.directory or project.directory in work.parents:
+        raise ValueError("work directory must be outside the source project directory")
     work.mkdir(parents=True, exist_ok=True)
     preview_dir = work / "preview"
     if preview_dir.exists():
@@ -1241,6 +1601,8 @@ def build_package(
     _write_overrides(work, package, [p["name"] for p in packed_pages], {})
     (work / "qa.json").unlink(missing_ok=True)
     (work / "proposal.json").unlink(missing_ok=True)
+    (work / "review.json").unlink(missing_ok=True)
+    shutil.rmtree(work / "inspect", ignore_errors=True)
     return {
         "ok": True,
         "work": str(work),
@@ -1706,6 +2068,480 @@ def crop_blocks(
     return {"ok": True, "work": str(ctx.work), "crops": results}
 
 
+# ── inspect / review / handoff ──────────────────────────────────────────────
+
+
+def _make_overview_sheet(
+    original: QImage,
+    rendered: QImage,
+    *,
+    max_height: int = _MAX_OVERVIEW_HEIGHT,
+    gap: int = 12,
+) -> QImage:
+    def sized(image: QImage) -> QImage:
+        if image.height() <= max_height:
+            return image
+        return image.scaledToHeight(max_height, Qt.TransformationMode.SmoothTransformation)
+
+    left = sized(original)
+    right = sized(rendered)
+    width = left.width() + right.width() + gap
+    height = max(left.height(), right.height())
+    sheet = QImage(width, height, QImage.Format.Format_RGB32)
+    sheet.fill(QColor(230, 230, 230))
+    painter = QPainter(sheet)
+    try:
+        painter.drawImage(0, 0, left)
+        painter.drawImage(left.width() + gap, 0, right)
+    finally:
+        painter.end()
+    return sheet
+
+
+def _write_review_scaffold(ctx: WorkContext) -> tuple[Path, bool]:
+    path = ctx.work / "review.json"
+    expected = ctx.package["project"]["base_hash"]
+    if path.is_file():
+        try:
+            existing = _read_json(path)
+            if (
+                isinstance(existing, dict)
+                and existing.get("type") == "typeset_review"
+                and str(existing.get("base_hash") or "") == expected
+            ):
+                return path, False
+        except Exception:
+            pass
+    payload = {
+        "schema": SCHEMA,
+        "type": "typeset_review",
+        "base_hash": expected,
+        "pages": [
+            {"page": page["name"], "reviewed": False, "notes": ""}
+            for page in ctx.package["pages"]
+        ],
+        "findings": [],
+        "notes": "",
+    }
+    _write_json(path, payload)
+    return path, True
+
+
+def inspect_work(
+    work_dir: str | Path,
+    *,
+    crops: str = "flagged",
+    pad: int = 28,
+) -> dict[str, Any]:
+    """Build the visual inspection pack and review.json scaffold.
+
+    Writes ``inspect/overviews/*.jpg`` (original | current render per page),
+    ``inspect/crops/*.png`` for flagged/all blocks, ``inspect/manifest.json``
+    and a ``review.json`` template (existing same-base review is preserved).
+    """
+    if crops not in ("flagged", "all", "none"):
+        raise ValueError("crops must be one of: flagged, all, none")
+    ctx = load_work_context(work_dir)
+    inspect_dir = ctx.work / "inspect"
+    shutil.rmtree(inspect_dir, ignore_errors=True)
+    overview_dir = inspect_dir / "overviews"
+    crops_dir = inspect_dir / "crops"
+    overview_dir.mkdir(parents=True, exist_ok=True)
+    crops_dir.mkdir(parents=True, exist_ok=True)
+
+    page_entries: list[dict[str, Any]] = []
+    attention_index: list[dict[str, Any]] = []
+    overview_count = 0
+    crop_count = 0
+    for page_name in ctx.page_order:
+        page = ctx.pages_by_name[page_name]
+        page_index = int(page["page_index"])
+        width, height = int(page["width"]), int(page["height"])
+        raw_blocks = ctx.effective_blocks[page_name]
+        summaries = _block_summaries(raw_blocks, page_name, page_index, width, height)
+        original_path, base_path, _ = _base_image_path(ctx.project, page_name)
+        original_image = _load_qimage(original_path)
+        base_image = _load_qimage(base_path)
+        rendered_image = render_page_image(base_image, raw_blocks, ctx.project.directory)
+        overview_rel = f"inspect/overviews/{page_index:02d}.jpg"
+        overview = _make_overview_sheet(original_image, rendered_image)
+        overview.save(str(ctx.work / overview_rel), "JPG", 90)
+        overview_count += 1
+
+        block_entries: list[dict[str, Any]] = []
+        page_attention = 0
+        for summary in summaries:
+            bid = int(summary["id"])
+            flags = list(summary.get("attention") or [])
+            page_attention += len(flags)
+            want_crop = (crops == "all") or (
+                crops == "flagged" and bool(flags)
+            )
+            crop_rel: str | None = None
+            if want_crop:
+                blk = AgentBlock(raw_blocks[bid], bid)
+                try:
+                    region = _crop_region(blk.xyxy, width, height, int(pad))
+                    sheet = _make_crop_sheet(
+                        original_image, base_image, rendered_image, region
+                    )
+                    crop_rel = f"inspect/crops/{page_index}_{bid}.png"
+                    sheet.save(str(ctx.work / crop_rel), "PNG")
+                    crop_count += 1
+                except Exception:
+                    crop_rel = None
+            entry = {
+                "ref": summary["ref"],
+                "id": bid,
+                "source": summary["source"],
+                "translation": summary["translation"],
+                "has_text": bool(summary["checks"].get("has_text")),
+                "fits": bool(summary["checks"].get("fits")),
+                "vertical": summary["vertical"],
+                "alignment": summary["alignment"],
+                "font_size": summary["font_size"],
+                "stroke_width": summary["stroke_width"],
+                "attention": flags,
+                "crop": crop_rel,
+            }
+            block_entries.append(entry)
+            for flag in flags:
+                attention_index.append(
+                    {
+                        "ref": summary["ref"],
+                        "page": page_name,
+                        "page_index": page_index,
+                        "id": bid,
+                        "code": flag["code"],
+                        "message": flag.get("message", ""),
+                        "detail": flag.get("detail", {}),
+                        "crop": crop_rel,
+                    }
+                )
+        page_entries.append(
+            {
+                "page": page_name,
+                "page_index": page_index,
+                "overview": overview_rel,
+                "block_count": len(block_entries),
+                "attention_count": page_attention,
+                "blocks": block_entries,
+            }
+        )
+    review_path, scaffold_created = _write_review_scaffold(ctx)
+    manifest = {
+        "schema": SCHEMA,
+        "type": "typeset_inspect",
+        "created": int(time.time()),
+        "base_hash": ctx.package["project"]["base_hash"],
+        "project": ctx.package.get("project", {}),
+        "crops_requested": crops,
+        "pages": page_entries,
+        "attention": attention_index,
+        "review_path": str(review_path),
+        "instructions": [
+            "View every page overview (left=original, right=current render).",
+            "View every attention crop (original | base | draft) and fix or triage each flag.",
+            "Use `crop --items page:block` for any other block that looks suspicious.",
+            "Fill review.json: mark each page reviewed=true and record findings "
+            "(translation, line_break, style, layout, cleanup, other).",
+            "Actions: fixed (change applied in draft), accepted (deliberate, keep as is), "
+            "needs_human (leave for the human reviewer).",
+            "Run `review` to validate, then `propose` and `apply`.",
+        ],
+    }
+    manifest_path = _write_json(inspect_dir / "manifest.json", manifest)
+    return {
+        "ok": True,
+        "work": str(ctx.work),
+        "inspect_dir": str(inspect_dir),
+        "manifest": str(manifest_path),
+        "review_path": str(review_path),
+        "review_scaffold_created": scaffold_created,
+        "pages": len(page_entries),
+        "overviews": overview_count,
+        "crops": crop_count,
+        "attention_count": len(attention_index),
+        "attention": attention_index,
+    }
+
+
+def _current_attention(ctx: WorkContext) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for page_name in ctx.page_order:
+        page = ctx.pages_by_name[page_name]
+        page_index = int(page["page_index"])
+        width, height = int(page["width"]), int(page["height"])
+        summaries = _block_summaries(
+            ctx.effective_blocks[page_name], page_name, page_index, width, height
+        )
+        for summary in summaries:
+            for flag in summary.get("attention") or []:
+                items.append(
+                    {
+                        "ref": summary["ref"],
+                        "page": page_name,
+                        "page_index": page_index,
+                        "id": summary["id"],
+                        "code": flag["code"],
+                        "message": flag.get("message", ""),
+                        "detail": flag.get("detail", {}),
+                    }
+                )
+    return items
+
+
+def validate_review(
+    work_dir: str | Path, review_file: str | Path | None = None
+) -> dict[str, Any]:
+    """Validate the agent's review.json against the current draft state."""
+    ctx = load_work_context(work_dir)
+    path = (
+        Path(review_file).expanduser().resolve()
+        if review_file
+        else ctx.work / "review.json"
+    )
+    if not path.is_file():
+        raise ValueError(
+            f"review file not found: {path}; run inspect and complete review.json"
+        )
+    data = _read_json(path)
+    if not isinstance(data, dict) or data.get("type") != "typeset_review":
+        raise ValueError("review.json must be an object with type 'typeset_review'")
+    expected_hash = str(ctx.package["project"]["base_hash"])
+    if str(data.get("base_hash") or "") != expected_hash:
+        raise ValueError(
+            "review.json base_hash does not match package; re-run package/inspect"
+        )
+    errors: list[str] = []
+    packaged_names = [page["name"] for page in ctx.package["pages"]]
+    review_pages = data.get("pages")
+    seen_pages: dict[str, dict[str, Any]] = {}
+    if not isinstance(review_pages, list):
+        errors.append("'pages' must be a list")
+    else:
+        for pos, entry in enumerate(review_pages):
+            if not isinstance(entry, dict):
+                errors.append(f"pages[{pos}] must be an object")
+                continue
+            name = entry.get("page")
+            if name not in ctx.pages_by_name:
+                errors.append(f"pages[{pos}]: unknown page {name!r}")
+                continue
+            seen_pages[str(name)] = entry
+    missing_pages = [name for name in packaged_names if name not in seen_pages]
+    if missing_pages:
+        errors.append("pages missing from review: " + ", ".join(missing_pages))
+    unreviewed = [
+        name
+        for name in packaged_names
+        if name in seen_pages and not bool(seen_pages[name].get("reviewed"))
+    ]
+    if unreviewed:
+        errors.append("pages not marked reviewed=true: " + ", ".join(unreviewed))
+
+    by_page_index = {
+        int(page["page_index"]): name for name, page in ctx.pages_by_name.items()
+    }
+    findings_raw = data.get("findings")
+    findings: list[dict[str, Any]] = []
+    if findings_raw is None:
+        findings_raw = []
+    if not isinstance(findings_raw, list):
+        errors.append("'findings' must be a list")
+        findings_raw = []
+    for pos, raw in enumerate(findings_raw):
+        where = f"findings[{pos}]"
+        if not isinstance(raw, dict):
+            errors.append(f"{where} must be an object")
+            continue
+        ref = raw.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            errors.append(f"{where}: 'ref' must be a 'page_index:block_id' string")
+            continue
+        try:
+            page_index, bid = parse_ref(ref)
+        except ValueError as exc:
+            errors.append(f"{where}: {exc}")
+            continue
+        page_name = by_page_index.get(page_index)
+        if page_name is None:
+            errors.append(f"{where}: page index {page_index} is not in the package")
+            continue
+        count = len(ctx.effective_blocks[page_name])
+        if bid < 0 or bid >= count:
+            errors.append(f"{where}: block id {bid} out of range 0-{count - 1}")
+            continue
+        category = raw.get("category")
+        if category not in _REVIEW_CATEGORIES:
+            errors.append(
+                f"{where}: category must be one of {', '.join(_REVIEW_CATEGORIES)}"
+            )
+            continue
+        severity = raw.get("severity")
+        if severity not in _REVIEW_SEVERITIES:
+            errors.append(
+                f"{where}: severity must be one of {', '.join(_REVIEW_SEVERITIES)}"
+            )
+            continue
+        action = raw.get("action")
+        if action not in _REVIEW_ACTIONS:
+            errors.append(
+                f"{where}: action must be one of {', '.join(_REVIEW_ACTIONS)}"
+            )
+            continue
+        issue = raw.get("issue")
+        if not isinstance(issue, str) or not issue.strip():
+            errors.append(f"{where}: 'issue' must be a non-empty string")
+            continue
+        code = raw.get("code")
+        if code is not None and not isinstance(code, str):
+            errors.append(f"{where}: 'code' must be a string when provided")
+            continue
+        findings.append(
+            {
+                "ref": f"{page_index}:{bid}",
+                "page": page_name,
+                "id": bid,
+                "category": category,
+                "severity": severity,
+                "action": action,
+                "issue": issue.strip(),
+                **({"code": code} if code else {}),
+            }
+        )
+    if errors:
+        raise ValueError("Invalid review.json:\n" + "\n".join(errors))
+
+    unresolved: list[str] = []
+    current_attention = _current_attention(ctx)
+    for item in current_attention:
+        matches = [
+            finding
+            for finding in findings
+            if finding["ref"] == item["ref"]
+            and (not finding.get("code") or finding["code"] == item["code"])
+        ]
+        if not matches:
+            unresolved.append(
+                f"{item['ref']} {item['code']}: {item['message']} (no finding recorded)"
+            )
+            continue
+        if not any(f["action"] in ("accepted", "needs_human") for f in matches):
+            unresolved.append(
+                f"{item['ref']} {item['code']}: marked fixed but still present"
+            )
+    if unresolved:
+        raise ValueError(
+            "Attention flags are not triaged:\n"
+            + "\n".join(unresolved)
+            + "\nFix the issue or record a finding with action accepted/needs_human, "
+            "then re-run inspect/review."
+        )
+    needs_human = [f for f in findings if f["action"] == "needs_human"]
+    accepted = [f for f in findings if f["action"] == "accepted"]
+    fixed = [f for f in findings if f["action"] == "fixed"]
+    return {
+        "ok": True,
+        "review_path": str(path),
+        "base_hash": expected_hash,
+        "pages_reviewed": len(packaged_names),
+        "page_notes": [
+            {
+                "page": name,
+                "notes": str(seen_pages[name].get("notes") or "").strip(),
+            }
+            for name in packaged_names
+            if str(seen_pages[name].get("notes") or "").strip()
+        ],
+        "finding_count": len(findings),
+        "findings": findings,
+        "needs_human": needs_human,
+        "accepted": accepted,
+        "fixed": fixed,
+        "open_attention": len(current_attention),
+    }
+
+
+def agent_guide() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "type": "agent_typeset_guide",
+        "runtime": "Use a Python interpreter that has PySide6 (the QML environment); "
+                   "tools/agent_typeset.py bootstraps the repo root itself.",
+        "principle": "The source project is read-only. Work in a private work directory, "
+                     "inspect every page visually, and apply only to a new review copy.",
+        "directory_layout": {
+            "prepare": "prepare <source_dir> -w <workspace> creates <workspace>/<name>/ "
+                       "(Ballon project: originals + imgtrans_<name>.json), "
+                       "<name>_ai_work/ (agent work) and reserves <name>_ai_review/. "
+                       "Originals are hardlinked when possible (copy fallback).",
+            "source_project": "Untouched original image or project directory.",
+            "project_dir": "Canonical Ballon project snapshot inside the workspace.",
+            "work_dir": "Sibling directory owned by the agent: package.json, draft.json, "
+                        "inspect/, render/, crops/, qa.json, review.json, proposal.json.",
+            "review_dir": "New directory created by apply; a normal Ballon project copy "
+                          "(originals hardlinked when possible), .ballon_ai_draft.json "
+                          "metadata and AI_REVIEW.md handoff notes.",
+        },
+        "loop": [
+            "prepare <source_dir> -w <workspace> [--name NAME]",
+            "package <project_dir> -w <work_dir>",
+            "inspect -w <work_dir>  # read inspect/manifest.json, overviews and attention crops",
+            "edit -w <work_dir> patch.json / fit -w <work_dir>",
+            "render -w <work_dir>; crop -w <work_dir> --items p:b to inspect details",
+            "inspect -w <work_dir>; fix or write findings into review.json",
+            "qa -w <work_dir>; review -w <work_dir>",
+            "propose -w <work_dir> --note \"...\"",
+            "apply <project_dir> <work_dir>/proposal.json --dest <review_dir>",
+        ],
+        "inspection": {
+            "must_review": [
+                "OCR/source: verify every block's source text against a zoomed crop of the original image",
+                "every page overview in inspect/manifest.json (left original, right current)",
+                "every attention crop; run `crop` for any other suspicious block",
+                "translation completeness and line breaking (no orphan lines, no unintended rewrap)",
+                "typesetting style (font size consistency, stroke width, contrast, alignment)",
+                "layout and cleanup (overflow, overlap, base image residue)",
+            ],
+            "attention_codes": {
+                "ocr_low_conf": "OCR tagged the block low-confidence; verify source from a crop",
+                "missing_source": "block has no source text; verify crop or accept",
+                "missing_translation": "source exists but no translation/rich text",
+                "source_untranslated": "translation equals source text",
+                "orphan_line": "an explicit line is one character or punctuation only",
+                "line_rewrap": "an explicit line exceeds the box and will rewrap",
+                "heavy_stroke": "stroke_width is unusually large (multiple of font size)",
+            },
+            "review_contract": {
+                "file": "review.json in the work directory (scaffold written by inspect)",
+                "pages": "every packaged page must have reviewed=true",
+                "findings": "list of {ref, category, severity, issue, action, code?}",
+                "category": list(_REVIEW_CATEGORIES),
+                "severity": list(_REVIEW_SEVERITIES),
+                "action": list(_REVIEW_ACTIONS),
+                "gate": "propose fails until review.json is complete and every current "
+                        "attention flag is fixed or acknowledged (accepted/needs_human).",
+            },
+        },
+        "handoff": {
+            "open_gui": "In Ballon use Open Folder ... (or Open Project ...) and pick "
+                        "review_dir; it is a normal project, no special AI menu exists.",
+            "report": "AI_REVIEW.md in review_dir lists changes, findings and QA warnings.",
+            "retention": "Keep work_dir while reviewing for crops/evidence; it is safe to "
+                         "delete after the human accepts the draft.",
+        },
+        "limits": [
+            "Deterministic QA is geometry/contrast/line-risk only; semantic tone, aesthetics "
+            "and bubble contour fit still require the visual review.",
+            "Explicit-line checks cover translation with '\\n'; naturally wrapped widows and "
+            "style taste are judged from overviews/crops.",
+            "Bubble contour, effect stacks, onomatopoeia fonts and base-image repair residue "
+            "stay manual in Ballon.",
+        ],
+    }
+
+
 def _mean_luminance(image: QImage) -> float:
     sample = image.scaled(
         64,
@@ -1751,19 +2587,22 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
         page: dict[str, Any],
         bid: int | None,
         detail: dict[str, Any],
+        *,
+        ack_required: bool = False,
     ) -> None:
-        issues.append(
-            {
-                "code": code,
-                "severity": severity,
-                "page": page["name"],
-                "page_index": int(page["page_index"]),
-                "id": None if bid is None else int(bid),
-                "ref": f"{int(page['page_index'])}:"
-                       + ("*" if bid is None else str(int(bid))),
-                "detail": detail,
-            }
-        )
+        issue = {
+            "code": code,
+            "severity": severity,
+            "page": page["name"],
+            "page_index": int(page["page_index"]),
+            "id": None if bid is None else int(bid),
+            "ref": f"{int(page['page_index'])}:"
+                   + ("*" if bid is None else str(int(bid))),
+            "detail": detail,
+        }
+        if ack_required:
+            issue["ack_required"] = True
+        issues.append(issue)
 
     for page_name in ctx.page_order:
         page = ctx.pages_by_name[page_name]
@@ -1778,6 +2617,20 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
         total_text_blocks += len(text_summaries)
         page_hard = 0
         page_warn = 0
+        for block in summaries:
+            for flag in block.get("attention") or []:
+                add_issue(
+                    "warning",
+                    flag["code"],
+                    page,
+                    block["id"],
+                    {
+                        "message": flag.get("message", ""),
+                        **(flag.get("detail") or {}),
+                    },
+                    ack_required=True,
+                )
+                page_warn += 1
         for block in text_summaries:
             checks = block["checks"]
             bid = block["id"]
@@ -1910,8 +2763,10 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
         },
         "issues": issues,
         "pages": pages_report,
-        "note": "Deterministic layout checks only; semantic line breaking, "
-                "style fit and aesthetic judgement still need visual inspection.",
+        "note": "Deterministic checks only; issues with ack_required=true are "
+                "triage items for the agent's inspect/review step. Semantic line "
+                "breaking, style fit and aesthetic judgement still need visual "
+                "inspection.",
     }
     if write:
         qa_path = _write_json(ctx.work / "qa.json", result)
@@ -2005,6 +2860,7 @@ def build_proposal(
     note: str = "",
 ) -> dict[str, Any]:
     ctx = load_work_context(work_dir)
+    review_result = validate_review(work_dir)
     qa_result = run_qa(work_dir, write=True)
     changes: list[dict[str, Any]] = []
     for page_name in ctx.page_order:
@@ -2090,6 +2946,17 @@ def build_proposal(
             "qa_path": str(ctx.work / "qa.json"),
             "defect_sheet": qa_result.get("defect_sheet"),
         },
+        "review": {
+            "review_path": review_result["review_path"],
+            "pages_reviewed": review_result["pages_reviewed"],
+            "page_notes": review_result["page_notes"],
+            "finding_count": review_result["finding_count"],
+            "findings": review_result["findings"],
+            "needs_human": review_result["needs_human"],
+            "accepted": review_result["accepted"],
+            "fixed": review_result["fixed"],
+        },
+        "work_dir": str(ctx.work),
         "note": note or "",
     }
     target = Path(out).expanduser().resolve() if out else ctx.work / "proposal.json"
@@ -2102,7 +2969,123 @@ def build_proposal(
         "changed_blocks": len(changes),
         "hard_fail_count": qa_result["summary"]["hard_fail_count"],
         "warning_count": qa_result["summary"]["warning_count"],
+        "review_findings": review_result["finding_count"],
+        "needs_human": len(review_result["needs_human"]),
     }
+
+
+def _md_cell(text: Any, limit: int = 42) -> str:
+    value = str(text or "").replace("\r", " ").replace("\n", " / ").replace("|", "\\|")
+    value = value.strip()
+    if len(value) > limit:
+        value = value[: limit - 1] + "…"
+    return value or "—"
+
+
+def _render_handoff_report(
+    proposal: Mapping[str, Any], dest: Path
+) -> str:
+    from datetime import datetime
+
+    project = proposal.get("project") or {}
+    summary = proposal.get("summary") or {}
+    qa = proposal.get("qa") or {}
+    review = proposal.get("review") or {}
+    changes = proposal.get("changes") or []
+    lines: list[str] = [
+        "# AI 初稿审校说明",
+        "",
+        f"- 来源工程：`{project.get('directory', '')}`",
+        f"- 初稿副本：`{dest}`",
+        f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        f"- 变更规模：{summary.get('changed_blocks', len(changes))} 块 / "
+        f"{summary.get('changed_fields', 0)} 字段",
+        f"- 确定性 QA：{qa.get('verdict', '?')}（硬失败 "
+        f"{summary.get('hard_fail_count', 0)}，警告 {summary.get('warning_count', 0)}）",
+        "- 人工审校：必需；本目录是独立副本，来源工程未被改动。",
+    ]
+    note = str(proposal.get("note") or "").strip()
+    if note:
+        lines.append(f"- Agent 备注：{note}")
+    lines += [
+        "",
+        "## 人工接手",
+        "",
+        "1. 在 Ballon 左侧打开菜单选择 **Open Folder ...**（或 **Open Project ...**），选中本目录。",
+        "2. 按普通工程审校、编辑并保存；`.ballon_ai_draft.json` 仅为元数据，不影响打开。",
+    ]
+    work_dir = str(proposal.get("work_dir") or "").strip()
+    if work_dir:
+        lines.append(
+            f"3. 中间产物与对比裁剪保留在 `{work_dir}`，便于复查；验收后可删除。"
+        )
+    lines += ["", "## 变更摘要", ""]
+    if changes:
+        lines += ["| 页 | 块 | 变更字段 | 译文摘要 |", "|---|---|---|---|"]
+        for change in changes:
+            after = change.get("after") or {}
+            fields_text = ", ".join(sorted(after))
+            text = after.get("translation")
+            if text is None:
+                text = "（未改译文）"
+            lines.append(
+                f"| {_md_cell(change.get('page'), 24)} | "
+                f"`{change.get('ref', '')}` | {_md_cell(fields_text, 48)} | "
+                f"{_md_cell(text)} |"
+            )
+    else:
+        lines.append("无字段变更。")
+
+    findings = review.get("findings") or []
+    lines += ["", "## Agent 检查记录", ""]
+    lines.append(
+        f"- 已审页面：{review.get('pages_reviewed', 0)}；记录问题：{len(findings)}"
+    )
+    if findings:
+        for action, title in (
+            ("needs_human", "待人工处理"),
+            ("accepted", "已接受（保留现状）"),
+            ("fixed", "已修复"),
+        ):
+            group = [f for f in findings if f.get("action") == action]
+            if not group:
+                continue
+            lines += ["", f"### {title}（{len(group)}）", ""]
+            for finding in group:
+                code = f" `{finding['code']}`" if finding.get("code") else ""
+                lines.append(
+                    f"- `{finding.get('ref', '')}` "
+                    f"[{finding.get('category', 'other')}/{finding.get('severity', 'minor')}]"
+                    f"{code}：{finding.get('issue', '')}"
+                )
+    else:
+        lines.append("Agent 未记录额外问题。")
+    page_notes = review.get("page_notes") or []
+    if page_notes:
+        lines += ["", "### 逐页备注", ""]
+        for entry in page_notes:
+            lines.append(f"- {entry.get('page', '')}：{entry.get('notes', '')}")
+
+    issues = qa.get("issues") or []
+    warning_counts: dict[str, int] = {}
+    for issue in issues:
+        if issue.get("severity") == "warning":
+            code = str(issue.get("code") or "warning")
+            warning_counts[code] = warning_counts.get(code, 0) + 1
+    if warning_counts:
+        lines += ["", "## 确定性检查提醒", ""]
+        for code, count in sorted(warning_counts.items()):
+            lines.append(f"- `{code}` × {count}")
+    lines += [
+        "",
+        "## 说明",
+        "",
+        "- 机器检查覆盖溢出、越界、重叠、低对比、字号异常与显式断行风险；"
+        "语气、审美、气泡形状与效果栈仍需人工判断。",
+        "- 拟声词字体、底图修复残留等已知边界按 Agent 记录留待人工处理。",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def apply_proposal(
@@ -2158,9 +3141,11 @@ def apply_proposal(
         raise ValueError("Proposal is stale or conflicting:\n" + "\n".join(errors))
 
     dest = Path(dest_dir).expanduser().resolve()
+    if dest == project.directory or project.directory in dest.parents:
+        raise ValueError("Destination must be outside the source project directory")
     if dest.exists():
         raise ValueError(f"Destination already exists: {dest}")
-    shutil.copytree(project.directory, dest)
+    copy_stats = _copy_project_tree(project.directory, dest)
     payload = copy.deepcopy(project.payload)
     pages_json = payload.get("pages")
     if not isinstance(pages_json, dict):
@@ -2187,6 +3172,8 @@ def apply_proposal(
     target_json.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    report_path = dest / "AI_REVIEW.md"
+    report_path.write_text(_render_handoff_report(proposal, dest), encoding="utf-8")
     marker = write_ai_draft_marker(
         dest,
         target_json.name,
@@ -2194,13 +3181,18 @@ def apply_proposal(
         base_hash=str(proposal.get("base", {}).get("base_hash") or ""),
         applied_changes=len(changes),
         note=str(proposal.get("note") or ""),
+        work_dir=str(proposal.get("work_dir") or ""),
+        review_report=report_path.name,
     )
     return {
         "ok": True,
         "dest": str(dest),
         "project_json": str(target_json),
         "marker": str(marker),
+        "review_report": str(report_path),
         "applied_changes": len(changes),
         "applied_fields": sum(len(change.get("after") or {}) for change in changes),
+        "originals_linked": copy_stats["originals_linked"],
+        "originals_copied": copy_stats["originals_copied"],
         "requires_human_review": True,
     }

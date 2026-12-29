@@ -7,19 +7,27 @@ previews, QA reports and proposals.
 
 Typical loop:
 
+    python tools/agent_typeset.py guide    # full operating protocol (JSON)
+    python tools/agent_typeset.py prepare <source_dir> -w <workspace>
     python tools/agent_typeset.py package <project_dir> -w <work_dir>
-    # inspect work_dir/package.json + preview sheets + crops
+    python tools/agent_typeset.py inspect -w <work_dir>
+    # review overviews/crops, then edit/fit the draft
     python tools/agent_typeset.py crop -w <work_dir> --items 0:0,0:1
     python tools/agent_typeset.py edit -w <work_dir> patch.json
     python tools/agent_typeset.py fit -w <work_dir>
     python tools/agent_typeset.py render -w <work_dir>
+    python tools/agent_typeset.py inspect -w <work_dir>
+    # fill review.json (pages reviewed + findings + attention triage)
     python tools/agent_typeset.py qa -w <work_dir>
+    python tools/agent_typeset.py review -w <work_dir>
     python tools/agent_typeset.py propose -w <work_dir> --note "..."
-    python tools/agent_typeset.py apply <project_dir> <work_dir>/proposal.json --dest <copy_dir>
+    python tools/agent_typeset.py apply <project_dir> <work_dir>/proposal.json --dest <review_dir>
     python tools/agent_typeset.py fields [names...]   # query field contract on demand
 
-``apply`` also writes the AI draft marker (``.ballon_ai_draft.json``) into the
-output copy so the GUI's Open AI Draft menu item can recognize and open it.
+``apply`` writes a normal Ballon project copy (originals hardlinked when
+possible) with an ``AI_REVIEW.md`` handoff note and metadata in
+``.ballon_ai_draft.json``; the user opens it through the regular Open Folder
+or Open Project flow.
 
 Success prints one JSON object to stdout; failures print {"ok": false, ...}
 to stderr with exit code 1.
@@ -65,9 +73,10 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="agent_typeset",
         description="Headless typesetting session for Ballon projects (agent-facing).",
         epilog=(
-            "Loop: package -> read package.json and preview/sheets -> crop problem blocks -> "
-            "edit or fit the draft -> render -> qa -> propose. "
-            "The source project is never modified; apply writes a reviewable copy."
+            "Loop: prepare -> package -> inspect overviews/crops -> edit or fit -> "
+            "render/inspect -> qa -> review.json -> review -> propose -> apply. "
+            "The source project is never modified; apply writes a normal project "
+            "copy with AI_REVIEW.md and metadata."
         ),
     )
     parser.add_argument(
@@ -76,6 +85,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Do not load the user config (uses built-in defaults).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser(
+        "prepare",
+        help="Create project/work layout from an image or project directory",
+    )
+    p.add_argument("source_dir")
+    p.add_argument("-w", "--workspace", required=True, help="Job workspace directory")
+    p.add_argument(
+        "--name",
+        default=None,
+        help="Project name inside the workspace (default: source directory name)",
+    )
+    p.add_argument(
+        "--copy-originals",
+        action="store_true",
+        help="Copy originals instead of hardlinking them when possible",
+    )
 
     p = sub.add_parser("package", help="Snapshot pages, diagnostics and preview images")
     p.add_argument("project_dir")
@@ -115,6 +141,35 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("qa", help="Deterministic layout QA and defect crops")
     p.add_argument("-w", "--work", required=True)
 
+    p = sub.add_parser(
+        "inspect",
+        help="Build page overviews, attention crops and review.json scaffold",
+    )
+    p.add_argument("-w", "--work", required=True)
+    p.add_argument(
+        "--crops",
+        choices=("flagged", "all", "none"),
+        default="flagged",
+        help="Which blocks get original|base|draft crops (default: flagged)",
+    )
+    p.add_argument("--pad", type=int, default=28, help="Crop padding in pixels")
+
+    p = sub.add_parser(
+        "review",
+        help="Validate review.json (pages reviewed and attention flags triaged)",
+    )
+    p.add_argument("-w", "--work", required=True)
+    p.add_argument(
+        "--file",
+        dest="review_file",
+        default=None,
+        help="Review JSON path (default: <work>/review.json)",
+    )
+
+    p = sub.add_parser(
+        "guide", help="Print the operating protocol and review contract as JSON"
+    )
+
     p = sub.add_parser("propose", help="Emit reviewable proposal against baseline")
     p.add_argument("-w", "--work", required=True)
     p.add_argument("--out", default=None)
@@ -139,6 +194,19 @@ def _dispatch(args: argparse.Namespace) -> dict:
         from ui_qml import agent_typeset as core
 
         return core.field_catalog(args.names or None)
+    if args.command == "guide":
+        from ui_qml import agent_typeset as core
+
+        return core.agent_guide()
+    if args.command == "prepare":
+        from ui_qml import agent_typeset as core
+
+        return core.prepare_workspace(
+            args.source_dir,
+            args.workspace,
+            name=args.name,
+            copy_originals=args.copy_originals,
+        )
     _init_runtime(load_config=not args.no_config)
     from ui_qml import agent_typeset as core
 
@@ -168,6 +236,10 @@ def _dispatch(args: argparse.Namespace) -> dict:
         return core.crop_blocks(args.work, args.items, out=args.out, pad=args.pad)
     if args.command == "qa":
         return core.run_qa(args.work)
+    if args.command == "inspect":
+        return core.inspect_work(args.work, crops=args.crops, pad=args.pad)
+    if args.command == "review":
+        return core.validate_review(args.work, args.review_file)
     if args.command == "propose":
         return core.build_proposal(args.work, out=args.out, note=args.note)
     if args.command == "apply":
