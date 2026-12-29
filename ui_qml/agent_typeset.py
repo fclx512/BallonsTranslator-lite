@@ -271,6 +271,26 @@ def _parse_fontformat(raw: Mapping[str, Any]) -> FontFormat:
             parsed = FontFormat()
     if not str(parsed.font_family or "").strip():
         parsed.font_family = _DEFAULT_FAMILY
+    # Real project blocks carry a text_effects payload, so FontFormat.__init__
+    # ignores the legacy stroke_width/srgb keys we may have just patched in.
+    # Re-apply them through the stack proxy when no stroke card exists yet.
+    legacy_stroke = merged.get("stroke_width")
+    if (
+        isinstance(legacy_stroke, (int, float))
+        and not isinstance(legacy_stroke, bool)
+        and legacy_stroke > 0
+        and float(parsed.stroke_width or 0.0) <= 0.0
+    ):
+        try:
+            parsed.stroke_width = float(legacy_stroke)
+            legacy_srgb = merged.get("srgb")
+            if (
+                isinstance(legacy_srgb, (list, tuple))
+                and len(legacy_srgb) == 3
+            ):
+                parsed.srgb = list(legacy_srgb)
+        except (TypeError, ValueError):
+            pass
     return parsed
 
 

@@ -57,6 +57,10 @@ def _make_project(root: Path) -> Path:
                         "vertical": False,
                         "line_spacing": 1.2,
                         "letter_spacing": 1.0,
+                        "text_effects": {
+                            "overall_opacity": 1.0,
+                            "effects": [],
+                        },
                     },
                 }
             ]
