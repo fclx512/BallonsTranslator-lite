@@ -160,14 +160,12 @@ def extract_ts_entries(ts_path):
 def find_missing_and_orphans(ts_entries, all_tr_calls):
     """Return (missing_tr_calls, orphan_ts_entries, expected_orphans)."""
     missing = sorted((ctx, s) for ctx, s in all_tr_calls if (ctx, s) not in ts_entries)
-    # Filter orphans: exclude format strings (skipped by tr() extractor)
-    # and known-indirect contexts (shortcut names/group titles, module param
-    # descriptions — hand-maintained in .ts, always orphans).
+    # Filter orphans: exclude known-indirect contexts (hand-maintained in
+    # .ts, always orphans).
     orphans = sorted(
         (ctx, s)
         for ctx, s in ts_entries
         if (ctx, s) not in all_tr_calls
-        and "{" not in s
         and ctx not in KNOWN_ORPHAN_CONTEXTS
     )
     expected = sorted(

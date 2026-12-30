@@ -399,12 +399,10 @@ Item {
                 tip: qsTranslate("StyleFormatEditor", "Font Weight")
                 options: root.weightLabels
                 selectedIndex: root.currentWeightIndex
-                displayText: {
-                    var labels = root.weightLabels
-                    var index = Math.max(0, root.currentWeightIndex)
-                    return index >= 0 && index < labels.length
-                        ? String(labels[index]) : ""
-                }
+                displayText: root.weightLabels.length > 0
+                             ? String(root.weightLabels[Math.max(0, root.currentWeightIndex)]
+                                      || "")
+                             : ""
                 onActivated: function(index) {
                     var option = root.weightOptions[index]
                     if (option !== undefined)

@@ -5,7 +5,6 @@ import QtQuick.Window
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
 import Ballons.Pipeline 1.0
-import Ballons.Prototype 1.0
 import "shell"
 import "canvas"
 
@@ -39,16 +38,57 @@ ApplicationWindow {
     readonly property int searchPanelWidth: Theme.space10 * 7 + Theme.space5
     readonly property int rightPanelWidth: Theme.space10 * 9
     readonly property var shortcutMap: MainWindow.shortcutMap
+    function isEditableFocusItem(item) {
+        return item !== null
+            && (item.cursorPosition !== undefined || item.editable === true)
+    }
+    readonly property bool editingText: window.isEditableFocusItem(window.activeFocusItem)
     property real pageListAnimatedWidth: MainWindow.pageListVisible ? pageListWidth : 0
     property real searchPanelAnimatedWidth: MainWindow.searchPanelVisible ? searchPanelWidth : 0
+    property bool leftPanelTransitionAnimated: true
+    readonly property int leftRailWidth: Theme.space10 + Theme.space2
+    readonly property int leftPanelsRawWidth: leftRailWidth + Theme.space1
+        + (MainWindow.pageListVisible ? pageListWidth : 0)
+        + (MainWindow.searchPanelVisible ? searchPanelWidth : 0)
+    readonly property bool sectionOverlayNeedsLeftYield: {
+        if (!sectionOverlay.anyPopupOpen)
+            return false
+        if (!MainWindow.pageListVisible && !MainWindow.searchPanelVisible)
+            return false
+        var popupWidth = sectionOverlay.reservedWidth
+        if (!(popupWidth > 0))
+            return false
+        var host = sectionOverlay.hostMetrics
+        var available = host.sidebarLeft - host.rightGap - leftPanelsRawWidth
+        return popupWidth > available + 0.5
+    }
+
+    function syncLeftPanelWidths(instant) {
+        window.leftPanelTransitionAnimated = !instant
+        window.pageListAnimatedWidth = (MainWindow.pageListVisible
+            && !window.sectionOverlayNeedsLeftYield) ? window.pageListWidth : 0
+        window.searchPanelAnimatedWidth = (MainWindow.searchPanelVisible
+            && !window.sectionOverlayNeedsLeftYield) ? window.searchPanelWidth : 0
+    }
+
+    onSectionOverlayNeedsLeftYieldChanged: {
+        window.syncLeftPanelWidths(window.sectionOverlayNeedsLeftYield)
+    }
+
+    Connections {
+        target: MainWindow
+        function onLeftPanelChanged() {
+            window.syncLeftPanelWidths(false)
+        }
+    }
 
     Behavior on pageListAnimatedWidth {
-        enabled: Theme.animationEnabled
-        NumberAnimation { duration: 350; easing.type: Easing.InOutExpo }
+        enabled: Theme.animationEnabled && window.leftPanelTransitionAnimated
+        NumberAnimation { duration: Theme.motionNormal; easing.type: Easing.OutCubic }
     }
     Behavior on searchPanelAnimatedWidth {
-        enabled: Theme.animationEnabled
-        NumberAnimation { duration: 350; easing.type: Easing.InOutExpo }
+        enabled: Theme.animationEnabled && window.leftPanelTransitionAnimated
+        NumberAnimation { duration: Theme.motionNormal; easing.type: Easing.OutCubic }
     }
 
     Behavior on color {
@@ -145,193 +185,20 @@ ApplicationWindow {
         onActivated: window.openTitleMenu(3)
     }
 
-    // ── typing section popups (prototype right panel) ──────
-    property var openSections: []
-    property var popupKeys: []
-    property var sectionMetrics: ({})
-    property real sectionPopupOffsetX: 0
-    property real sectionPopupOffsetY: 0
-    readonly property bool anyPopupOpen: (rightPanel ? rightPanel.fixedControlsPopupOpen : false)
-        || window.popupKeys.length > 0
-    readonly property bool editingText: {
-        var item = window.activeFocusItem
-        if (!item)
-            return false
-        var name = String(item.objectName || "")
-        if (name.indexOf("translationEditor_") === 0)
-            return true
-        if (item.cursorPosition !== undefined)
-            return true
-        if (item.editable === true)
-            return true
-        return false
-    }
-    readonly property bool inlineSectionEditing: {
-        var item = window.activeFocusItem
-        if (!item)
-            return false
-        if (item.cursorPosition === undefined && item.editable !== true)
-            return false
-        while (item) {
-            if (String(item.objectName || "").indexOf("sectionPopupContent_") === 0)
-                return true
-            item = item.parent ? item.parent : null
-        }
-        return false
-    }
-
-    function sectionTitle(key) {
-        if (key === "style")
-            return qsTranslate("FontFormatPanel", "Global Font Format")
-        if (key === "advanced")
-            return qsTranslate("FontFormatPanel", "Advanced Text Format")
-        if (key === "effects")
-            return qsTranslate("FontFormatPanel", "Text Effect")
-        if (key === "transform")
-            return qsTranslate("FontFormatPanel", "Text Transform")
-        if (key === "bubble")
-            return qsTranslate("FontFormatPanel", "Bubble")
-        if (key === "emphasis")
-            return qsTranslate("FontFormatPanel", "Emphasis Marks")
-        if (key === "history")
-            return qsTranslate("FontFormatPanel", "History")
-        if (key === "symbol")
-            return qsTranslate("FontFormatPanel", "Soft Keyboard")
-        if (key === "convert")
-            return qsTranslate("FontFormatPanel", "Auto Symbol Conversion")
-        return ""
-    }
-
-    function sectionIconSource(key) {
-        if (key === "advanced")
-            return "../shell/assets/rail_annotation.svg"
-        if (key === "emphasis")
-            return "../shell/assets/rail_emphasis.svg"
-        if (key === "effects")
-            return "../shell/assets/rail_effects.svg"
-        if (key === "transform")
-            return "../shell/assets/rail_transform.svg"
-        if (key === "bubble")
-            return "../shell/assets/rail_bubble.svg"
-        if (key === "history")
-            return "../shell/assets/rail_history.svg"
-        if (key === "symbol")
-            return "../shell/assets/rail_symbol.svg"
-        if (key === "convert")
-            return "../shell/assets/rail_convert.svg"
-        return ""
-    }
-
+    // Section floating-card host hooks (TypingPanel / TextListPanel bind these
+    // through hostWindow).
     function isSectionOpen(key) {
-        return window.openSections.indexOf(key) >= 0
+        return sectionOverlay ? sectionOverlay.isSectionOpen(key) : false
     }
 
     function toggleSection(key) {
-        if (window.isSectionOpen(key))
-            window.closeSection(key)
-        else
-            window.openSection(key)
-    }
-
-    function openSection(key) {
-        if (!key || key === "style" || window.isSectionOpen(key))
-            return
-        for (var i = 0; i < sectionPopupModel.count; ++i) {
-            var row = sectionPopupModel.get(i)
-            if (row.sectionKey !== key)
-                continue
-            if (i !== sectionPopupModel.count - 1)
-                sectionPopupModel.move(i, sectionPopupModel.count - 1)
-            sectionPopupModel.setProperty(sectionPopupModel.count - 1, "closing", false)
-            window.syncPopupKeys()
-            window.openSections = window.openSections.concat([key])
-            return
-        }
-        sectionPopupModel.append({ "sectionKey": key, "closing": false })
-        window.syncPopupKeys()
-        window.openSections = window.openSections.concat([key])
+        if (sectionOverlay)
+            sectionOverlay.toggleSection(key)
     }
 
     function closeSection(key) {
-        var index = window.openSections.indexOf(key)
-        if (index < 0)
-            return
-        var next = window.openSections.slice()
-        next.splice(index, 1)
-        window.openSections = next
-        for (var i = 0; i < sectionPopupModel.count; ++i) {
-            var row = sectionPopupModel.get(i)
-            if (row.sectionKey === key && !row.closing) {
-                sectionPopupModel.setProperty(i, "closing", true)
-                break
-            }
-        }
-    }
-
-    function closeLastSection() {
-        if (window.openSections.length === 0)
-            return
-        window.closeSection(window.openSections[window.openSections.length - 1])
-    }
-
-    function removeClosedSection(key) {
-        for (var i = 0; i < sectionPopupModel.count; ++i) {
-            var row = sectionPopupModel.get(i)
-            if (row.sectionKey === key && row.closing) {
-                sectionPopupModel.remove(i)
-                window.syncPopupKeys()
-                return
-            }
-        }
-    }
-
-    function syncPopupKeys() {
-        var keys = []
-        for (var i = 0; i < sectionPopupModel.count; ++i)
-            keys.push(sectionPopupModel.get(i).sectionKey)
-        window.popupKeys = keys
-    }
-
-    function reportSectionMetrics(key, naturalWidth, naturalHeight) {
-        var width = Math.max(0, Math.round(naturalWidth))
-        var height = Math.max(0, Math.round(naturalHeight))
-        var current = window.sectionMetrics[key]
-        if (current && current.width === width && current.height === height)
-            return
-        var next = {}
-        for (var existing in window.sectionMetrics) {
-            if (existing !== key)
-                next[existing] = window.sectionMetrics[existing]
-        }
-        next[key] = { "width": width, "height": height }
-        window.sectionMetrics = next
-    }
-
-    function setSectionPopupOffset(x, y) {
-        window.sectionPopupOffsetX = Number(x) || 0
-        window.sectionPopupOffsetY = Number(y) || 0
-    }
-
-    function handleEscape() {
-        if (MainWindow.colorSampleMode) {
-            MainWindow.cancelColorSample()
-            return
-        }
-        if (Prototype.isAdjusting) {
-            Prototype.cancelAdjust()
-            return
-        }
-        if (window.openSections.length > 0) {
-            window.closeLastSection()
-            return
-        }
-    }
-
-    function applyPresetByKey(digit) {
-        var index = digit === 0 ? 9 : digit - 1
-        var presets = MainWindow.stylePresets
-        if (index >= 0 && index < presets.length)
-            MainWindow.activateStylePreset(presets[index].index)
+        if (sectionOverlay)
+            sectionOverlay.closeSection(key)
     }
 
     Item {
@@ -362,8 +229,6 @@ ApplicationWindow {
 
                 // Legacy leftStackWidget / global_search_widget are embedded in
                 // the main row (push the canvas right rather than overlaying it).
-                // Page clicks stay enabled during repair so selectPage() reports
-                // "cancel the repair first" instead of failing silently.
                 Item {
                     Layout.preferredWidth: window.pageListAnimatedWidth
                     Layout.fillHeight: true
@@ -375,8 +240,6 @@ ApplicationWindow {
                 }
 
                 Item {
-                    enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                             && !MainWindow.inpaintConfirmPending
                     Layout.preferredWidth: window.searchPanelAnimatedWidth
                     Layout.fillHeight: true
                     clip: true
@@ -398,42 +261,18 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     spacing: Theme.space1
 
-                    Item {
+                    CanvasView {
+                        id: canvasView
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-
-                        CanvasView {
-                            anchors.fill: parent
-                        }
-
-                        // Section popups overlay only the canvas cell.  The
-                        // right text-edit panel is a later sibling column, so
-                        // it can never be covered and always stays on top.
-                        TypingSectionOverlay {
-                            id: sectionOverlay
-                            objectName: "sectionPopupLayer"
-                            anchors.fill: parent
-                            z: 10
-                            hostWindow: window
-                            popupModel: sectionPopupModel
-                            anchorItem: rightPanel ? rightPanel.formatGroupItem : null
-                            listOps: rightPanel ? rightPanel.textListPanel : null
-                            visible: MainWindow.rightPanelVisible
-                                     && MainWindow.rightPanelIndex !== 0
-                                     && window.popupKeys.length > 0
-                        }
                     }
 
+                    // Layout slot only; RightPanel is hosted in rightPanelMask
+                    // above the section overlay so cards slide out from behind it.
                     Item {
+                        id: rightPanelSlot
                         Layout.preferredWidth: MainWindow.rightPanelVisible ? window.rightPanelWidth : 0
                         Layout.fillHeight: true
-                        clip: true
-                        RightPanel {
-                            id: rightPanel
-                            anchors.fill: parent
-                            visible: MainWindow.rightPanelVisible
-                            hostWindow: window
-                        }
                     }
 
                     Item {
@@ -446,6 +285,63 @@ ApplicationWindow {
             BottomBar {
                 enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
                          && !MainWindow.inpaintConfirmPending
+            }
+        }
+
+        // Typing section floating cards sit above the shell content and below
+        // pipeline/pie/status overlays; cards slide horizontally from the
+        // column side rather than scaling out of their trigger icon.
+        TypingSectionOverlay {
+            id: sectionOverlay
+            anchors.fill: parent
+            z: 70
+            panel: rightPanel.typingPanel
+            canvasItem: canvasView
+        }
+
+        // Right text/edit panel is a higher-layer mask: floating cards slide
+        // out from behind it instead of covering it.
+        Item {
+            id: rightPanelMask
+            z: 72
+            visible: MainWindow.rightPanelVisible
+            enabled: !Pipeline.isRunning
+            readonly property point slotPos: {
+                rightPanelSlot.x
+                rightPanelSlot.y
+                rightPanelSlot.width
+                rightPanelSlot.height
+                return rightPanelSlot.mapToItem(contentRoot, 0, 0)
+            }
+            x: slotPos.x
+            y: slotPos.y
+            width: rightPanelSlot.width
+            height: rightPanelSlot.height
+            clip: true
+
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.bgWindow
+            }
+
+            RightPanel {
+                id: rightPanel
+                anchors.fill: parent
+                visible: true
+                openSections: sectionOverlay.openSections
+            }
+
+            // While the symbol keyboard card is open, a click on the right
+            // panel dismisses it and consumes that press (legacy popup rule).
+            MouseArea {
+                anchors.fill: parent
+                z: 1
+                visible: sectionOverlay.isSectionOpen("symbol")
+                acceptedButtons: Qt.AllButtons
+                onPressed: function(mouse) {
+                    sectionOverlay.closeSection("symbol")
+                    mouse.accepted = true
+                }
             }
         }
 
@@ -477,9 +373,14 @@ ApplicationWindow {
             color: Theme.bgCard
             border.width: 1
             border.color: Theme.border
-            opacity: 0.96
-            visible: active && MainWindow.statusMessage.length > 0
-            z: 90
+            opacity: statusToast.active && MainWindow.statusMessage.length > 0 ? 0.96 : 0.0
+            visible: opacity > 0.01
+            z: 75
+
+            Behavior on opacity {
+                enabled: Theme.animationEnabled
+                NumberAnimation { duration: Theme.motionFast }
+            }
 
             Text {
                 id: statusToastText
@@ -659,14 +560,14 @@ ApplicationWindow {
 
     Shortcut {
         sequences: window.shortcutMap["undo"] || []
-        enabled: MainWindow.canUndo && !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: MainWindow.canUndo && !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.triggerAction("undo")
     }
     Shortcut {
         sequences: window.shortcutMap["redo"] || []
-        enabled: MainWindow.canRedo && !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: MainWindow.canRedo && !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.triggerAction("redo")
     }
     Shortcut {
@@ -684,49 +585,49 @@ ApplicationWindow {
     Shortcut {
         sequences: window.shortcutMap["prev_page"] || []
         enabled: (MainWindow.pageCount > 1 || MainWindow.textEditMode)
-                 && !Pipeline.isRunning && !MainWindow.inlineEditing
+                 && !Pipeline.isRunning && !window.editingText
         onActivated: window.navigatePrev(false)
     }
     Shortcut {
         sequences: window.shortcutMap["next_page"] || []
         enabled: (MainWindow.pageCount > 1 || MainWindow.textEditMode)
-                 && !Pipeline.isRunning && !MainWindow.inlineEditing
+                 && !Pipeline.isRunning && !window.editingText
         onActivated: window.navigateNext(false)
     }
     Shortcut {
         sequences: window.shortcutMap["prev_page_alt"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: window.navigatePrev(true)
     }
     Shortcut {
         sequences: window.shortcutMap["next_page_alt"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: window.navigateNext(true)
     }
     Shortcut {
         sequences: window.shortcutMap["textedit_mode"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setTextEditMode(!MainWindow.textEditMode)
     }
     Shortcut {
         sequences: window.shortcutMap["drawboard_mode"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setPaintMode(!MainWindow.paintMode)
     }
     Shortcut {
         sequences: window.shortcutMap["textblock_mode"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setTextBlockMode(!MainWindow.textBlockMode)
     }
     Shortcut {
         sequences: window.shortcutMap["delete_blks"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
                 MainWindow.cancelStagedRect()
@@ -736,8 +637,8 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["delete_blks_alt"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+        enabled: !Pipeline.isRunning && !window.editingText
+                 && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: {
             if (MainWindow.paintMode && MainWindow.drawingTool === "rect")
                 MainWindow.cancelStagedRect()
@@ -747,13 +648,13 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+Shift+D"
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.deleteSelectedBlocks(1)
     }
     Shortcut {
         sequences: window.shortcutMap["select_all"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.selectAllBlocks()
     }
@@ -777,31 +678,31 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["merge_blks"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.mergeSelectedBlocks()
     }
     Shortcut {
         sequences: window.shortcutMap["move_up"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.moveSelectedBlocks("up")
     }
     Shortcut {
         sequences: window.shortcutMap["move_down"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.moveSelectedBlocks("down")
     }
     Shortcut {
         sequences: window.shortcutMap["move_top"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.moveSelectedBlocks("top")
     }
     Shortcut {
         sequences: window.shortcutMap["move_bottom"] || []
-        enabled: MainWindow.textEditMode && !Pipeline.isRunning
+        enabled: MainWindow.textEditMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.moveSelectedBlocks("bottom")
     }
@@ -819,109 +720,42 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: window.shortcutMap["escape"] || []
-        enabled: (MainWindow.alignModeActive || MainWindow.colorSampleMode
-                  || Prototype.isAdjusting
-                  || (window.openSections.length > 0
-                      && !(rightPanel ? rightPanel.fixedControlsPopupOpen : false)
-                      && !window.inlineSectionEditing))
+        enabled: (MainWindow.alignModeActive || MainWindow.colorSampleMode)
                  && !Pipeline.isRunning
         onActivated: {
             if (MainWindow.alignModeActive)
                 MainWindow.requestAlignCancel()
-            else if (MainWindow.colorSampleMode)
-                MainWindow.cancelColorSample()
             else
-                window.handleEscape()
+                MainWindow.cancelColorSample()
         }
-    }
-    Shortcut {
-        sequence: "1"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(1)
-    }
-    Shortcut {
-        sequence: "2"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(2)
-    }
-    Shortcut {
-        sequence: "3"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(3)
-    }
-    Shortcut {
-        sequence: "4"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(4)
-    }
-    Shortcut {
-        sequence: "5"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(5)
-    }
-    Shortcut {
-        sequence: "6"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(6)
-    }
-    Shortcut {
-        sequence: "7"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(7)
-    }
-    Shortcut {
-        sequence: "8"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(8)
-    }
-    Shortcut {
-        sequence: "9"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(9)
-    }
-    Shortcut {
-        sequence: "0"
-        enabled: MainWindow.rightPanelIndex !== 0 && !window.editingText
-                 && !window.anyPopupOpen && !Pipeline.isRunning
-        onActivated: window.applyPresetByKey(0)
     }
     Shortcut {
         sequences: window.shortcutMap["space_inpaint"] || []
         enabled: MainWindow.paintMode && MainWindow.drawingTool === "rect"
-                 && !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
+                 && !Pipeline.isRunning && !window.editingText
         onActivated: MainWindow.inpaintCurrentMask()
     }
     Shortcut {
         sequences: window.shortcutMap["hand_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setDrawingTool("hand")
     }
     Shortcut {
         sequences: window.shortcutMap["rect_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setDrawingTool("rect")
     }
     Shortcut {
         sequences: window.shortcutMap["inpaint_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setDrawingTool("inpaint")
     }
     Shortcut {
         sequences: window.shortcutMap["ai_tool"] || []
-        enabled: MainWindow.paintMode && !Pipeline.isRunning
+        enabled: MainWindow.paintMode && !Pipeline.isRunning && !window.editingText
                  && !MainWindow.inpaintBusy && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setDrawingTool("ai")
     }
@@ -955,17 +789,6 @@ ApplicationWindow {
         enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
                  && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.requestFitToWindow()
-    }
-
-    ListModel {
-        id: sectionPopupModel
-    }
-
-    onPopupKeysChanged: {
-        if (window.popupKeys.length === 0) {
-            window.sectionPopupOffsetX = 0
-            window.sectionPopupOffsetY = 0
-        }
     }
 
     DropArea {

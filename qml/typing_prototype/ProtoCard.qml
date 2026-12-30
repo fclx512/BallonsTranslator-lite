@@ -13,20 +13,20 @@ Item {
 
     Rectangle {
         x: 0
-        y: 3
+        y: 5
         width: parent.width
         height: parent.height
         radius: root.radius
-        color: Qt.rgba(0, 0, 0, 0.10)
+        color: Qt.rgba(0, 0, 0, Theme.isDark ? 0.14 : 0.04)
     }
 
     Rectangle {
         x: 0
-        y: 1.5
+        y: 2
         width: parent.width
         height: parent.height
         radius: root.radius
-        color: Qt.rgba(0, 0, 0, 0.06)
+        color: Qt.rgba(0, 0, 0, Theme.isDark ? 0.24 : 0.07)
     }
 
     Rectangle {
@@ -35,7 +35,7 @@ Item {
         radius: Theme.radiusLg
         color: Theme.bgCard
         border.width: 1
-        border.color: Theme.border
+        border.color: Theme.cardBorder
 
         Behavior on color {
             enabled: Theme.animationEnabled

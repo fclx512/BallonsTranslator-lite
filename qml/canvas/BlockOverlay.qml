@@ -31,10 +31,7 @@ Item {
     property real previewAngle: 0.0
     // Block currently being edited inline on the canvas; its baked translation
     // texture is hidden so the live TextEdit overlay is the only text shown.
-    // Vertical blocks keep the texture visible because the QML inline editor
-    // is transparent and the renderer texture is the live vertical display.
     property int editingBlockId: -1
-    property bool editingVertical: false
     // Single selected block currently owning the resize/rotate handles.
     property int handleBlockId: -1
     // Selected block whose bubble anchors are being edited on the canvas;
@@ -93,6 +90,7 @@ Item {
                 required property real blockW
                 required property real blockH
                 required property real blockAngle
+                required property bool vertical
                 required property string textImageUrl
                 required property bool textOverflows
                 required property real textRenderW
@@ -116,40 +114,36 @@ Item {
 
                 // Translation texture: with Overflow Clip on, text is clipped
                 // to the block box (yellow warning border when it overflows);
-                // with it off, the texture auto-grows to show the full text.
-                // During a resize/rotate preview keep the committed texture at
-                // its real size until the debounced relayout arrives, instead
-                // of stretching the old bitmap with the outline.
-                Item {
-                    anchors.fill: parent
-                    clip: root.previewActive
-                    Image {
-                        objectName: "blockTextImage_" + blockDelegate.blockId
-                        readonly property real pad: Math.max(0, blockDelegate.textPadding || 0)
-                        x: (blockDelegate.blockX - blockDelegate.effectiveX) - pad
-                        y: (blockDelegate.blockY - blockDelegate.effectiveY) - pad
-                        width: ((!Settings.clipTextOverflow && blockDelegate.textOverflows)
-                                ? Math.max(blockDelegate.blockW, blockDelegate.textRenderW)
-                                : blockDelegate.blockW) + 2 * pad
-                        height: ((!Settings.clipTextOverflow && blockDelegate.textOverflows)
-                                 ? Math.max(blockDelegate.blockH, blockDelegate.textRenderH)
-                                 : blockDelegate.blockH) + 2 * pad
-                        visible: blockDelegate.translationText.length > 0
-                                 && (blockDelegate.blockId !== root.editingBlockId
-                                     || root.editingVertical)
-                        source: blockDelegate.translationText.length > 0
-                                ? blockDelegate.textImageUrl : ""
-                        asynchronous: blockDelegate.blockId !== root.editingBlockId
-                        cache: true
-                        smooth: true
-                        fillMode: Image.Stretch
-                        opacity: root.textOpacity
-                    }
+                // with it off, or while editing, the texture grows along the
+                // legacy growth axis (height for horizontal, width for
+                // vertical) so the full text stays visible.
+                Image {
+                    readonly property real pad: Math.max(0, blockDelegate.textPadding || 0)
+                    readonly property bool expandOverflow: blockDelegate.textOverflows
+                        && (!Settings.clipTextOverflow
+                            || blockDelegate.blockId === root.editingBlockId)
+                    x: -pad
+                    y: -pad
+                    width: (expandOverflow && blockDelegate.vertical
+                            ? Math.max(blockDelegate.effectiveW, blockDelegate.textRenderW)
+                            : blockDelegate.effectiveW) + 2 * pad
+                    height: (expandOverflow && !blockDelegate.vertical
+                             ? Math.max(blockDelegate.effectiveH, blockDelegate.textRenderH)
+                             : blockDelegate.effectiveH) + 2 * pad
+                    visible: blockDelegate.translationText.length > 0
+                    source: blockDelegate.translationText.length > 0
+                            ? blockDelegate.textImageUrl : ""
+                    asynchronous: true
+                    cache: true
+                    smooth: true
+                    fillMode: Image.Stretch
+                    opacity: root.textOpacity
                 }
 
                 Rectangle {
                     anchors.fill: parent
                     visible: blockDelegate.textOverflows && Settings.clipTextOverflow
+                             && blockDelegate.blockId !== root.editingBlockId
                     color: "transparent"
                     border.width: Math.max(1, 2 * root.invZoom)
                     border.color: "#ffc800"
@@ -161,8 +155,9 @@ Item {
                 Shape {
                     id: outlineShape
                     anchors.fill: parent
-                    visible: blockDelegate.selected || root.showOutlines
-                             || blockDelegate.blockId === root.hoveredBlockId
+                    visible: blockDelegate.blockId !== root.editingBlockId
+                             && (blockDelegate.selected || root.showOutlines
+                                 || blockDelegate.blockId === root.hoveredBlockId)
                     opacity: blockDelegate.selected
                              || blockDelegate.blockId === root.hoveredBlockId
                              ? 1.0 : root.textOpacity

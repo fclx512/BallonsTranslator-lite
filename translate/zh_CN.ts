@@ -361,6 +361,10 @@
             <source>Hash mismatch</source>
             <translation>哈希不匹配</translation>
         </message>
+        <message>
+            <source>{}/{} ready</source>
+            <translation>{}/{} 就绪</translation>
+        </message>
     </context>
     <context>
         <name>ColorPickerDialog</name>
@@ -1491,6 +1495,18 @@ What to expect next:
             <source>Not needed</source>
             <translation>不需要</translation>
         </message>
+        <message>
+            <source>Only needed when: {marker}</source>
+            <translation>仅在以下条件需要：{marker}</translation>
+        </message>
+        <message>
+            <source>{installed}/{total} installed, {missing} missing or mismatched</source>
+            <translation>{installed}/{total} 已安装，{missing} 缺失或不匹配</translation>
+        </message>
+        <message>
+            <source>{installed}/{total} installed, {missing} missing, {skipped} skipped (not needed here)</source>
+            <translation>{installed}/{total} 已安装，{missing} 缺失，{skipped} 不适用</translation>
+        </message>
     </context>
     <context>
         <name>DrawingPanel</name>
@@ -1575,6 +1591,10 @@ Settings → App → Photoshop Path</source>
             <translation>形状填充</translation>
         </message>
         <message>
+            <source>{0}%</source>
+            <translation>{0}%</translation>
+        </message>
+        <message>
             <source>A repair is still in progress. Please cancel it first.</source>
             <translation>正在修复中，请先取消修复。</translation>
         </message>
@@ -1593,6 +1613,10 @@ Settings → App → Photoshop Path</source>
         <message>
             <source>Cancel repair</source>
             <translation>取消修复</translation>
+        </message>
+        <message>
+            <source>Cancelling repair...</source>
+            <translation>正在取消修复...</translation>
         </message>
         <message>
             <source>Clear selection</source>
@@ -1667,24 +1691,20 @@ Settings → App → Photoshop Path</source>
             <translation>开始修复</translation>
         </message>
         <message>
-            <source>Wand</source>
-            <translation>魔棒</translation>
-        </message>
-        <message>
-            <source>Writing result</source>
-            <translation>写入结果</translation>
-        </message>
-        <message>
-            <source>Cancelling repair...</source>
-            <translation>正在取消修复...</translation>
-        </message>
-        <message>
             <source>The selection is large and may take longer.</source>
             <translation>选区较大，处理可能更耗时。</translation>
         </message>
         <message>
             <source>This model may be slow or use cloud resources.</source>
             <translation>该模型可能较慢或消耗云端资源。</translation>
+        </message>
+        <message>
+            <source>Wand</source>
+            <translation>魔棒</translation>
+        </message>
+        <message>
+            <source>Writing result</source>
+            <translation>写入结果</translation>
         </message>
     </context>
     <context>
@@ -2064,6 +2084,14 @@ Hide them all? You can move them back later.</source>
             <source>Decrease font size</source>
             <translation>减小字号</translation>
         </message>
+        <message>
+            <source>Selected Text · {0}</source>
+            <translation>已选文本 · {0}</translation>
+        </message>
+        <message>
+            <source>Text Block #{0}</source>
+            <translation>文本块 #{0}</translation>
+        </message>
     </context>
     <context>
         <name>FontStyleManager</name>
@@ -2105,6 +2133,12 @@ Run detection + OCR to populate text blocks.</source>
         <message>
             <source>Ungrouped</source>
             <translation>未分组</translation>
+        </message>
+        <message>
+            <source>Delete {n} unused project style(s)?
+No block parameters change; the styles just leave the list.</source>
+            <translation>删除 {n} 个未使用的项目样式？
+不会改动任何文本块参数，样式只是从列表中移除。</translation>
         </message>
     </context>
     <context>
@@ -2974,11 +3008,11 @@ What to expect next:
         </message>
         <message>
             <source>Failed save to %s</source>
-            <translation type="unfinished" />
+            <translation>保存到 %s 失败</translation>
         </message>
         <message>
             <source>Failed to load from %s</source>
-            <translation type="unfinished" />
+            <translation>从 %s 加载失败</translation>
         </message>
         <message>
             <source>Applied to %1 block(s).</source>
@@ -2987,6 +3021,14 @@ What to expect next:
         <message>
             <source>No blocks changed.</source>
             <translation>未更改任何文本块。</translation>
+        </message>
+        <message>
+            <source>Other blocks on this page, earlier pages and the story synopsis (assembled by the translator).</source>
+            <translation>此页其他块、前几页和剧情概要（由翻译器组装）。</translation>
+        </message>
+        <message>
+            <source>This project has no font style table (upstream/legacy format). {n} named styles covering {m} text blocks can be imported as project base styles by preset name and added to the quick style list. Import now?</source>
+            <translation>该项目没有字体样式表（上游/旧版格式）。检测到 {n} 个命名样式、覆盖 {m} 个文本框，可按预设名导入为项目大样式并加入快速样式条。现在导入吗？</translation>
         </message>
     </context>
     <context>
@@ -3043,6 +3085,10 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Inpainting</source>
             <translation>图像修复</translation>
         </message>
+        <message>
+            <source>{}/{} model files on disk</source>
+            <translation>磁盘上共有 {}/{} 个模型文件</translation>
+        </message>
     </context>
     <context>
         <name>ModuleManager</name>
@@ -3069,6 +3115,34 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Checking dependencies for {module}...</source>
+            <translation>正在检查 {module} 的依赖...</translation>
+        </message>
+        <message>
+            <source>Downloading files for {module}...</source>
+            <translation>正在下载 {module} 的文件...</translation>
+        </message>
+        <message>
+            <source>Importing {module}...</source>
+            <translation>正在导入 {module}...</translation>
+        </message>
+        <message>
+            <source>Installing packages for {module}...</source>
+            <translation>正在为 {module} 安装依赖包...</translation>
+        </message>
+        <message>
+            <source>Loading model for {module}...</source>
+            <translation>正在加载 {module} 的模型...</translation>
+        </message>
+        <message>
+            <source>Preparing module: {module}...</source>
+            <translation>正在准备模块：{module}...</translation>
+        </message>
+        <message>
+            <source>Waiting for the current inpainting to finish. It will switch to '{inpainter}' afterwards.</source>
+            <translation>等待当前修复完成，随后将切换到“{inpainter}”。</translation>
         </message>
     </context>
     <context>
@@ -3968,7 +4042,7 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <location filename="..\ui\drawingpanel.py" line="235" />
             <source>Ctrl+D</source>
-            <translation />
+            <translation>Ctrl+D</translation>
         </message>
         <message>
             <location filename="..\ui\drawingpanel.py" line="242" />
@@ -4243,6 +4317,52 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Variant edits only this variant's blocks; Reset to Base writes base values back.</source>
             <translation>变体编辑只作用于该变体的文本块；重置为基样式会写回基样式参数。</translation>
         </message>
+        <message>
+            <source>A base style with the same font and orientation already exists in this project: “{name}”.
+Overwrite its parameters with the library style?</source>
+            <translation>项目中已存在相同字体与方向的大样式：“{name}”。
+要用库样式覆盖其参数吗？</translation>
+        </message>
+        <message>
+            <source>A library style named “{name}” already exists.
+Overwrite it with this base style?</source>
+            <translation>库中已存在同名样式“{name}”。
+要用此大样式覆盖它吗？</translation>
+        </message>
+        <message>
+            <source>Base style — {n} blocks across {p} pages</source>
+            <translation>基础样式 — {n} 个文本框，跨 {p} 页</translation>
+        </message>
+        <message>
+            <source>Blocks: {n}</source>
+            <translation>文本框：{n}</translation>
+        </message>
+        <message>
+            <source>Delete base style “{name}”?
+No block parameters change; its blocks move to Ungrouped.</source>
+            <translation>删除基础样式“{name}”？
+文本框参数不会改变；其文本框将移入未分组。</translation>
+        </message>
+        <message>
+            <source>Delete library style “{name}”?</source>
+            <translation>删除库样式“{name}”？</translation>
+        </message>
+        <message>
+            <source>Opacity: {o}</source>
+            <translation>不透明度：{o}</translation>
+        </message>
+        <message>
+            <source>Stroke {n}px</source>
+            <translation>描边 {n}px</translation>
+        </message>
+        <message>
+            <source>Ungrouped — applied to {n} blocks across {p} pages</source>
+            <translation>未分组 — 应用于 {n} 个文本框，跨 {p} 页</translation>
+        </message>
+        <message>
+            <source>Variant of “{name}” — {n} blocks across {p} pages</source>
+            <translation>“{name}”的变体 — {n} 个文本框，跨 {p} 页</translation>
+        </message>
     </context>
     <context>
         <name>StyleTreeWidget</name>
@@ -4284,6 +4404,12 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         <message>
             <source>Template</source>
             <translation>模板</translation>
+        </message>
+        <message>
+            <source>Font: {f}
+Orientation: {o}</source>
+            <translation>字体：{f}
+方向：{o}</translation>
         </message>
     </context>
     <context>
@@ -4809,7 +4935,7 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
         </message>
         <message>
             <source> is required for %s</source>
-            <translation type="unfinished" />
+            <translation> 是 %s 必需的</translation>
         </message>
     </context>
     <context>
@@ -4857,6 +4983,24 @@ Please download the latest version from GitHub.</source>
             <location filename="..\ui\update_checker.py" line="130" />
             <source>Failed to check remote status.</source>
             <translation>无法获取远程仓库状态</translation>
+        </message>
+        <message>
+            <source>Failed to apply update.
+{err}</source>
+            <translation>应用更新失败。
+{err}</translation>
+        </message>
+        <message>
+            <source>Failed to contact GitHub.
+{err}</source>
+            <translation>无法连接 GitHub。
+{err}</translation>
+        </message>
+        <message>
+            <source>Failed to fetch.
+{err}</source>
+            <translation>获取失败。
+{err}</translation>
         </message>
     </context>
     <context>
@@ -5270,6 +5414,14 @@ Please download the latest version from GitHub.</source>
             <source>Model</source>
             <translation>模型</translation>
         </message>
+        <message>
+            <source>Source - {language}</source>
+            <translation>源语言 - {language}</translation>
+        </message>
+        <message>
+            <source>Target - {language}</source>
+            <translation>目标语言 - {language}</translation>
+        </message>
     </context>
     <context>
         <name>ContextMenuCustomizeDialog</name>
@@ -5501,6 +5653,20 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
             <translation>Koharu Layout HighRes 分割检测器
 一次检测对话、拟声词和气泡。每个气泡再交给所选的常规矩形检测器（默认 ysgyolo）拉出行框，供现有 OCR 管线使用；描出的气泡轮廓会保存为文本流约束。
 训练数据为日文漫画；模型文件约 178 MB；建议使用 GPU。</translation>
+        </message>
+        <message>
+            <source>Online LLM inpainting: uses an image-capable LLM profile to clean masked regions. Runs only when triggered manually, never in the automatic pipeline; speed and cost depend on the provider.</source>
+            <translation>在线 LLM 图像修复：使用支持图像输入的 LLM 配置清理蒙版区域。仅在手动触发时运行，不会进入自动管线；速度与费用取决于服务商。</translation>
+        </message>
+        <message>
+            <source>Skips translation: existing translations stay unchanged.</source>
+            <translation>跳过翻译：已有译文保持不变。</translation>
+        </message>
+        <message>
+            <source>Qwen-Image 2.1 Turbo local inpainting: prompted erasing and redrawing of masked regions with a bundled GGUF pipeline; about 11 GB of model files; needs torch/diffusers and a GPU.
+Runs only when triggered manually, never in the automatic pipeline.</source>
+            <translation>Qwen-Image 2.1 Turbo 本地图像修复：按提示词擦除并重绘蒙版区域，使用随包 GGUF 管线；模型文件约 11 GB；需要 torch/diffusers 与 GPU。
+仅在手动触发时运行，不会进入自动管线。</translation>
         </message>
     </context>
     <context>
@@ -5818,6 +5984,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Restart the application manually to apply changes.</source>
             <translation>请手动重启应用以应用更改。</translation>
+        </message>
+        <message>
+            <source>Last checked: {time}</source>
+            <translation>上次检查：{time}</translation>
         </message>
     </context>
     <context>
@@ -6336,6 +6506,14 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Text Effects</source>
             <translation>文字效果</translation>
+        </message>
+        <message>
+            <source>{n} transform(s)</source>
+            <translation>{n} 个变换</translation>
+        </message>
+        <message>
+            <source>● {n} modified</source>
+            <translation>● {n} 项已修改</translation>
         </message>
     </context>
     <context>
@@ -7332,6 +7510,10 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
         <message>
             <source>Visibility</source>
             <translation>可见性</translation>
+        </message>
+        <message>
+            <source>Blends with earlier output in the text-effect stack, not the page image or backdrop.</source>
+            <translation>与文字效果栈中更早的输出混合，而不是页面图像或背景。</translation>
         </message>
     </context>
     <context>
@@ -9588,6 +9770,16 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
             <source>Drag to rotate text block</source>
             <translation>拖动以旋转文本块</translation>
         </message>
+        <message>
+            <source>Drag anchors or handles. Shift: constrain / select more anchors.
+Alt-drag an anchor: pull handles. Alt-drag a handle: move it independently.
+Double-click the curve to add an anchor; double-click an anchor to switch smooth/corner.
+Delete: remove selected anchors. Escape: cancel the current drag.</source>
+            <translation>拖动锚点或控制柄。Shift：约束 / 多选锚点。
+Alt 拖动锚点：拉出控制柄。Alt 拖动控制柄：单独移动它。
+双击曲线添加锚点；双击锚点切换平滑/尖角。
+Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
+        </message>
     </context>
     <context>
         <name>ParamIntSlider</name>
@@ -9747,6 +9939,13 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
         <message>
             <source>Black</source>
             <translation>黑体</translation>
+        </message>
+    </context>
+    <context>
+        <name>FilterEffectCard</name>
+        <message>
+            <source>Missing Filter: {id}</source>
+            <translation>缺少滤镜：{id}</translation>
         </message>
     </context>
 </TS>

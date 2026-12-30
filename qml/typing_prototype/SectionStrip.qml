@@ -49,12 +49,29 @@ Item {
     readonly property bool bubbleDot: hasSelection && MainWindow.selectedBubbleEnabled
     readonly property bool historyDot: false
 
+    function buttonItem(key) {
+        if (key === "advanced")
+            return advancedButton
+        if (key === "emphasis")
+            return emphasisButton
+        if (key === "effects")
+            return effectsButton
+        if (key === "transform")
+            return transformButton
+        if (key === "bubble")
+            return bubbleButton
+        if (key === "history")
+            return historyButton
+        return null
+    }
+
     Row {
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         spacing: Theme.space1
 
         IconCell {
+            id: advancedButton
             objectName: "sectionAdvancedButton"
             iconSource: "../shell/assets/rail_annotation.svg"
             tip: qsTranslate("FontFormatPanel", "Ruby") + " · "
@@ -65,6 +82,7 @@ Item {
         }
 
         IconCell {
+            id: emphasisButton
             objectName: "sectionEmphasisButton"
             iconSource: "../shell/assets/rail_emphasis.svg"
             tip: qsTranslate("FontFormatPanel", "Emphasis Marks")
@@ -74,6 +92,7 @@ Item {
         }
 
         IconCell {
+            id: effectsButton
             objectName: "sectionEffectsButton"
             iconSource: "../shell/assets/rail_effects.svg"
             tip: qsTranslate("FontFormatPanel", "Text Effect")
@@ -83,6 +102,7 @@ Item {
         }
 
         IconCell {
+            id: transformButton
             objectName: "sectionTransformButton"
             iconSource: "../shell/assets/rail_transform.svg"
             tip: qsTranslate("FontFormatPanel", "Text Transform")
@@ -96,6 +116,7 @@ Item {
         }
 
         IconCell {
+            id: bubbleButton
             objectName: "sectionBubbleButton"
             iconSource: "../shell/assets/rail_bubble.svg"
             tip: qsTranslate("FontFormatPanel", "Bubble")
@@ -106,6 +127,7 @@ Item {
     }
 
     IconCell {
+        id: historyButton
         objectName: "sectionHistoryButton"
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter

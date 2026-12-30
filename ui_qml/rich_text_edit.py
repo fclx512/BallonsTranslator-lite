@@ -428,6 +428,18 @@ def _apply_edit(
 
 
 def update_rich_text_for_edit(
+    markup: str, new_plain: str, old_plain: str | None = None
+) -> str | None:
+    """Update ``markup`` for a plain-text change.
+
+    Compatible with the agent/inline-edit contract: ``old_plain`` defaults to
+    the markup's extracted plain text when omitted.
+    """
+    before = plain_text_from_html(str(markup or "")) if old_plain is None else str(old_plain or "")
+    return _update_rich_text_for_edit(str(markup or ""), before, str(new_plain or ""))
+
+
+def _update_rich_text_for_edit(
     markup: str, before_plain: str, after_plain: str
 ) -> str | None:
     """Update ``markup`` for a plain-text change.
@@ -542,3 +554,10 @@ __all__ = [
     "plain_text_from_html",
     "update_rich_text_for_edit",
 ]
+
+
+def rich_text_for_plain_edit(
+    rich_text: str, new_plain: str, old_plain: str | None = None
+) -> str:
+    updated = update_rich_text_for_edit(rich_text, new_plain, old_plain)
+    return "" if updated is None else updated

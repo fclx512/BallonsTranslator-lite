@@ -67,6 +67,14 @@ INTRO_TEXTS = {
         "ModelIntros",
         "Skips inpainting: original lettering stays in place and translated text is drawn over it.",
     ),
+    "inpainter:LLMInpaint": QCoreApplication.translate(
+        "ModelIntros",
+        "Online LLM inpainting: uses an image-capable LLM profile to clean masked regions. Runs only when triggered manually, never in the automatic pipeline; speed and cost depend on the provider.",
+    ),
+    "inpainter:qwen-image-2-1-turbo": QCoreApplication.translate(
+        "ModelIntros",
+        "Qwen-Image 2.1 Turbo local inpainting: prompted erasing and redrawing of masked regions with a bundled GGUF pipeline; about 11 GB of model files; needs torch/diffusers and a GPU.\nRuns only when triggered manually, never in the automatic pipeline.",
+    ),
     # ── 翻译 ─────────────────────────────────────────────────
     "translator:LLM_Agent_Translator": QCoreApplication.translate(
         "ModelIntros",
@@ -75,6 +83,10 @@ INTRO_TEXTS = {
     "translator:LLM_API_Translator": QCoreApplication.translate(
         "ModelIntros",
         "Single-turn translation straight through the LLM API: fast and cheap, but without global context or the review workflow; prefer the translation agent for new projects.",
+    ),
+    "translator:None": QCoreApplication.translate(
+        "ModelIntros",
+        "Skips translation: existing translations stay unchanged.",
     ),
 }
 

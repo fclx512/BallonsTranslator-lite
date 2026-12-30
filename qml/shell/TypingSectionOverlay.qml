@@ -1,98 +1,352 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Effects
-import QtQuick.Layouts
+import QtQuick.Window
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
 import "../typing_prototype"
 
-// Floating section windows for the formal typing panel.  The column lives in
-// the canvas cell (never over the right text-edit panel); its title bars drag
-// the whole stack in x/y inside the canvas area.
+// Floating section cards for the formal typing panel. Cards slide in
+// horizontally from the column side (right/left) and retract the same way;
+// no scale or trigger-origin morphing. Stacked cards reflow with Behaviors
+// and metric updates arrive via Qt.callLater.
 Item {
     id: root
 
-    objectName: "sectionPopupLayer"
+    objectName: "typingSectionOverlay"
 
-    property var hostWindow: null
-    property var popupModel: null
-    property Item anchorItem: null
-    property var listOps: null
-    property bool dragging: false
-    property real dragStartPointX: 0
-    property real dragStartPointY: 0
-    property real dragStartOffsetX: 0
-    property real dragStartOffsetY: 0
+    property var panel: null
+    property var canvasItem: null
+    property var openSections: []
+    property var popupKeys: []
+    property var sectionMetrics: ({})
+    property var sectionCards: ({})
 
-    readonly property real margin: Theme.space2
-    readonly property real gap: Theme.space2
-    readonly property real shadowPad: Theme.space1
-    readonly property real chromeHeight: Theme.space1 + Theme.space6 + Theme.space1 + Theme.space3
-    readonly property real minWidthLimit: 348
-    readonly property real maxWidthLimit: 480
-    readonly property real minHeight: 160
-    readonly property real anchorTop: anchorItem ? anchorItem.mapToItem(root, 0, 0).y : margin
-    readonly property int selectionStart: listOps ? listOps.selectionStart : 0
-    readonly property int selectionEnd: listOps ? listOps.selectionEnd : 0
-    readonly property string selectedText: listOps ? listOps.selectedText : ""
+    readonly property var sectionLayout: root.computeSectionLayout(
+        root.openSections, root.sectionMetrics, root.hostMetrics
+    )
+    readonly property string geometryStamp: {
+        var parts = [root.width, root.height]
+        if (root.panel) {
+            parts.push(root.panel.x, root.panel.y, root.panel.width, root.panel.height)
+            if (root.panel.formatCard)
+                parts.push(root.panel.formatCard.y, root.panel.formatCard.height)
+        }
+        if (root.canvasItem)
+            parts.push(root.canvasItem.x, root.canvasItem.y,
+                       root.canvasItem.width, root.canvasItem.height)
+        return parts.join("|")
+    }
+    readonly property var hostMetrics: {
+        var stamp = root.geometryStamp
+        var sidebarLeft = root.panel ? root.panel.mapToItem(root, 0, 0).x : root.width
+        var canvasPos = root.canvasItem
+                ? root.canvasItem.mapToItem(root, 0, 0)
+                : Qt.point(0, 0)
+        var columnTop = root.panel && root.panel.formatCard
+                ? root.panel.formatCard.mapToItem(root, 0, 0).y
+                : canvasPos.y
+        var bottom = root.canvasItem
+                ? root.canvasItem.mapToItem(root, 0, root.canvasItem.height).y
+                : root.height
+        return {
+            "sidebarLeft": sidebarLeft,
+            "canvasLeft": canvasPos.x,
+            "canvasTop": canvasPos.y,
+            "columnTop": columnTop,
+            "viewportHeight": bottom,
+            "margin": Theme.space2,
+            "rightGap": Theme.space2,
+            "gap": Theme.space2,
+            "shadowPad": Theme.space1,
+            "minWidth": 348,
+            "maxWidth": 480,
+            "minHeight": 160,
+            "chromeHeight": Theme.space1 + Theme.space6 + Theme.space1 + Theme.space3,
+            "stamp": stamp
+        }
+    }
 
-    readonly property var sectionLayout: {
-        var keys = hostWindow ? hostWindow.popupKeys : []
-        var metrics = hostWindow ? hostWindow.sectionMetrics : ({})
+    readonly property bool anyPopupOpen: root.openSections.length > 0
+                                           || root.popupKeys.length > 0
+                                           || exitModel.count > 0
+    readonly property real reservedWidth: {
+        var width = root.sectionLayout.preferredWidth || 0
+        for (var i = 0; i < exitModel.count; ++i) {
+            var exitWidth = exitModel.get(i).startWidth
+            if (exitWidth > width)
+                width = exitWidth
+        }
+        return width
+    }
+    readonly property bool inlineSectionEditing: {
+        var win = Window.window
+        var item = win ? win.activeFocusItem : null
+        if (!item)
+            return false
+        var node = item
+        while (node) {
+            if (String(node.objectName || "").indexOf("sectionPopupContent_") === 0)
+                return true
+            node = node.parent ? node.parent : null
+        }
+        return false
+    }
+
+    function sectionTitle(key) {
+        if (key === "style")
+            return qsTranslate("FontFormatPanel", "Global Font Format")
+        if (key === "advanced")
+            return qsTranslate("FontFormatPanel", "Advanced Text Format")
+        if (key === "effects")
+            return qsTranslate("FontFormatPanel", "Text Effect")
+        if (key === "transform")
+            return qsTranslate("FontFormatPanel", "Text Transform")
+        if (key === "bubble")
+            return qsTranslate("FontFormatPanel", "Bubble")
+        if (key === "emphasis")
+            return qsTranslate("FontFormatPanel", "Emphasis Marks")
+        if (key === "history")
+            return qsTranslate("FontFormatPanel", "History")
+        if (key === "symbol")
+            return qsTranslate("FontFormatPanel", "Soft Keyboard")
+        if (key === "convert")
+            return qsTranslate("FontFormatPanel", "Auto Symbol Conversion")
+        return ""
+    }
+
+    function sectionIconSource(key) {
+        if (key === "advanced")
+            return "../shell/assets/rail_annotation.svg"
+        if (key === "emphasis")
+            return "../shell/assets/rail_emphasis.svg"
+        if (key === "effects")
+            return "../shell/assets/rail_effects.svg"
+        if (key === "transform")
+            return "../shell/assets/rail_transform.svg"
+        if (key === "bubble")
+            return "../shell/assets/rail_bubble.svg"
+        if (key === "history")
+            return "../shell/assets/rail_history.svg"
+        if (key === "symbol")
+            return "../shell/assets/rail_symbol.svg"
+        if (key === "convert")
+            return "../shell/assets/rail_convert.svg"
+        return ""
+    }
+
+    function isSectionOpen(key) {
+        return root.openSections.indexOf(key) >= 0
+    }
+
+    function rowIndex(key) {
+        for (var i = 0; i < popupModel.count; ++i) {
+            if (popupModel.get(i).sectionKey === key)
+                return i
+        }
+        return -1
+    }
+
+    function anchorMetrics(key) {
+        var item = root.panel && typeof root.panel.sectionAnchorItem === "function"
+                ? root.panel.sectionAnchorItem(key)
+                : null
+        if (!item)
+            return { "cx": root.width - Theme.space8, "cy": root.height * 0.4,
+                     "size": Theme.space6 }
+        var center = item.mapToItem(root, item.width / 2, item.height / 2)
+        var size = Math.min(item.width, item.height)
+        if (!(size > 0))
+            size = Theme.space6
+        return { "cx": center.x, "cy": center.y,
+                 "size": Math.max(Theme.space6, size) }
+    }
+
+    function syncPopupKeys() {
+        var keys = []
+        for (var i = 0; i < popupModel.count; ++i)
+            keys.push(popupModel.get(i).sectionKey)
+        root.popupKeys = keys
+    }
+
+    function exitIndex(key) {
+        for (var i = 0; i < exitModel.count; ++i) {
+            if (exitModel.get(i).sectionKey === key)
+                return i
+        }
+        return -1
+    }
+
+    function removeExit(key) {
+        var index = root.exitIndex(key)
+        if (index >= 0)
+            exitModel.remove(index)
+    }
+
+    function openSection(key) {
+        if (!key || key === "style" || root.isSectionOpen(key))
+            return
+        root.removeExit(key)
+        var anchor = root.anchorMetrics(key)
+        popupModel.append({
+            "sectionKey": key,
+            "originCX": anchor.cx,
+            "originCY": anchor.cy,
+            "originSize": anchor.size
+        })
+        root.syncPopupKeys()
+        root.openSections = root.openSections.concat([key])
+    }
+
+    function closeSection(key) {
+        var index = root.openSections.indexOf(key)
+        if (index < 0)
+            return
+        var row = root.rowIndex(key)
+        var card = root.sectionCards[key] || null
+        var anchor = root.anchorMetrics(key)
+        var exit = null
+        if (Theme.animationEnabled) {
+            var startX = 0
+            var startY = 0
+            var startWidth = 0
+            var startHeight = 0
+            var startAppear = 1
+            var rect = null
+            if (card) {
+                rect = card.captureExitRect()
+                startX = rect.x
+                startY = rect.y
+                startWidth = rect.width
+                startHeight = rect.height
+                startAppear = rect.appear
+            } else if (root.sectionLayout.items[key]) {
+                var layoutItem = root.sectionLayout.items[key]
+                startX = layoutItem.x
+                startY = layoutItem.y
+                startWidth = layoutItem.width
+                startHeight = layoutItem.height
+            }
+            if (startWidth > 0 && startHeight > 0) {
+                exit = {
+                    "sectionKey": key,
+                    "layoutX": rect ? rect.layoutX : startX,
+                    "layoutY": rect ? rect.layoutY : startY,
+                    "startX": startX,
+                    "startY": startY,
+                    "startWidth": startWidth,
+                    "startHeight": startHeight,
+                    "startAppear": startAppear
+                }
+            }
+        }
+        if (exit)
+            exitModel.append(exit)
+        var next = root.openSections.slice()
+        next.splice(index, 1)
+        root.openSections = next
+        if (row >= 0) {
+            popupModel.remove(row)
+            root.syncPopupKeys()
+        }
+    }
+
+    function closeAllSections() {
+        var keys = root.openSections.slice()
+        for (var i = 0; i < keys.length; ++i)
+            root.closeSection(keys[i])
+    }
+
+    function closeLastSection() {
+        if (root.openSections.length === 0)
+            return
+        root.closeSection(root.openSections[root.openSections.length - 1])
+    }
+
+    function toggleSection(key) {
+        if (root.isSectionOpen(key))
+            root.closeSection(key)
+        else
+            root.openSection(key)
+    }
+
+    function clearOverlayImmediately() {
+        root.openSections = []
+        popupModel.clear()
+        exitModel.clear()
+        root.popupKeys = []
+    }
+
+    function settleAnimations() {
+        exitModel.clear()
+    }
+
+    function reportSectionMetrics(key, naturalWidth, naturalHeight) {
+        var width = Math.max(0, Math.round(naturalWidth))
+        var height = Math.max(0, Math.round(naturalHeight))
+        var current = root.sectionMetrics[key]
+        if (current && current.width === width && current.height === height)
+            return
+        var next = {}
+        for (var existing in root.sectionMetrics) {
+            if (existing !== key)
+                next[existing] = root.sectionMetrics[existing]
+        }
+        next[key] = { "width": width, "height": height }
+        root.sectionMetrics = next
+    }
+
+    function computeSectionLayout(keys, metrics, host) {
         var count = keys ? keys.length : 0
-        var hostW = root.width
-        var hostH = root.height
-        var margin = root.margin
-        var widthCap = Math.max(1, hostW - margin * 2)
-        var minW = Math.min(root.minWidthLimit, widthCap)
-        var maxW = Math.min(root.maxWidthLimit, widthCap)
-        var topBase = Math.max(margin, Math.min(hostH - margin, root.anchorTop))
-        var baseX = Math.max(margin, hostW - margin - minW)
         var result = {
             "width": 0,
-            "columnX": baseX,
-            "columnTop": topBase,
+            "preferredWidth": 0,
+            "columnX": host.sidebarLeft - host.rightGap,
+            "columnSide": "right",
+            "columnTop": host.columnTop,
             "columnHeight": 0,
             "totalHeight": 0,
             "scrollable": false,
-            "minHeight": root.minHeight,
-            "chromeHeight": root.chromeHeight,
-            "offsetMinX": 0,
-            "offsetMaxX": 0,
-            "offsetMinY": 0,
-            "offsetMaxY": 0,
+            "minHeight": host.minHeight,
+            "chromeHeight": host.chromeHeight,
             "items": {}
         }
         if (count === 0)
             return result
 
-        var maxNaturalWidth = minW
+        var maxNaturalWidth = host.minWidth
         var naturals = []
         var widths = []
         var i
         for (i = 0; i < count; ++i) {
             var entry = metrics ? metrics[keys[i]] : null
-            var contentWidth = entry && entry.width > 0 ? entry.width : minW
+            var contentWidth = entry && entry.width > 0 ? entry.width : host.minWidth
             if (contentWidth > maxNaturalWidth)
                 maxNaturalWidth = contentWidth
-            widths.push(Math.max(minW, Math.min(maxW, contentWidth)))
+            widths.push(Math.max(host.minWidth, Math.min(host.maxWidth, contentWidth)))
             var contentHeight = entry && entry.height > 0 ? entry.height : 0
             var naturalHeight = contentHeight > 0
-                ? root.chromeHeight + contentHeight
-                : root.minHeight
+                    ? host.chromeHeight + contentHeight
+                    : host.minHeight
             naturals.push(Math.max(1, naturalHeight))
         }
-        var width = Math.max(minW, Math.min(maxW, maxNaturalWidth))
-        var baseRightX = Math.max(margin, hostW - margin - width)
-        var offsetX = hostWindow ? Number(hostWindow.sectionPopupOffsetX) || 0 : 0
-        var offsetY = hostWindow ? Number(hostWindow.sectionPopupOffsetY) || 0 : 0
-        var minX = margin
-        var maxX = Math.max(margin, hostW - margin - width)
-        var columnX = Math.max(minX, Math.min(maxX, baseRightX + offsetX))
+        var preferredWidth = Math.max(host.minWidth, Math.min(host.maxWidth, maxNaturalWidth))
+        var availableWidth = Math.max(
+            host.minWidth, host.sidebarLeft - host.rightGap - host.canvasLeft
+        )
+        var width = Math.min(preferredWidth, availableWidth)
+        result.preferredWidth = preferredWidth
+        result.width = width
+        result.columnX = host.sidebarLeft - host.rightGap - width
+        result.columnSide = result.columnX + width * 0.5
+                < host.canvasLeft + (host.sidebarLeft - host.canvasLeft) * 0.5
+                ? "left" : "right"
+        for (i = 0; i < count; ++i)
+            widths[i] = Math.min(widths[i], width)
 
-        var viewportBottom = hostH - margin
-        var available = Math.max(0, viewportBottom - root.shadowPad - topBase)
-        var gapTotal = root.gap * (count - 1)
+        var viewportBottom = host.viewportHeight - host.margin
+        var available = Math.max(0, viewportBottom - host.shadowPad - host.columnTop)
+        var gapTotal = host.gap * (count - 1)
         var availableForCards = Math.max(0, available - gapTotal)
         var totalNatural = 0
         for (i = 0; i < count; ++i)
@@ -105,82 +359,192 @@ Item {
             var sumMin = 0
             var weightSum = 0
             for (i = 0; i < count; ++i) {
-                sumMin += Math.min(naturals[i], root.minHeight)
-                weightSum += Math.max(0, naturals[i] - root.minHeight)
+                sumMin += Math.min(naturals[i], host.minHeight)
+                weightSum += Math.max(0, naturals[i] - host.minHeight)
             }
             if (sumMin >= availableForCards || weightSum <= 0.001) {
                 for (i = 0; i < count; ++i)
-                    heights.push(Math.min(naturals[i], root.minHeight))
+                    heights.push(Math.min(naturals[i], host.minHeight))
             } else {
                 var ratio = (availableForCards - sumMin) / weightSum
                 for (i = 0; i < count; ++i) {
-                    var floorHeight = Math.min(naturals[i], root.minHeight)
-                    var extra = Math.max(0, naturals[i] - root.minHeight)
+                    var floorHeight = Math.min(naturals[i], host.minHeight)
+                    var extra = Math.max(0, naturals[i] - host.minHeight)
                     heights.push(floorHeight + extra * ratio)
                 }
             }
         }
 
+        var cursorY = host.columnTop
         var totalHeight = 0
-        for (i = 0; i < count; ++i)
-            totalHeight += heights[i]
-        totalHeight += gapTotal
-        var columnHeight = Math.min(totalHeight, available) + root.shadowPad
-        var maxColumnHeight = Math.max(0, hostH - margin * 2)
-        if (columnHeight > maxColumnHeight)
-            columnHeight = maxColumnHeight
-        var minY = margin
-        var maxY = Math.max(margin, hostH - margin - columnHeight)
-        var columnTop = Math.max(minY, Math.min(maxY, topBase + offsetY))
-
-        var cursorOffsetY = 0
         for (i = 0; i < count; ++i) {
             result.items[keys[i]] = {
-                "x": columnX + width - widths[i],
-                "y": columnTop + cursorOffsetY,
+                "x": result.columnX + width - widths[i],
+                "y": cursorY,
                 "width": widths[i],
                 "height": heights[i]
             }
-            cursorOffsetY += heights[i] + root.gap
+            cursorY += heights[i] + host.gap
+            totalHeight += heights[i]
         }
-        result.width = width
-        result.columnX = columnX
-        result.columnTop = columnTop
-        result.columnHeight = columnHeight
+        totalHeight += gapTotal
         result.totalHeight = totalHeight
         result.scrollable = totalHeight > available + 0.5
-        result.offsetMinX = minX - baseRightX
-        result.offsetMaxX = maxX - baseRightX
-        result.offsetMinY = minY - topBase
-        result.offsetMaxY = maxY - topBase
+        result.columnHeight = Math.min(totalHeight, available) + host.shadowPad
+        var maxColumnHeight = Math.max(0, viewportBottom - host.columnTop)
+        if (result.columnHeight > maxColumnHeight)
+            result.columnHeight = maxColumnHeight
         return result
     }
 
-    function beginColumnDrag(point) {
-        if (!root.hostWindow)
-            return
-        root.dragging = true
-        root.dragStartPointX = point.x
-        root.dragStartPointY = point.y
-        root.dragStartOffsetX = Number(root.hostWindow.sectionPopupOffsetX) || 0
-        root.dragStartOffsetY = Number(root.hostWindow.sectionPopupOffsetY) || 0
+    component SectionCard: ProtoCard {
+        id: popupCard
+        required property string sectionKey
+        property string titleText: ""
+        property string iconSource: ""
+        property var listPanel: null
+        property int selectionStart: 0
+        property int selectionEnd: 0
+        property string selectedText: ""
+        readonly property real contentImplicitWidth: popupContent.implicitWidth
+        readonly property real contentImplicitHeight: popupContent.implicitHeight
+
+        signal closeRequested()
+        signal contentMetricsChanged()
+
+        objectName: "sectionPopupCard_" + popupCard.sectionKey
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onPressed: function(event) {
+                event.accepted = true
+            }
+        }
+
+        Item {
+            id: popupHeader
+            objectName: "sectionPopupHeader_" + popupCard.sectionKey
+            x: Theme.space3
+            y: Theme.space1
+            width: parent.width - Theme.space3 - Theme.space1
+            height: Theme.space6
+
+            Image {
+                id: headerIcon
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.iconSize
+                height: Theme.iconSize
+                source: popupCard.iconSource
+                sourceSize.width: Theme.iconSize
+                sourceSize.height: Theme.iconSize
+                visible: false
+            }
+            MultiEffect {
+                anchors.fill: headerIcon
+                visible: popupCard.iconSource.length > 0
+                source: headerIcon
+                colorization: 1.0
+                colorizationColor: Theme.iconActive
+            }
+            Text {
+                objectName: "sectionPopupTitle_" + popupCard.sectionKey
+                anchors.left: headerIcon.right
+                anchors.leftMargin: Theme.space1
+                anchors.right: closeButton.left
+                anchors.rightMargin: Theme.space1
+                anchors.verticalCenter: parent.verticalCenter
+                text: popupCard.titleText
+                elide: Text.ElideRight
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                font.weight: Font.DemiBold
+            }
+            IconCell {
+                id: closeButton
+                objectName: "sectionPopupClose_" + popupCard.sectionKey
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconSource: "../shell/assets/titlebar_close.svg"
+                onClicked: popupCard.closeRequested()
+            }
+        }
+
+        Flickable {
+            id: sectionPopupScroll
+            objectName: "sectionPopupScroll_" + popupCard.sectionKey
+            x: Theme.space3
+            y: Theme.space1 + Theme.space6 + Theme.space1
+            width: parent.width - Theme.space3 * 2
+            height: parent.height - y - Theme.space3
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: popupContent.height
+            interactive: contentHeight > height
+
+            SectionContent {
+                id: popupContent
+                objectName: "sectionPopupContent_" + popupCard.sectionKey
+                x: 0
+                y: 0
+                width: sectionPopupScroll.width
+                section: popupCard.sectionKey
+                selectionStart: popupCard.selectionStart
+                selectionEnd: popupCard.selectionEnd
+                selectedText: popupCard.selectedText
+                listOps: popupCard.listPanel
+                onImplicitWidthChanged: popupCard.contentMetricsChanged()
+                onImplicitHeightChanged: popupCard.contentMetricsChanged()
+            }
+        }
     }
 
-    function dragColumn(point) {
-        if (!root.dragging || !root.hostWindow)
-            return
-        var layout = root.sectionLayout
-        var dx = point.x - root.dragStartPointX
-        var dy = point.y - root.dragStartPointY
-        var ox = root.dragStartOffsetX + dx
-        var oy = root.dragStartOffsetY + dy
-        ox = Math.max(layout.offsetMinX, Math.min(layout.offsetMaxX, ox))
-        oy = Math.max(layout.offsetMinY, Math.min(layout.offsetMaxY, oy))
-        root.hostWindow.setSectionPopupOffset(ox, oy)
+    Shortcut {
+        sequence: "Esc"
+        enabled: root.openSections.length > 0
+                 && root.visible
+                 && !(root.panel && root.panel.controlsPopupOpen)
+                 && !root.inlineSectionEditing
+                 && !MainWindow.inlineEditing
+                 && MainWindow.pieMenuState === "hidden"
+        onActivated: root.closeLastSection()
     }
 
-    function endColumnDrag() {
-        root.dragging = false
+    Connections {
+        target: MainWindow
+        function onModeChanged() {
+            if (!MainWindow.textEditMode)
+                root.clearOverlayImmediately()
+        }
+        function onSoftKeyboardChanged() {
+            if (!MainWindow.softKeyboardEnabled && root.isSectionOpen("symbol"))
+                root.closeSection("symbol")
+        }
+    }
+
+    Connections {
+        target: Theme
+        function onAnimationEnabledChanged() {
+            if (!Theme.animationEnabled)
+                root.settleAnimations()
+        }
+    }
+
+    // Preserve the legacy soft-keyboard popup semantics: a click outside the
+    // symbol card dismisses it and consumes that press.
+    MouseArea {
+        id: symbolBackdrop
+        anchors.fill: parent
+        z: 0
+        visible: root.isSectionOpen("symbol")
+        acceptedButtons: Qt.AllButtons
+        onPressed: function(mouse) {
+            root.closeSection("symbol")
+            mouse.accepted = true
+        }
     }
 
     Flickable {
@@ -188,9 +552,10 @@ Item {
         objectName: "sectionPopupColumn"
         x: root.sectionLayout.columnX
         y: root.sectionLayout.columnTop
+        z: 1
         width: root.sectionLayout.width + Theme.space2
         height: root.sectionLayout.columnHeight
-        visible: root.popupModel && root.popupModel.count > 0
+        visible: root.popupKeys.length > 0
         contentWidth: root.sectionLayout.width
         contentHeight: root.sectionLayout.totalHeight
         clip: root.sectionLayout.scrollable
@@ -199,28 +564,21 @@ Item {
         flickableDirection: Flickable.VerticalFlick
 
         Behavior on x {
-            enabled: Theme.animationEnabled && !root.dragging
-            NumberAnimation {
-                duration: Theme.motionNormal
-                easing.type: Easing.OutCubic
-            }
-        }
-        Behavior on y {
-            enabled: Theme.animationEnabled && !root.dragging
+            enabled: Theme.animationEnabled
             NumberAnimation {
                 duration: Theme.motionNormal
                 easing.type: Easing.OutCubic
             }
         }
         Behavior on width {
-            enabled: Theme.animationEnabled && !root.dragging
+            enabled: Theme.animationEnabled
             NumberAnimation {
                 duration: Theme.motionNormal
                 easing.type: Easing.OutCubic
             }
         }
         Behavior on height {
-            enabled: Theme.animationEnabled && !root.dragging
+            enabled: Theme.animationEnabled
             NumberAnimation {
                 duration: Theme.motionNormal
                 easing.type: Easing.OutCubic
@@ -229,67 +587,58 @@ Item {
 
         Repeater {
             id: popupRepeater
-            model: root.popupModel
+            model: popupModel
 
             delegate: Item {
                 id: popupRoot
+                required property int index
                 required property string sectionKey
-                required property bool closing
+                required property real originCX
+                required property real originCY
+                required property real originSize
 
                 objectName: "sectionPopup_" + popupRoot.sectionKey
                 readonly property var layoutItem: root.sectionLayout.items[popupRoot.sectionKey] || null
-                readonly property string iconSource: root.hostWindow
-                    ? root.hostWindow.sectionIconSource(popupRoot.sectionKey) : ""
-                property bool entered: false
                 property bool animated: false
                 property bool reportPending: false
+                property real appear: 0
+                property real layoutX: layoutItem ? layoutItem.x - root.sectionLayout.columnX : 0
+                property real layoutY: layoutItem ? layoutItem.y - root.sectionLayout.columnTop : 0
+                property real layoutWidth: layoutItem ? layoutItem.width : 348
+                property real layoutHeight: layoutItem ? layoutItem.height : 160
+                readonly property real slideOffset: root.sectionLayout.columnSide === "left"
+                    ? -(popupRoot.layoutWidth + root.hostMetrics.rightGap)
+                    : (popupRoot.layoutWidth + root.hostMetrics.rightGap)
 
                 visible: popupRoot.layoutItem !== null
-                readonly property real slideOffset: popupRoot.entered
-                    ? (popupRoot.closing ? Theme.space4 : 0) : Theme.space4
-                x: (popupRoot.layoutItem
-                    ? popupRoot.layoutItem.x - root.sectionLayout.columnX : 0)
-                   + popupRoot.slideOffset
-                y: popupRoot.layoutItem
-                   ? popupRoot.layoutItem.y - root.sectionLayout.columnTop
-                   : 0
-                width: popupRoot.layoutItem ? popupRoot.layoutItem.width : 348
-                height: popupRoot.layoutItem ? popupRoot.layoutItem.height : 160
-                opacity: popupRoot.entered ? (popupRoot.closing ? 0 : 1) : 0
+                x: popupRoot.layoutX + popupRoot.slideOffset * (1 - popupRoot.appear)
+                y: popupRoot.layoutY
+                width: popupRoot.layoutWidth
+                height: popupRoot.layoutHeight
+                scale: 1.0
 
-                Behavior on opacity {
-                    enabled: Theme.animationEnabled
-                    NumberAnimation {
-                        duration: popupRoot.closing
-                            ? Theme.motionFast : Theme.motionNormal
-                        easing.type: popupRoot.closing
-                            ? Easing.InCubic : Easing.OutCubic
-                    }
-                }
-                Behavior on x {
-                    enabled: Theme.animationEnabled && !root.dragging
-                    NumberAnimation {
-                        duration: popupRoot.closing
-                            ? Theme.motionFast : Theme.motionNormal
-                        easing.type: popupRoot.closing
-                            ? Easing.InCubic : Easing.OutCubic
-                    }
-                }
-                Behavior on y {
-                    enabled: Theme.animationEnabled && popupRoot.animated && !root.dragging
-                    NumberAnimation {
-                        duration: Theme.motionNormal
-                        easing.type: Easing.OutCubic
-                    }
-                }
-                Behavior on width {
+                Behavior on layoutX {
                     enabled: Theme.animationEnabled && popupRoot.animated
                     NumberAnimation {
                         duration: Theme.motionNormal
                         easing.type: Easing.OutCubic
                     }
                 }
-                Behavior on height {
+                Behavior on layoutY {
+                    enabled: Theme.animationEnabled && popupRoot.animated
+                    NumberAnimation {
+                        duration: Theme.motionNormal
+                        easing.type: Easing.OutCubic
+                    }
+                }
+                Behavior on layoutWidth {
+                    enabled: Theme.animationEnabled && popupRoot.animated
+                    NumberAnimation {
+                        duration: Theme.motionNormal
+                        easing.type: Easing.OutCubic
+                    }
+                }
+                Behavior on layoutHeight {
                     enabled: Theme.animationEnabled && popupRoot.animated
                     NumberAnimation {
                         duration: Theme.motionNormal
@@ -306,153 +655,166 @@ Item {
 
                 function flushMetrics() {
                     popupRoot.reportPending = false
-                    if (root.hostWindow)
-                        root.hostWindow.reportSectionMetrics(
-                            popupRoot.sectionKey,
-                            popupContent.implicitWidth,
-                            popupContent.implicitHeight
-                        )
+                    root.reportSectionMetrics(
+                        popupRoot.sectionKey,
+                        popupCard.contentImplicitWidth,
+                        popupCard.contentImplicitHeight
+                    )
                 }
 
-                onClosingChanged: {
-                    if (popupRoot.closing)
-                        closeTimer.restart()
-                    else
-                        closeTimer.stop()
+                function captureExitRect() {
+                    var columnOrigin = sectionColumn.mapToItem(root, 0, 0)
+                    return {
+                        "x": columnOrigin.x + popupRoot.layoutX - sectionColumn.contentX,
+                        "y": columnOrigin.y + popupRoot.layoutY - sectionColumn.contentY,
+                        "layoutX": columnOrigin.x + popupRoot.layoutX - sectionColumn.contentX,
+                        "layoutY": columnOrigin.y + popupRoot.layoutY - sectionColumn.contentY,
+                        "width": popupRoot.width,
+                        "height": popupRoot.height,
+                        "appear": popupRoot.appear
+                    }
+                }
+
+                Connections {
+                    target: Theme
+                    function onAnimationEnabledChanged() {
+                        if (!Theme.animationEnabled) {
+                            openAnim.stop()
+                            popupRoot.appear = 1
+                        }
+                    }
+                }
+
+                NumberAnimation {
+                    id: openAnim
+                    target: popupRoot
+                    property: "appear"
+                    from: 0
+                    to: 1
+                    duration: Theme.animationEnabled ? Theme.motionNormal : 0
+                    easing.type: Easing.OutCubic
                 }
 
                 Component.onCompleted: {
+                    root.sectionCards[popupRoot.sectionKey] = popupRoot
                     popupRoot.reportMetrics()
-                    popupRoot.entered = true
+                    if (!Theme.animationEnabled) {
+                        popupRoot.appear = 1
+                    } else {
+                        popupRoot.appear = 0
+                        openAnim.restart()
+                    }
                     Qt.callLater(function() {
                         popupRoot.animated = true
                     })
                 }
 
-                Timer {
-                    id: closeTimer
-                    interval: Theme.animationEnabled ? Theme.motionFast + 48 : 0
-                    onTriggered: {
-                        if (root.hostWindow)
-                            root.hostWindow.removeClosedSection(popupRoot.sectionKey)
-                    }
+                Component.onDestruction: {
+                    if (root.sectionCards[popupRoot.sectionKey] === popupRoot)
+                        delete root.sectionCards[popupRoot.sectionKey]
                 }
 
-                ProtoCard {
+                SectionCard {
                     id: popupCard
-                    objectName: "sectionPopupCard_" + popupRoot.sectionKey
                     anchors.fill: parent
-
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.AllButtons
-                        onPressed: function(event) {
-                            event.accepted = true
-                        }
-                    }
-
-                    Item {
-                        id: popupHeader
-                        objectName: "sectionPopupHeader_" + popupRoot.sectionKey
-                        x: Theme.space3
-                        y: Theme.space1
-                        width: parent.width - Theme.space3 - Theme.space1
-                        height: Theme.space6
-
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton
-                            preventStealing: true
-                            cursorShape: Qt.SizeAllCursor
-                            onPressed: function(mouse) {
-                                var p = mapToItem(root, mouse.x, mouse.y)
-                                root.beginColumnDrag(p)
-                                mouse.accepted = true
-                            }
-                            onPositionChanged: function(mouse) {
-                                if (!pressed)
-                                    return
-                                root.dragColumn(mapToItem(root, mouse.x, mouse.y))
-                            }
-                            onReleased: root.endColumnDrag()
-                            onCanceled: root.endColumnDrag()
-                        }
-
-                        Image {
-                            id: headerIcon
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Theme.iconSize
-                            height: Theme.iconSize
-                            source: popupRoot.iconSource
-                            sourceSize.width: Theme.iconSize
-                            sourceSize.height: Theme.iconSize
-                            visible: false
-                        }
-                        MultiEffect {
-                            anchors.fill: headerIcon
-                            visible: popupRoot.iconSource.length > 0
-                            source: headerIcon
-                            colorization: 1.0
-                            colorizationColor: Theme.iconActive
-                        }
-                        Text {
-                            objectName: "sectionPopupTitle_" + popupRoot.sectionKey
-                            anchors.left: headerIcon.right
-                            anchors.leftMargin: Theme.space1
-                            anchors.right: closeButton.left
-                            anchors.rightMargin: Theme.space1
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.hostWindow ? root.hostWindow.sectionTitle(popupRoot.sectionKey) : ""
-                            elide: Text.ElideRight
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            font.weight: Font.DemiBold
-                        }
-                        IconCell {
-                            id: closeButton
-                            objectName: "sectionPopupClose_" + popupRoot.sectionKey
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            iconSource: "../shell/assets/titlebar_close.svg"
-                            onClicked: {
-                                if (root.hostWindow)
-                                    root.hostWindow.closeSection(popupRoot.sectionKey)
-                            }
-                        }
-                    }
-
-                    Flickable {
-                        id: sectionPopupScroll
-                        objectName: "sectionPopupScroll_" + popupRoot.sectionKey
-                        x: Theme.space3
-                        y: Theme.space1 + Theme.space6 + Theme.space1
-                        width: parent.width - Theme.space3 * 2
-                        height: parent.height - y - Theme.space3
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        contentWidth: width
-                        contentHeight: popupContent.height
-                        interactive: contentHeight > height
-
-                        SectionContent {
-                            id: popupContent
-                            objectName: "sectionPopupContent_" + popupRoot.sectionKey
-                            x: 0
-                            y: 0
-                            width: sectionPopupScroll.width
-                            section: popupRoot.sectionKey
-                            selectionStart: root.selectionStart
-                            selectionEnd: root.selectionEnd
-                            selectedText: root.selectedText
-                            listOps: root.listOps
-                            onImplicitWidthChanged: popupRoot.reportMetrics()
-                            onImplicitHeightChanged: popupRoot.reportMetrics()
-                        }
-                    }
+                    sectionKey: popupRoot.sectionKey
+                    titleText: root.sectionTitle(popupRoot.sectionKey)
+                    iconSource: root.sectionIconSource(popupRoot.sectionKey)
+                    listPanel: root.textListPanelRef
+                    selectionStart: root.textListPanelRef
+                                    ? root.textListPanelRef.selectionStart : 0
+                    selectionEnd: root.textListPanelRef
+                                  ? root.textListPanelRef.selectionEnd : 0
+                    selectedText: root.textListPanelRef
+                                  ? root.textListPanelRef.selectedText : ""
+                    onCloseRequested: root.closeSection(popupRoot.sectionKey)
+                    onContentMetricsChanged: popupRoot.reportMetrics()
                 }
             }
         }
+    }
+
+    Item {
+        id: exitLayer
+        objectName: "sectionPopupExitLayer"
+        anchors.fill: parent
+        z: 2
+
+        Repeater {
+            id: exitRepeater
+            model: exitModel
+
+            delegate: Item {
+                id: exitRoot
+                required property int index
+                required property string sectionKey
+                required property real layoutX
+                required property real layoutY
+                required property real startX
+                required property real startY
+                required property real startWidth
+                required property real startHeight
+                required property real startAppear
+
+                objectName: "sectionPopup_" + exitRoot.sectionKey
+                enabled: false
+                visible: true
+                property real appear: exitRoot.startAppear
+                readonly property real slideOffset: root.sectionLayout.columnSide === "left"
+                    ? -(exitRoot.startWidth + root.hostMetrics.rightGap)
+                    : (exitRoot.startWidth + root.hostMetrics.rightGap)
+                x: exitRoot.layoutX + exitRoot.slideOffset * (1 - exitRoot.appear)
+                y: exitRoot.layoutY
+                width: exitRoot.startWidth
+                height: exitRoot.startHeight
+                scale: 1.0
+
+                NumberAnimation {
+                    id: exitCloseAnim
+                    target: exitRoot
+                    property: "appear"
+                    from: exitRoot.startAppear
+                    to: 0
+                    duration: Theme.animationEnabled ? Theme.motionFast : 0
+                    easing.type: Easing.InCubic
+                    onFinished: root.removeExit(exitRoot.sectionKey)
+                }
+
+                Component.onCompleted: {
+                    if (!Theme.animationEnabled) {
+                        Qt.callLater(function() {
+                            root.removeExit(exitRoot.sectionKey)
+                        })
+                    } else {
+                        exitCloseAnim.restart()
+                    }
+                }
+
+                SectionCard {
+                    anchors.fill: parent
+                    sectionKey: exitRoot.sectionKey
+                    titleText: root.sectionTitle(exitRoot.sectionKey)
+                    iconSource: root.sectionIconSource(exitRoot.sectionKey)
+                    listPanel: root.textListPanelRef
+                    selectionStart: root.textListPanelRef
+                                    ? root.textListPanelRef.selectionStart : 0
+                    selectionEnd: root.textListPanelRef
+                                  ? root.textListPanelRef.selectionEnd : 0
+                    selectedText: root.textListPanelRef
+                                  ? root.textListPanelRef.selectedText : ""
+                }
+            }
+        }
+    }
+
+    // Expose the active text list panel for SectionContent bindings.
+    property var textListPanelRef: root.panel ? root.panel.textListPanel : null
+
+    ListModel {
+        id: popupModel
+    }
+
+    ListModel {
+        id: exitModel
     }
 }

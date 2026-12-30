@@ -1,24 +1,71 @@
+pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import Ballons.Theme 1.0
+import Ballons.Shell 1.0
 import "../typing_prototype"
 
-// Formal main-window right panel body using the confirmed typing prototype:
-// a fixed global-format card on top and the page text-list card below.
+// Formal text-mode right panel: two stacked cards (format + text list) using
+// the typing-prototype components, keeping every upstream panel field in the
+// fixed control block while long-tail sections open in floating cards.
 Item {
     id: root
 
-    objectName: "textPanelSkeleton"
+    objectName: "typingPanel"
 
     property var hostWindow: null
+    property var openSections: []
+    readonly property int sidebarInset: Theme.space1 + Theme.spaceHalf
+    property alias formatCard: formatGroup
+    property alias textListPanel: textList
+    property alias controlsPopupOpen: fixedControls.popupOpen
+    property alias sectionStrip: sectionStrip
 
-    readonly property var formatGroupItem: formatGroup
-    readonly property var textListPanel: textList
-    readonly property bool fixedControlsPopupOpen: fixedControls.popupOpen
+    readonly property Item windowActiveFocusItem: Window.activeFocusItem
+    onWindowActiveFocusItemChanged: root.maybeCloseSymbolKeyboard()
+
+    function sectionAnchorItem(key) {
+        return sectionStrip ? sectionStrip.buttonItem(key) : null
+    }
+
+    function focusInsideSectionPopup(item) {
+        var node = item
+        while (node) {
+            if (String(node.objectName || "").indexOf("sectionPopupContent_") === 0)
+                return true
+            node = node.parent ? node.parent : null
+        }
+        return false
+    }
+
+    function maybeCloseSymbolKeyboard() {
+        if (!MainWindow.softKeyboardEnabled || !root.visible || !root.hostWindow)
+            return
+        if (!root.hostWindow.isSectionOpen("symbol"))
+            return
+        var se = textList.sourceEditor
+        var te = textList.translationEditor
+        if ((se && se.activeFocus) || (te && te.activeFocus))
+            return
+        if (root.focusInsideSectionPopup(Window.activeFocusItem))
+            return
+        root.hostWindow.toggleSection("symbol")
+    }
+
+    Connections {
+        target: MainWindow
+        function onSoftKeyboardChanged() {
+            if (!MainWindow.softKeyboardEnabled
+                    && root.hostWindow
+                    && root.hostWindow.isSectionOpen("symbol"))
+                root.hostWindow.toggleSection("symbol")
+        }
+    }
 
     Item {
         id: sidebarContent
         anchors.fill: parent
-        anchors.margins: Theme.space1
+        anchors.margins: root.sidebarInset
 
         ProtoCard {
             id: formatGroup
@@ -57,7 +104,7 @@ Item {
                     id: sectionStrip
                     objectName: "sectionStrip"
                     width: parent.width
-                    openSections: root.hostWindow ? root.hostWindow.openSections : []
+                    openSections: root.openSections
                     onSectionClicked: function(key) {
                         if (root.hostWindow)
                             root.hostWindow.toggleSection(key)

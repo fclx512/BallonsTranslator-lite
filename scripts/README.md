@@ -19,23 +19,23 @@ pytest（未安装时自动跳过）。上游巡检只提醒不阻断。pytest �
 | `scripts/verify.py` | 一键门禁入口：语法 → i18n 调用形状 → 文档 → 配置字段 → 原生控件 → Qt 导入 → 快捷键登记 → 审计 → 展示台 → 上游巡检 → i18n → 动画节奏 → 动画光标（按改动触发）→ qm（按改动触发）→ 冒烟（`--smoke` 或启动链改动）；`--all` 全量语法，`--full` 追加 ruff+pytest |
 | `scripts/test_config_sandbox.py` | 测试配置隔离：pytest 收集前与启动冒烟共用临时配置目录，audit hook 拒绝真实 config 目录写入/替换/删除；非独立入口，由 `tests/conftest.py` 与 `tests/test_startup_imports.py` 启用 |
 | `scripts/check_syntax.py` | 语法检查（编译 + 混合缩进 + UTF-8 BOM） |
-| `scripts/check_i18n_syntax.py` | 检查 `self.tr()` 首参 f-string/运行时拼接、`QCoreApplication.translate()` 前两参非字面量；豁免登记在脚本 `ALLOWED_DYNAMIC` |
+| `scripts/check_i18n_syntax.py` | 检查 `self.tr()` 首参 f-string/运行时拼接/相邻字面量隐式拼接、`QCoreApplication.translate()` 前两参非字面量；跳过 suspended 文件，豁免登记在脚本 `ALLOWED_DYNAMIC` |
 | `scripts/check_widget_usage.py` | 阻止 `ui/` 新增原生 `QComboBox`/`QSpinBox`/`QLineEdit`/`QTextEdit`；存量按文件计数只许降 |
 | `scripts/check_qt_imports.py` | 应用代码统一走 `qtpy`，阻止直接导入 PyQt/PySide（唯一豁免：`ui/framelesswindow/win32_utils.py` 的 PySide6 条件分支） |
 | `scripts/check_shortcut_registry.py` | 快捷键三表/`_install_shortcuts()` 注册一致；`ui/` 无新增 `setShortcut()`（存量按文件计数只许降） |
-| `scripts/check_docs.py` | 校验 `AGENTS.md` 与 `docs/` 活文档路径/符号引用、行号引用、相对链接、`docs/项目概述.md` 文档索引完整、scripts/README 表格登记齐全；跳过 gitignore 运行时路径与 `经验教训.md` |
+| `scripts/check_docs.py` | 校验 `AGENTS.md`、`docs/` 与 `scripts/README.md`/`scripts/probes/README.md` 的路径引用（支持点分形式）、符号引用、行号引用、相对链接、`docs/项目概述.md` 文档索引完整、scripts/README 表格登记齐全；跳过 `tmp/` 等运行时路径与 `经验教训.md` |
 | `scripts/check_audit.py` | 审计登记表契约：deprecated 残留引用 / suspended 被主 UI import / dormant_symbols 未接线；未登记删除只告警不阻断 |
 | `scripts/check_showcase.py` | `ui/custom_widget` 导出必须在 `scripts/style_showcase.py` 展示或 `EXCLUDED` 登记（纯 AST） |
 | `scripts/check_upstream_drift.py` | 上游富文本/效果/工程写入契约漂移巡检（纯 AST，只报相对基线新变化；上游不存在自动跳过；`--update-baseline` 重算，`--print` 打印契约面） |
 | `scripts/check_cuda_env.py` | CUDA 索引存活 + 指定解释器 torch/onnxruntime 只读体检（不安装） |
 | `scripts/install_cuda_bundle.py` | 检查配套 Windows Python 的 GPU 档位与 Torch/ONNXRuntime 状态；默认只读，仅显式 `--install` 联网更换 bundle 组件 |
 | `scripts/check_bundle.py` | 离线核对发行目录源码兼容契约、Python/profile、distributions 与模型文件；可选写 `runtime-manifest.json`。静态通过不代替真实推理验收 |
-| `scripts/i18n_check.py` | i18n 审计（硬编码中文、缺失/多余 .ts 条目）；发版前 `--ci` |
+| `scripts/i18n_check.py` | i18n 审计（硬编码中文、缺失/多余 .ts 条目；含占位符与转义）；发版前 `--ci` |
 | `scripts/check_anim_rhythm.py` | 演示动画有效时间轴不变量（与渲染同源 `scripts/anim_kit.py::resolve_timeline`）；含 README 场景 `CursorPlan` 帧序 |
 | `scripts/check_anim_cursor.py` | README 场景落点==真实几何、覆盖层每帧置顶、光标不被手绘弹层裁剪/调暗；需 QApplication，不可用时跳过 |
 | `scripts/qm_compile.py` | 编译 `.ts` → `.qm` |
-| `scripts/ts_auto_fill.py` | 同步 `self.tr()` 调用与 `.ts`；`--apply` 后重编 `.qm` |
-| `scripts/i18n_common.py` | i18n_check / ts_auto_fill 共用提取逻辑与白名单（非入口） |
+| `scripts/ts_auto_fill.py` | 同步 `self.tr()` 调用与 `.ts`（含 `{}` 占位符条目）；`--apply` 后重编 `.qm` |
+| `scripts/i18n_common.py` | i18n_check / ts_auto_fill 共用提取逻辑（含占位符与转义解码）与白名单（非入口） |
 
 ### verify.py 用法
 

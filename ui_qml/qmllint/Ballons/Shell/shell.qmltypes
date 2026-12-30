@@ -712,6 +712,11 @@ Module {
             Parameter { name: "arg1"; type: "QString" }
         }
         Method {
+            name: "moveStylePreset"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
             name: "deleteStylePreset"
             Parameter { name: "arg0"; type: "int" }
         }
@@ -777,6 +782,29 @@ Module {
             Parameter { name: "arg0"; type: "int" }
             Parameter { name: "arg1"; type: "int" }
             Parameter { name: "arg2"; type: "QString" }
+        }
+        Method {
+            name: "setBlockEditPreview"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "clearBlockEditPreview"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "inlineEditPlainText"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "inlineEditLayoutJson"
+            type: "QString"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "setCanvasRenderScale"
+            Parameter { name: "arg0"; type: "double" }
         }
         Method {
             name: "endTextEdit"

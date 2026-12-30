@@ -19,14 +19,14 @@ from ui_qml.rich_text_edit import (  # noqa: E402
 class RichTextEditTest(unittest.TestCase):
     def test_insert_inside_span_keeps_span(self):
         html = '<span style="font-weight:700">Hello</span> world'
-        out = update_rich_text_for_edit(html, "Hello world", "Hello brave world")
+        out = update_rich_text_for_edit(html, "Hello brave world", "Hello world")
         self.assertIsNotNone(out)
         self.assertIn('font-weight:700">Hello</span> brave', out)
         self.assertEqual(plain_text_from_html(out), "Hello brave world")
 
     def test_insert_at_span_end_inherits_left_span(self):
         html = '<p style="font-weight:700;">A12B</p>'
-        out = update_rich_text_for_edit(html, "A12B", "AX12B")
+        out = update_rich_text_for_edit(html, "AX12B", "A12B")
         self.assertIsNotNone(out)
         self.assertIn("AX12B", out)
         self.assertIn("font-weight:700", out)
@@ -34,30 +34,30 @@ class RichTextEditTest(unittest.TestCase):
 
     def test_delete_leaves_untouched_styles(self):
         html = '<p>foo<span style="color:#ff0000">bar</span></p>'
-        out = update_rich_text_for_edit(html, "foobar", "fooba")
+        out = update_rich_text_for_edit(html, "fooba", "foobar")
         self.assertIsNotNone(out)
         self.assertIn('color:#ff0000">ba</span>', out)
         self.assertEqual(plain_text_from_html(out), "fooba")
 
     def test_br_edits(self):
         html = "a<br />b"
-        inserted = update_rich_text_for_edit(html, "a\nb", "a\nbc")
+        inserted = update_rich_text_for_edit(html, "a\nbc", "a\nb")
         self.assertIsNotNone(inserted)
         self.assertEqual(plain_text_from_html(inserted), "a\nbc")
-        removed = update_rich_text_for_edit("a<br />b", "a\nb", "ab")
+        removed = update_rich_text_for_edit("a<br />b", "ab", "a\nb")
         self.assertIsNotNone(removed)
         self.assertEqual(removed, "ab")
 
     def test_ruby_reading_stays_invisible(self):
         html = "<ruby>漢字<rt>かんじ</rt></ruby>です"
-        out = update_rich_text_for_edit(html, "漢字です", "漢字です!")
+        out = update_rich_text_for_edit(html, "漢字です!", "漢字です")
         self.assertIsNotNone(out)
         self.assertIn("<rt>かんじ</rt>", out)
         self.assertEqual(plain_text_from_html(out), "漢字です!")
 
     def test_newline_insert_becomes_br(self):
         html = '<span style="color:#00ff00">ab</span>'
-        out = update_rich_text_for_edit(html, "ab", "a\nb")
+        out = update_rich_text_for_edit(html, "a\nb", "ab")
         self.assertIsNotNone(out)
         self.assertIn("<br", out)
         self.assertEqual(plain_text_from_html(out), "a\nb")
@@ -66,13 +66,13 @@ class RichTextEditTest(unittest.TestCase):
         html = "<p>foo</p><p>bar</p>"
         self.assertEqual(plain_text_from_html(html), "foo\nbar")
         self.assertIsNone(
-            update_rich_text_for_edit(html, "foo\nbar", "foobar")
+            update_rich_text_for_edit(html, "foobar", "foo\nbar")
         )
 
     def test_mismatched_plain_text_refuses_edit(self):
         html = '<p style="text-align:center">旧译文<ruby>漢字<rt>かんじ</rt></ruby></p>'
         self.assertIsNone(
-            update_rich_text_for_edit(html, "旧译文", "新译文")
+            update_rich_text_for_edit(html, "新译文", "旧译文")
         )
 
     def test_qt_exported_document_whitespace_is_not_content(self):
@@ -89,8 +89,8 @@ class RichTextEditTest(unittest.TestCase):
             plain_text_from_html(html), "Hello world\nSecond line"
         )
         out = update_rich_text_for_edit(
-            html, "Hello world\nSecond line",
-            "Hello brave world\nSecond line",
+            html, "Hello brave world\nSecond line",
+            "Hello world\nSecond line",
         )
         self.assertIsNotNone(out)
         self.assertIn("font-weight:700", out)

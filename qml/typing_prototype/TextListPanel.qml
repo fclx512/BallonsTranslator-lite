@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
-import "../shell/components"
 import "."
 
 Item {
@@ -153,11 +152,6 @@ Item {
         root.pendingFocusEnd = MainWindow.searchResultFocusEnd
         root.pendingFocusAttempts = 0
         root.applyPendingFocus()
-    }
-
-    function closeSoftKeyboard() {
-        if (root.hostWindow && root.hostWindow.isSectionOpen("symbol"))
-            root.hostWindow.toggleSection("symbol")
     }
 
     function syncSoftKeyboardFor(target) {
@@ -681,14 +675,15 @@ Item {
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: function(eventPoint) {
+                            var win = blockCard.Window.window
+                            if (!win)
+                                return
                             var p = sourceArea.mapToItem(
-                                root,
+                                win.contentItem,
                                 eventPoint.position.x,
                                 eventPoint.position.y
                             )
-                            textEditContextMenu.openAt(
-                                sourceArea, root, p.x, p.y
-                            )
+                            MainWindow.requestContextMenuAt(p.x, p.y)
                         }
                     }
                     onCursorPositionChanged: if (activeFocus) root.captureSelection(sourceArea)
@@ -777,14 +772,15 @@ Item {
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: function(eventPoint) {
+                            var win = blockCard.Window.window
+                            if (!win)
+                                return
                             var p = translationArea.mapToItem(
-                                root,
+                                win.contentItem,
                                 eventPoint.position.x,
                                 eventPoint.position.y
                             )
-                            textEditContextMenu.openAt(
-                                translationArea, root, p.x, p.y
-                            )
+                            MainWindow.requestContextMenuAt(p.x, p.y)
                         }
                     }
                     onCursorPositionChanged: if (activeFocus) root.captureSelection(translationArea)
@@ -846,10 +842,8 @@ Item {
             root.requestSearchResultFocus()
         }
         function onSoftKeyboardChanged() {
-            if (!MainWindow.softKeyboardEnabled) {
-                root.closeSoftKeyboard()
+            if (!MainWindow.softKeyboardEnabled)
                 return
-            }
             var se = root.sourceEditor
             var te = root.translationEditor
             if (se && se.activeFocus)
@@ -857,10 +851,6 @@ Item {
             else if (te && te.activeFocus)
                 root.syncSoftKeyboardFor("translation")
         }
-    }
-
-    EditorContextMenu {
-        id: textEditContextMenu
     }
 
     Component.onCompleted: {
