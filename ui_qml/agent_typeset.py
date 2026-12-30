@@ -2713,7 +2713,12 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
             _, base_path, _ = _base_image_path(ctx.project, page_name)
             base_image = _load_qimage(base_path)
             for block in text_summaries:
-                region = _crop_region(block["xyxy"], width, height, 0)
+                try:
+                    region = _crop_region(block["xyxy"], width, height, 0)
+                except ValueError:
+                    # Out-of-page blocks are already flagged as out_of_bounds
+                    # above; there is no base-image region to sample.
+                    continue
                 rx1, ry1, rx2, ry2 = region
                 if rx2 - rx1 < 2 or ry2 - ry1 < 2:
                     continue
