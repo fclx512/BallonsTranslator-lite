@@ -120,47 +120,11 @@ ApplicationWindow {
 
     function rebuildRows() {
         styleRows.clear()
-        var styles = MainWindow.globalStyles
-        if (styles.length > 0) {
-            styleRows.append({
-                "rowType": "section",
-                "rowKey": "section:global",
-                "styleName": qsTranslate("StyleTreeWidget", "Global Style Library"),
-                "summary": "",
-                "styleCount": styles.length,
-                "globalIndex": 0,
-                "baseIndex": -1,
-                "variantKey": "",
-                "signature": "",
-                "tag": "",
-                "expanded": false,
-                "hasVariants": false,
-                "fgColor": "",
-                "strokeColor": "",
-                "hasStroke": false
-            })
-            for (var i = 0; i < styles.length; i++) {
-                var style = styles[i]
-                styleRows.append({
-                    "rowType": "global",
-                    "rowKey": "global:" + String(style.name || ""),
-                    "globalIndex": i,
-                    "baseIndex": -1,
-                    "variantKey": "",
-                    "signature": "",
-                    "styleName": String(style.name || ""),
-                    "summary": String(style.summary || ""),
-                    "styleCount": 0,
-                    "tag": qsTranslate("StyleTreeWidget", "Template"),
-                    "expanded": false,
-                    "hasVariants": false,
-                    "fgColor": String(style.textColor || "#000000"),
-                    "strokeColor": String(style.strokeColor || "#000000"),
-                    "hasStroke": Number(style.strokeWidth || 0) > 0
-                })
-            }
-        }
-        var nodes = window.styleTreeData.nodes || []
+        var nodes = (window.styleTreeData.nodes || []).slice()
+        nodes.sort(function(a, b) {
+            const countDiff = Number(b.count || 0) - Number(a.count || 0)
+            return countDiff !== 0 ? countDiff : Number(a.baseIndex) - Number(b.baseIndex)
+        })
         if (nodes.length > 0) {
             styleRows.append({
                 "rowType": "section",
@@ -269,6 +233,46 @@ ApplicationWindow {
                 "hasStroke": Number(entry.strokeWidth || 0) > 0
             })
         }
+        var styles = MainWindow.globalStyles
+        if (styles.length > 0) {
+            styleRows.append({
+                "rowType": "section",
+                "rowKey": "section:global",
+                "styleName": qsTranslate("StyleTreeWidget", "Global Style Library"),
+                "summary": "",
+                "styleCount": styles.length,
+                "globalIndex": 0,
+                "baseIndex": -1,
+                "variantKey": "",
+                "signature": "",
+                "tag": "",
+                "expanded": false,
+                "hasVariants": false,
+                "fgColor": "",
+                "strokeColor": "",
+                "hasStroke": false
+            })
+            for (var i = 0; i < styles.length; i++) {
+                var style = styles[i]
+                styleRows.append({
+                    "rowType": "global",
+                    "rowKey": "global:" + String(style.name || ""),
+                    "globalIndex": i,
+                    "baseIndex": -1,
+                    "variantKey": "",
+                    "signature": "",
+                    "styleName": String(style.name || ""),
+                    "summary": String(style.summary || ""),
+                    "styleCount": 0,
+                    "tag": qsTranslate("StyleTreeWidget", "Template"),
+                    "expanded": false,
+                    "hasVariants": false,
+                    "fgColor": String(style.textColor || "#000000"),
+                    "strokeColor": String(style.strokeColor || "#000000"),
+                    "hasStroke": Number(style.strokeWidth || 0) > 0
+                })
+            }
+        }
         var keep = window.selectedKey
         var target = -1
         for (var r = 0; r < styleRows.count; r++) {
@@ -286,10 +290,34 @@ ApplicationWindow {
                 }
             }
         }
+        if (target < 0)
+            target = preferredRowIndex()
         if (target >= 0)
             window.selectRow(target, true)
         else
             window.clearSelection()
+    }
+
+    function preferredRowIndex() {
+        var usedProject = -1
+        var anyProject = -1
+        var anyGlobal = -1
+        for (var r = 0; r < styleRows.count; r++) {
+            var row = styleRows.get(r)
+            if (row.rowType === "base" || row.rowType === "sig") {
+                if (anyProject < 0)
+                    anyProject = r
+                if (usedProject < 0 && Number(row.styleCount) > 0)
+                    usedProject = r
+            } else if (row.rowType === "global" && anyGlobal < 0) {
+                anyGlobal = r
+            }
+        }
+        if (usedProject >= 0)
+            return usedProject
+        if (anyProject >= 0)
+            return anyProject
+        return anyGlobal
     }
 
     function clearSelection() {
@@ -775,6 +803,7 @@ ApplicationWindow {
                 AppButton {
                     objectName: "fontStyleNewButton"
                     Layout.fillWidth: true
+                    variant: "ghost"
                     text: qsTranslate("FontStyleManager", "New Library Style")
                     tip: qsTranslate("FontStyleManager", "Create a new style in the global style library")
                     onClicked: {
@@ -790,6 +819,7 @@ ApplicationWindow {
                 AppButton {
                     objectName: "fontStyleCleanButton"
                     Layout.fillWidth: true
+                    variant: "ghost"
                     text: qsTranslate("FontStyleManager", "Clean Unused Styles")
                     tip: qsTranslate("FontStyleManager", "Delete project styles that no text block uses any more")
                     onClicked: window.requestCleanUnused()
