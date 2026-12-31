@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-22 21:35:49",
+  "generated": "2026-12-30 12:47:53",
   "upstream_root": "D:\\ruanjian\\BallonsTranslator\\ballontranslator",
   "diff": {
     "fields": {
@@ -36,10 +36,6 @@
           "font_weight.annotation": {
             "upstream": "FontWeight",
             "fork": "int"
-          },
-          "vertical_alignment.default": {
-            "upstream": "VerticalAlignment.Top",
-            "fork": "VerticalAlignment.Center"
           }
         }
       }

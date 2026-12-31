@@ -235,6 +235,14 @@ class BubbleAutolayoutTest(unittest.TestCase):
         measured.vertical = True
         self.assertAlmostEqual(source_font_size(measured), 18.0)
 
+        bubble = TextBlock(xyxy=[0, 0, 40, 200], translation="x")
+        bubble._detected_font_size = 26.0
+        bubble._source_font_size = 18.0
+        bubble.vertical = True
+        bubble.bubble_layout = True
+        bubble.bubble_shape = BubbleShape.rectangle((0, 0, 40, 200))
+        self.assertAlmostEqual(source_font_size(bubble), 26.0)
+
         # Region fallback: -1 plus one whole-region polygon is not a line box.
         region = TextBlock(xyxy=[0, 0, 90, 200], translation="x")
         region._detected_font_size = -1.0
@@ -255,7 +263,7 @@ class BubbleAutolayoutTest(unittest.TestCase):
         from utils.fontformat import FontFormat, VerticalAlignment
 
         self.assertEqual(
-            int(FontFormat().vertical_alignment), VerticalAlignment.Center
+            int(FontFormat().vertical_alignment), VerticalAlignment.Top
         )
         self.assertEqual(
             int(FontFormat(vertical_alignment=0).vertical_alignment),
@@ -269,7 +277,7 @@ class BubbleAutolayoutTest(unittest.TestCase):
         )
         self.assertEqual(
             int(FontFormat(vertical_alignment=7).vertical_alignment),
-            VerticalAlignment.Center,
+            VerticalAlignment.Top,
         )
 
 

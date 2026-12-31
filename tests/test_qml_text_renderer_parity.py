@@ -27,14 +27,20 @@ except Exception:  # pragma: no cover - legacy env has no PySide6
 
 if HAS_QML:
     from ui_qml.block_text_renderer import (
+        _FlowUnit,
         _GlyphAtom,
         _RunStyle,
+        _atom_horizontal_width,
+        _balanced_flow_breaks,
+        _effect_stack_for_block,
         _flow_bounds,
+        _flow_break_penalty,
         _font_key,
         _ligature_substitutes,
         _merge_ligature_atoms,
         _parse_rich_text,
         _style_feature_values,
+        block_edit_layout,
         block_effect_padding,
         block_flow_extent,
         flow_inset,
@@ -53,6 +59,7 @@ if HAS_QML:
         TextEffectStack,
         TextFillEffect,
         TexturePaint,
+        primary_stroke,
     )
 
 
@@ -217,6 +224,324 @@ class QmlRendererParityTest(unittest.TestCase):
         self.assertAlmostEqual(
             fallback.ink.center().x(), 50.0, delta=4.0
         )
+
+    def test_vertical_alignment_defaults_to_top(self):
+        rect = QRectF(0.0, 0.0, 100.0, 100.0)
+
+        def measure(alignment):
+            blk = _make_block(
+                "AB\nCD", size=20, rect=(100, 100), vertical=True
+            )
+            if alignment is None:
+                delattr(blk, "vertical_alignment")
+            else:
+                blk.vertical_alignment = alignment
+            return measure_block_layout(blk, rect, 20.0, flow_profile=None)
+
+        default = measure(None)
+        top = measure(0)
+        center = measure(1)
+        self.assertAlmostEqual(default.ink.top(), top.ink.top(), delta=0.5)
+        self.assertLess(default.ink.top(), center.ink.top() - 5.0)
+
+    # ── balanced flow breaking ───────────────────────────────────────────
+
+    def test_balanced_breaks_do_not_fill_first_line_or_column(self):
+        blk = _make_block("A" * 17, size=20, rect=(100, 100))
+        layout = block_edit_layout(blk, 100, 100)
+        bands = layout["bands"]
+        widths = [float(band["w"]) for band in bands]
+        self.assertGreaterEqual(len(widths), 3)
+        self.assertGreater(min(widths), 0.6 * max(widths))
+        self.assertLess(max(widths), 85.0)
+        measure = measure_block_layout(
+            blk,
+            QRectF(0.0, 0.0, 100.0, 100.0),
+            20.0,
+            flow_profile=None,
+        )
+        self.assertTrue(measure.fits)
+        image = QImage(100, 100, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        paint_block_text_image(image, blk)
+        alpha = _alpha(image)[..., 3]
+        ys, xs = np.nonzero(alpha > 0)
+        self.assertGreater(len(xs), 0)
+        self.assertAlmostEqual(float(xs.min()), measure.ink.left(), delta=2.0)
+        self.assertAlmostEqual(float(xs.max()) + 1.0, measure.ink.right(), delta=2.5)
+        self.assertAlmostEqual(float(ys.min()), measure.ink.top(), delta=2.0)
+        self.assertAlmostEqual(float(ys.max()) + 1.0, measure.ink.bottom(), delta=2.5)
+
+        vertical = _make_block("A" * 17, size=20, rect=(100, 100), vertical=True)
+        vertical_layout = block_edit_layout(vertical, 100, 100)
+        heights = [float(band["h"]) for band in vertical_layout["bands"]]
+        self.assertGreaterEqual(len(heights), 3)
+        self.assertGreater(min(heights), 0.65 * max(heights))
+        self.assertTrue(
+            measure_block_layout(
+                vertical,
+                QRectF(0.0, 0.0, 100.0, 100.0),
+                20.0,
+                flow_profile=None,
+            ).fits
+        )
+
+    def test_explicit_newlines_and_rich_paragraphs_force_breaks(self):
+        blk = _make_block("AB\nCD", rect=(200, 80))
+        layout = block_edit_layout(blk, 200, 80)
+        pieces = [
+            layout["text"][band["s"]:band["e"]]
+            for band in layout["bands"]
+        ]
+        self.assertEqual(pieces, ["AB", "CD"])
+
+        blank = _make_block("AB\n\nCD", rect=(200, 120))
+        layout = block_edit_layout(blank, 200, 120)
+        pieces = [
+            layout["text"][band["s"]:band["e"]]
+            for band in layout["bands"]
+        ]
+        self.assertEqual(pieces, ["AB", "", "CD"])
+
+        rich = _make_block(
+            "AB\nCD",
+            rich_text="<p>AB</p><p>CD</p>",
+            rect=(200, 80),
+        )
+        layout = block_edit_layout(rich, 200, 80)
+        pieces = [
+            layout["text"][band["s"]:band["e"]]
+            for band in layout["bands"]
+        ]
+        self.assertEqual(pieces, ["AB", "CD"])
+
+        vertical = _make_block("AB\nCD", rect=(80, 200), vertical=True)
+        layout = block_edit_layout(vertical, 80, 200)
+        pieces = [
+            layout["text"][band["s"]:band["e"]]
+            for band in layout["bands"]
+        ]
+        self.assertEqual(pieces, ["AB", "CD"])
+        self.assertGreater(layout["bands"][0]["x"], layout["bands"][1]["x"])
+
+    def test_flow_break_penalty_prioritizes_pauses_and_cjk_breaks(self):
+        self.assertEqual(_flow_break_penalty("Stop! ", "Now"), 0.0)
+        self.assertEqual(_flow_break_penalty("Stop, ", "now"), 20.0)
+        self.assertEqual(_flow_break_penalty("stop ", "and then"), 40.0)
+        self.assertEqual(_flow_break_penalty("walked ", "home"), 100.0)
+        self.assertEqual(_flow_break_penalty("the ", "book"), 300.0)
+        self.assertEqual(_flow_break_penalty("theory ", "book"), 100.0)
+        self.assertEqual(_flow_break_penalty("停。", "然后"), 0.0)
+        self.assertEqual(_flow_break_penalty("停，", "然后"), 20.0)
+        self.assertGreaterEqual(_flow_break_penalty("你好", "，世界"), 1000.0)
+        self.assertGreaterEqual(_flow_break_penalty("（", "你好"), 1000.0)
+        self.assertLess(
+            _flow_break_penalty("停。", "然后"),
+            _flow_break_penalty("停天", "然后"),
+        )
+        units = [
+            _FlowUnit(i + 1, 10.0, 0.0, True, i == 5, 0.0)
+            for i in range(6)
+        ]
+        breaks = _balanced_flow_breaks(units, [40.0, 40.0])
+        self.assertIsNotNone(breaks)
+        self.assertEqual(breaks.ends, [3, 6])
+
+    def test_breaks_keep_punctuation_and_brackets_off_edges(self):
+        glyph_w = _atom_horizontal_width(
+            _GlyphAtom("你", _RunStyle(family="DejaVu Sans", size=20.0)),
+            1.0,
+        )
+        cases = (
+            ("你好，世界", glyph_w * 2.5),
+            ("（你好）世界", glyph_w * 2.25),
+        )
+        for text, width in cases:
+            with self.subTest(text=text):
+                blk = _make_block(text, size=20, rect=(width, 120))
+                layout = block_edit_layout(blk, width, 120)
+                pieces = [
+                    layout["text"][band["s"]:band["e"]]
+                    for band in layout["bands"]
+                    if band["e"] > band["s"]
+                ]
+                self.assertGreaterEqual(len(pieces), 2)
+                for piece in pieces:
+                    self.assertNotIn(piece[0], "，。、！？；：）】」』")
+                    self.assertNotIn(piece[-1], "（【「『〔［｛([{")
+
+    def test_cjk_sentence_pause_wins_balanced_split(self):
+        glyph_w = _atom_horizontal_width(
+            _GlyphAtom("今", _RunStyle(family="DejaVu Sans", size=20.0)),
+            1.0,
+        )
+        width = glyph_w * 9.25
+        blk = _make_block(
+            "今天天气。我们一起去玩吧", size=20, rect=(width, 120)
+        )
+        layout = block_edit_layout(blk, width, 120)
+        bands = layout["bands"]
+        self.assertEqual(len(bands), 2)
+        first = layout["text"][bands[0]["s"]:bands[0]["e"]]
+        self.assertTrue(first.endswith("。"))
+        self.assertTrue(
+            layout["text"][bands[1]["s"]:bands[1]["e"]].startswith("我们")
+        )
+
+    def test_flow_profile_uses_contour_slots_without_overflow(self):
+        from ui_qml.block_format_bubble import (
+            BubbleBandProfile,
+            BubbleShape,
+        )
+        from ui_qml.typography_rules import TypographyRules
+
+        points = (
+            (0.15, 0.15), (0.85, 0.15), (0.85, 0.85), (0.15, 0.85),
+        )
+        shape = BubbleShape(
+            (0.0, 0.0, 1.0, 1.0),
+            tuple((x, y, x, y, x, y) for x, y in points),
+        )
+        profile = BubbleBandProfile(shape)
+        rules = TypographyRules(bubble_margin_ratio=0.05)
+        bounds = profile.bounds
+
+        horizontal = _make_block("A" * 15, size=20, rect=(240, 200))
+        rect = QRectF(0.0, 0.0, 240.0, 200.0)
+        with_profile = measure_block_layout(
+            horizontal, rect, 20.0, flow_profile=profile, rules=rules
+        )
+        plain = measure_block_layout(
+            horizontal, rect, 20.0, flow_profile=None, rules=rules
+        )
+        self.assertFalse(with_profile.flow_overflow)
+        self.assertTrue(with_profile.fits)
+        self.assertGreater(with_profile.height, plain.height)
+        self.assertGreaterEqual(
+            with_profile.ink.left(),
+            rect.left() + bounds.left() * rect.width() - 2.0,
+        )
+        self.assertLessEqual(
+            with_profile.ink.right(),
+            rect.left() + bounds.right() * rect.width() + 2.0,
+        )
+        self.assertGreaterEqual(
+            with_profile.ink.top(),
+            rect.top() + bounds.top() * rect.height() - 2.0,
+        )
+        self.assertLessEqual(
+            with_profile.ink.bottom(),
+            rect.top() + bounds.bottom() * rect.height() + 2.0,
+        )
+
+        vertical = _make_block(
+            "A" * 18, size=20, rect=(120, 240), vertical=True
+        )
+        v_rect = QRectF(0.0, 0.0, 120.0, 240.0)
+        v_profile = measure_block_layout(
+            vertical, v_rect, 20.0, flow_profile=profile, rules=rules
+        )
+        v_plain = measure_block_layout(
+            vertical, v_rect, 20.0, flow_profile=None, rules=rules
+        )
+        self.assertFalse(v_profile.flow_overflow)
+        self.assertTrue(v_profile.fits)
+        self.assertGreater(v_profile.width, v_plain.width)
+        self.assertGreaterEqual(
+            v_profile.ink.left(),
+            v_rect.left() + bounds.left() * v_rect.width() - 2.0,
+        )
+        self.assertLessEqual(
+            v_profile.ink.right(),
+            v_rect.left() + bounds.right() * v_rect.width() + 2.0,
+        )
+        self.assertGreaterEqual(
+            v_profile.ink.top(),
+            v_rect.top() + bounds.top() * v_rect.height() - 2.0,
+        )
+        self.assertLessEqual(
+            v_profile.ink.bottom(),
+            v_rect.top() + bounds.bottom() * v_rect.height() + 2.0,
+        )
+
+        # Top/Left aligns every row/column to one shared start edge while the
+        # longest one stays centered on the contour axis.
+        for alignment in (0, 1, 2):
+            blk = _make_block(
+                "AAAA\nAA\nA", size=20, rect=(240, 200), alignment=alignment
+            )
+            blk.bubble_shape = shape
+            blk.bubble_layout = True
+            bands = block_edit_layout(blk, 240.0, 200.0)["bands"]
+            self.assertEqual(len(bands), 3)
+            if alignment == 0:
+                edges = [band["x"] for band in bands]
+            elif alignment == 2:
+                edges = [band["x"] + band["w"] for band in bands]
+            else:
+                edges = [band["x"] + band["w"] / 2.0 for band in bands]
+            self.assertLess(max(edges) - min(edges), 0.75)
+
+        for vertical_alignment in (0, 1, 2):
+            blk = _make_block(
+                "AAAA\nAA\nA",
+                size=20,
+                rect=(240, 200),
+                vertical=True,
+                alignment=1,
+            )
+            blk.vertical_alignment = vertical_alignment
+            blk.bubble_shape = shape
+            blk.bubble_layout = True
+            bands = block_edit_layout(blk, 240.0, 200.0)["bands"]
+            self.assertEqual(len(bands), 3)
+            if vertical_alignment == 0:
+                edges = [band["y"] for band in bands]
+                longest = max(bands, key=lambda band: band["h"])
+                self.assertAlmostEqual(
+                    longest["y"] + longest["h"] / 2.0, 100.0, delta=1.0
+                )
+            elif vertical_alignment == 2:
+                edges = [band["y"] + band["h"] for band in bands]
+            else:
+                edges = [band["y"] + band["h"] / 2.0 for band in bands]
+            self.assertLess(max(edges) - min(edges), 0.75)
+
+    def test_quote_normalization_uses_fullwidth_corner_brackets(self) -> None:
+        # Half/curly brackets normalize to full-width 「」; vertical layout
+        # rotates/aligns them and the halfwidth option compacts them.
+        vertical = _make_block(
+            "“坐标”和｢佩加索斯｣和『旧友』", vertical=True, rect=(80, 240)
+        )
+        self.assertEqual(
+            block_edit_layout(vertical, 80.0, 240.0)["text"],
+            "「坐标」和「佩加索斯」和『旧友』",
+        )
+        horizontal = _make_block(
+            "“坐标”和\"测试\"", vertical=False, rect=(240, 80)
+        )
+        self.assertEqual(
+            block_edit_layout(horizontal, 240.0, 80.0)["text"],
+            "「坐标」和「测试」",
+        )
+        from ui_qml.typography_rules import TypographyRules
+
+        full = _make_block("「坐标」", size=24, vertical=True, rect=(80, 260))
+        raw_half = _make_block("｢坐标｣", size=24, vertical=True, rect=(80, 260))
+        rect = QRectF(0.0, 0.0, 80.0, 260.0)
+        compact = TypographyRules(halfwidth_jp_corner_brackets=True)
+        natural = TypographyRules(halfwidth_jp_corner_brackets=False)
+        compact_height = measure_block_layout(
+            full, rect, 24.0, flow_profile=None, rules=compact
+        ).height
+        normalized_height = measure_block_layout(
+            raw_half, rect, 24.0, flow_profile=None, rules=compact
+        ).height
+        natural_height = measure_block_layout(
+            full, rect, 24.0, flow_profile=None, rules=natural
+        ).height
+        self.assertAlmostEqual(compact_height, normalized_height, delta=0.05)
+        self.assertLess(compact_height, natural_height - 1.0)
 
     # ── item 5: layout-sourced overflow metrics ──────────────────────────
 
@@ -414,6 +739,74 @@ class QmlRendererParityTest(unittest.TestCase):
             )
         )
         self.assertGreater(int(border.max()), 0)
+
+    def test_legacy_auto_follow_stroke_color_is_resolved_before_paint(self):
+        from utils.config import pcfg
+        from utils.fontformat import FontFormat
+
+        ff = FontFormat()
+        ff.frgb = [0, 0, 0]
+        ff.stroke_color_custom = False
+        legacy_stack = TextEffectStack(
+            1.0,
+            (
+                StrokeEffect(
+                    width=0.3,
+                    paint=SolidPaint((0, 0, 0)),
+                    position="outside",
+                ),
+            ),
+        )
+        ff.text_effects = legacy_stack
+        blk = _make_block(
+            "H",
+            size=40,
+            rect=(100, 50),
+            effects=legacy_stack.effects,
+        )
+        blk.frgb = (0, 0, 0)
+        blk.font_format = ff
+        previous = pcfg.stroke_auto_follow
+        try:
+            pcfg.stroke_auto_follow = True
+            resolved = _effect_stack_for_block(blk, 40.0)
+            self.assertEqual(
+                tuple(primary_stroke(resolved).paint.color), (255, 255, 255)
+            )
+            self.assertEqual(
+                tuple(primary_stroke(legacy_stack).paint.color), (0, 0, 0)
+            )
+            padding = int(round(block_effect_padding(blk)))
+            image = QImage(
+                100 + padding * 2,
+                50 + padding * 2,
+                QImage.Format.Format_ARGB32_Premultiplied,
+            )
+            image.fill(Qt.GlobalColor.transparent)
+            paint_block_text_image(image, blk, padding=padding)
+            rgba = _alpha(image)
+            white_pixels = (
+                (rgba[..., 0] > 240)
+                & (rgba[..., 1] > 240)
+                & (rgba[..., 2] > 240)
+                & (rgba[..., 3] > 200)
+            )
+            self.assertGreater(int(white_pixels.sum()), 0)
+
+            ff.stroke_color_custom = True
+            custom = _effect_stack_for_block(blk, 40.0)
+            self.assertEqual(
+                tuple(primary_stroke(custom).paint.color), (0, 0, 0)
+            )
+
+            ff.stroke_color_custom = False
+            pcfg.stroke_auto_follow = False
+            disabled = _effect_stack_for_block(blk, 40.0)
+            self.assertEqual(
+                tuple(primary_stroke(disabled).paint.color), (0, 0, 0)
+            )
+        finally:
+            pcfg.stroke_auto_follow = previous
 
     # ── item 4: ligature parsing/features/tracking fallback ──────────────
 

@@ -51,17 +51,86 @@ def _plain_text(blk) -> str:
     return str(getattr(blk, "translation", "") or "")
 
 
+def authored_line_count(blk) -> int | None:
+    """Count explicit semantic lines when the text carries authored breaks.
+
+    A translation without newlines is intentionally left to natural wrapping.
+    Rich-text paragraph tags count only when the plain translation does not
+    already carry line breaks.
+    """
+    text = str(getattr(blk, "rich_text", "") or "")
+    if text:
+        text = re.sub(r"<br\s*/?>|</p\s*>", "\n", text, flags=re.IGNORECASE)
+        text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    translation = str(getattr(blk, "translation", "") or "")
+    if "\n" in translation or not text:
+        text = translation
+    if "\n" not in text:
+        return None
+    lines = [line for line in text.splitlines() if line.strip()]
+    return len(lines) if len(lines) >= 2 else None
+
+
+def layout_constraint(blk) -> tuple[QRectF, str]:
+    """Resolve the region an auto-layout fit must stay inside.
+
+    A Koharu bubble contour is the authoritative constraint: its frame is the
+    coordinate region and ``flow_profile_for_block`` supplies the per-band
+    usable spans.  Manually-created and legacy blocks without a contour keep
+    their own ``xyxy`` rectangle, preserving the existing rectangular layout
+    contract instead of inventing a synthetic bubble.
+    """
+    shape = getattr(blk, "bubble_shape", None)
+    if bool(getattr(blk, "bubble_layout", False)) and shape is not None:
+        frame = getattr(shape, "frame", None)
+        if frame is None and isinstance(shape, dict):
+            frame = shape.get("frame")
+        if isinstance(frame, (list, tuple)) and len(frame) >= 4:
+            try:
+                fx, fy, fw, fh = (float(value) for value in frame[:4])
+                if all(math.isfinite(value) for value in (fx, fy, fw, fh)):
+                    return (
+                        QRectF(fx, fy, max(1.0, fw), max(1.0, fh)),
+                        "bubble",
+                    )
+            except (TypeError, ValueError):
+                pass
+    xyxy = getattr(blk, "xyxy", (0.0, 0.0, 1.0, 1.0)) or (0.0, 0.0, 1.0, 1.0)
+    try:
+        x1, y1, x2, y2 = (float(value) for value in xyxy[:4])
+    except (TypeError, ValueError):
+        x1, y1, x2, y2 = 0.0, 0.0, 1.0, 1.0
+    return QRectF(x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1)), "box"
+
+
 class AutoLayoutFit:
     """One block's measured fit inside a rectangle or contour."""
 
-    def __init__(self, blk, rect: QRectF, profile, max_font_size=None) -> None:
+    def __init__(
+        self,
+        blk,
+        rect: QRectF,
+        profile,
+        max_font_size=None,
+        preferred_lines: int | None = None,
+    ) -> None:
         self.blk = blk
         self.rect = QRectF(rect)
+        self.preferred_lines = (
+            int(preferred_lines)
+            if preferred_lines is not None and int(preferred_lines) > 1
+            else None
+        )
+        # Measure against both the exact frame (used by overflow checks) and
+        # the integer texture size (used by painting); taking the smaller
+        # dimension keeps a fit valid in both when rounding goes either way.
+        raw_w = max(1.0, float(self.rect.width()))
+        raw_h = max(1.0, float(self.rect.height()))
         self.local_rect = QRectF(
             0.0,
             0.0,
-            max(1.0, float(round(self.rect.width()))),
-            max(1.0, float(round(self.rect.height()))),
+            max(1.0, min(raw_w, float(round(raw_w)))),
+            max(1.0, min(raw_h, float(round(raw_h)))),
         )
         self.profile = profile
         cap = _valid_source_size(max_font_size)
@@ -97,6 +166,13 @@ class AutoLayoutFit:
         if self._rendered_px(size) > float(cap) + 1e-6:
             return False
         return bool(self._measure(size, False).fits)
+
+    def _fits_preferred_at(self, size: float, cap: float) -> bool:
+        if not self._fits_at(size, cap):
+            return False
+        if self.preferred_lines is None:
+            return True
+        return self._measure(size, False).line_count <= self.preferred_lines
 
     def _grow_dialogue(self, start: float, maximum: float, cap_result):
         baseline = (start, self._rendered_px(start))
@@ -146,35 +222,41 @@ class AutoLayoutFit:
             if grow_to is not None:
                 grow_to = min(float(grow_to), self.max_font_size)
         minimum = min(_MIN_FONT_SIZE, cap)
-        if self._fits_at(cap, cap):
+        fits = self._fits_at
+        if self.preferred_lines is not None and self._fits_preferred_at(minimum, cap):
+            # Preserve the authored line/column count by shrinking first; fall
+            # back to natural extra wrapping only when even the minimum size
+            # cannot keep those breaks inside the band slots.
+            fits = self._fits_preferred_at
+        if fits(cap, cap):
             if grow_to is not None:
                 ink_result = self._measure(cap, True)
                 if ink_result.fits and self._rendered_px(cap) <= cap + 1e-6:
                     return self._grow_dialogue(cap, float(grow_to), ink_result)
             return cap, self._rendered_px(cap)
-        if not self._fits_at(minimum, cap):
+        if not fits(minimum, cap):
             return minimum, 0.0
         low, high = minimum, cap
         for _ in range(20):
             if high - low <= 0.05:
                 break
             mid = (low + high) * 0.5
-            if self._fits_at(mid, cap):
+            if fits(mid, cap):
                 low = mid
             else:
                 high = mid
         target = math.floor(low * 10.0 + 1e-9) / 10.0
         if target < minimum:
             target = minimum
-        if not self._fits_at(target, cap):
+        if not fits(target, cap):
             target = minimum
         for _ in range(10):
             nxt = round(target + 0.1, 1)
-            if nxt <= cap + 1e-9 and self._fits_at(nxt, cap):
+            if nxt <= cap + 1e-9 and fits(nxt, cap):
                 target = nxt
             else:
                 break
-        if not self._fits_at(target, cap):
+        if not fits(target, cap):
             return minimum, 0.0
         return target, self._rendered_px(target)
 

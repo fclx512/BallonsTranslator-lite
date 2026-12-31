@@ -456,6 +456,9 @@ def create_main_window_context(
         typesetting.halfwidthCornerBracketsChanged,
         typesetting.halfwidthHorizontalChanged,
         typesetting.bubbleMarginChanged,
+        # Legacy projects resolve their auto-follow stroke paint while
+        # painting, so toggling this switch must rebuild cached textures.
+        typesetting.strokeAutoFollowChanged,
     ):
         signal.connect(controller.onTextRenderConfigChanged)
     run_pipeline.cancelRequested.connect(_on_pipeline_cancel)

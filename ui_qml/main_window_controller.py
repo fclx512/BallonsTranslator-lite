@@ -1059,10 +1059,10 @@ class BlockRecord:
         try:
             return max(
                 0,
-                min(2, int(getattr(self._font_format, "vertical_alignment", 1))),
+                min(2, int(getattr(self._font_format, "vertical_alignment", 0))),
             )
         except (TypeError, ValueError):
-            return 1
+            return 0
 
     @vertical_alignment.setter
     def vertical_alignment(self, value) -> None:
@@ -1071,7 +1071,7 @@ class BlockRecord:
                 max(0, min(2, int(value)))
             )
         except (TypeError, ValueError):
-            self._font_format.vertical_alignment = VerticalAlignment.Center
+            self._font_format.vertical_alignment = VerticalAlignment.Top
 
     @property
     def ligature_common(self) -> str:
@@ -7901,7 +7901,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     @Property(int, notify=textPanelChanged)
     def selectedVerticalAlignment(self) -> int:
         fmt = self._active_format_target()
-        return int(fmt.vertical_alignment) if fmt is not None else 1
+        return int(fmt.vertical_alignment) if fmt is not None else 0
 
     @Slot(int)
     def setSelectedVerticalAlignment(self, alignment: int) -> None:
@@ -14984,7 +14984,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def _auto_layout_selected_blocks(self) -> bool:
         if not self._selected_blocks():
             return False
-        from .block_auto_layout import AutoLayoutFit, limit_dialogue_sizes
+        from .block_auto_layout import (
+            AutoLayoutFit,
+            authored_line_count,
+            layout_constraint,
+            limit_dialogue_sizes,
+        )
         from .block_text_renderer import flow_profile_for_block
 
         eligible: list[BlockRecord] = []
@@ -15009,23 +15014,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
         ]
         targets: list[QRectF] = []
         for blk in eligible:
-            if int(blk.alignment) != 1:
+            if blk.vertical and int(blk.alignment) != 1:
                 blk.alignment = 1
-            if blk.bubble_layout and blk.bubble_shape is not None:
-                fx, fy, fw, fh = blk.bubble_shape.frame
-                targets.append(
-                    QRectF(float(fx), float(fy), float(fw), float(fh))
-                )
-            else:
-                x1, y1, x2, y2 = [float(v) for v in blk.xyxy[:4]]
-                targets.append(
-                    QRectF(
-                        x1,
-                        y1,
-                        max(1.0, x2 - x1),
-                        max(1.0, y2 - y1),
-                    )
-                )
+            if blk.vertical and int(getattr(blk, "vertical_alignment", 0) or 0) != 0:
+                blk.vertical_alignment = 0
+            target, _constraint = layout_constraint(blk)
+            targets.append(target)
         auto_size = int(getattr(pcfg, "let_fntsize_flag", 0) or 0) == 0
         try:
             if auto_size:
@@ -15040,6 +15034,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                             target,
                             flow_profile_for_block(blk),
                             cap,
+                            preferred_lines=authored_line_count(blk),
                         )
                     )
                 if (

@@ -1166,11 +1166,10 @@ class FontFormat(Config):
     strikeout: bool = False
     italic: bool = False
     alignment: int = 0
-    # Along-column alignment for vertical text (upstream v1.5.22 field). The
-    # fork's flow layout treats Center as the historical behavior, so the field
-    # defaults to Center instead of upstream's Top; explicit Top/Bottom in a
-    # project still round-trips and drives ui/text_engine/layout.py.
-    vertical_alignment: VerticalAlignment = VerticalAlignment.Center
+    # Along-column alignment for vertical text (upstream v1.5.22 field).
+    # Defaults to Top like upstream so multi-column vertical blocks share a top
+    # edge; explicit Center/Bottom round-trips and drives ui/text_engine/layout.py.
+    vertical_alignment: VerticalAlignment = VerticalAlignment.Top
     vertical: bool = False
     standard_vertical_roman_alignment: bool = True
     font_weight: int = None
@@ -1392,10 +1391,10 @@ class FontFormat(Config):
             )
         except (TypeError, ValueError):
             LOGGER.warning(
-                'Ignoring invalid vertical alignment value (%r); using Center.',
+                'Ignoring invalid vertical alignment value (%r); using Top.',
                 self.vertical_alignment,
             )
-            self.vertical_alignment = VerticalAlignment.Center
+            self.vertical_alignment = VerticalAlignment.Top
         if not isinstance(self.standard_vertical_roman_alignment, bool):
             LOGGER.warning(
                 'Ignoring invalid standard vertical Roman alignment value '

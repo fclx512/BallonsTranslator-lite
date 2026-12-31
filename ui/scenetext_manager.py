@@ -85,11 +85,25 @@ def source_font_size(blk) -> Optional[float]:
     boxes.
     """
     source = getattr(blk, "_source_font_size", None)
-    if type(source) in (int, float) and 0 < source <= 1e7:
-        return float(source)
+    measured_source = (
+        float(source)
+        if type(source) in (int, float) and 0 < source <= 1e7
+        else None
+    )
     size = getattr(blk, "_detected_font_size", None)
-    if size is not None and size > 0:
-        return float(size)
+    measured_detected = float(size) if size is not None and size > 0 else None
+    # Koharu bubble contours use the line-box em estimate; its glyph-mask
+    # breadth is only about 0.8 em and would under-size bubble lettering.
+    if bool(getattr(blk, "bubble_layout", False)):
+        if measured_detected is not None:
+            return measured_detected
+        if measured_source is not None:
+            return measured_source
+    else:
+        if measured_source is not None:
+            return measured_source
+        if measured_detected is not None:
+            return measured_detected
     lines = getattr(blk, "lines", None) or []
     if len(lines) < 2:
         return None

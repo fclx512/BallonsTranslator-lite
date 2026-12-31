@@ -43,11 +43,13 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
+from statistics import median
 from typing import Iterable, Sequence
 from typing import TYPE_CHECKING
 
@@ -81,6 +83,8 @@ from utils.text_effects import (
     UnknownEffect,
     coerce_text_effect_stack,
     effect_paint_fallback_color,
+    primary_stroke,
+    with_primary_stroke,
 )
 
 from .block_format_bubble import (
@@ -398,11 +402,11 @@ def _block_alignment(blk) -> int:
 
 
 def _block_vertical_alignment(blk) -> int:
-    value = _typography_value(blk, "vertical_alignment", 1)
+    value = _typography_value(blk, "vertical_alignment", 0)
     try:
         return max(0, min(2, int(value)))
     except (TypeError, ValueError):
-        return 1
+        return 0
 
 
 def _block_standard_roman(blk) -> bool:
@@ -1517,6 +1521,55 @@ def _plain_paragraphs(text: str, base_style: _RunStyle) -> tuple[_Paragraph, ...
     return tuple(paragraphs)
 
 
+def _normalize_quote_text(
+    text: str, vertical: bool, ascii_quote_open: list[bool]
+) -> str:
+    """Normalize quotation marks to full-width Japanese corner brackets.
+
+    Keep ``「」``/``『』`` as full-width characters in both orientations so
+    vertical layout can rotate and align them and the project's
+    ``halfwidth_jp_corner_brackets`` option can compact them the same way as
+    manually typed brackets. Curly quotes, ASCII double quotes and raw
+    half-width ``｢｣`` are folded to the full-width forms before measure/paint.
+    """
+    del vertical
+    opening, closing = "「", "」"
+    result: list[str] = []
+    for char in text:
+        if char in "“‘｢":
+            result.append(opening)
+        elif char in "”’｣":
+            result.append(closing)
+        elif char in "「『":
+            result.append(char)
+        elif char in "」』":
+            result.append(char)
+        elif char in '"＂':
+            result.append(opening if ascii_quote_open[0] else closing)
+            ascii_quote_open[0] = not ascii_quote_open[0]
+        else:
+            result.append(char)
+    return "".join(result)
+
+
+def _normalize_paragraph_quotes(
+    paragraphs: Sequence[_Paragraph], vertical: bool
+) -> tuple[_Paragraph, ...]:
+    normalized: list[_Paragraph] = []
+    for para in paragraphs:
+        ascii_quote_open = [True]
+        runs = tuple(
+            _Run(
+                _normalize_quote_text(run.text, vertical, ascii_quote_open),
+                run.style,
+                run.offset,
+            )
+            for run in para.runs
+        )
+        normalized.append(replace(para, runs=runs))
+    return tuple(normalized)
+
+
 def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
@@ -1560,15 +1613,18 @@ def block_edit_plain_text(blk) -> str:
 
 
 def _paragraphs_for_block(blk, base_style: _RunStyle) -> tuple[_Paragraph, ...]:
+    vertical = bool(getattr(blk, "vertical", False))
     rich_text = str(getattr(blk, "rich_text", "") or "")
     if rich_text:
         parsed = _parse_rich_text(rich_text, base_style)
         if parsed is not None and _paragraphs_have_text(parsed):
-            return parsed
+            return _normalize_paragraph_quotes(parsed, vertical)
     translation = str(getattr(blk, "translation", "") or "")
     if not translation:
         return ()
-    return _plain_paragraphs(translation, base_style)
+    return _normalize_paragraph_quotes(
+        _plain_paragraphs(translation, base_style), vertical
+    )
 
 
 # ── Cached font metrics / glyph paths ──────────────────────────────────────
@@ -2514,6 +2570,546 @@ class _HLine:
     flow_right: float | None = None
 
 
+# ── Balanced flow breaking ─────────────────────────────────────────────────
+
+_SENTENCE_END = (
+    ".", "!", "?", "…", "‥", "‼", "⁇", "⁈", "⁉",
+    "。", "！", "？", "．",
+)
+_PAUSE = (
+    ",", ";", ":", "—", "–", "・",
+    "，", "、", "；", "：",
+)
+_CONJUNCTIONS = frozenset(
+    {
+        "and", "but", "or", "so", "because", "although", "while", "then",
+    }
+)
+_FUNCTION_WORDS = frozenset(
+    {
+        "a", "an", "the", "to", "of", "for", "in", "on", "at", "with", "from",
+    }
+)
+_LINE_START_FORBIDDEN = frozenset(
+    ")]}»›〉》」』】〕）］｝〙〛,.;:!?、。，．；：！？…‥‼⁇⁈⁉・"
+)
+_LINE_END_FORBIDDEN = frozenset("([{«‹〈《「『【〔（［｛〘〚")
+
+
+@dataclass(frozen=True)
+class _FlowUnit:
+    end: int
+    advance: float
+    trailing: float
+    breakable: bool
+    mandatory: bool
+    penalty: float
+
+
+@dataclass(frozen=True)
+class _FlowEntry:
+    para: _Paragraph
+    atom: object | None
+
+
+@dataclass(frozen=True)
+class _FlowBreaks:
+    ends: list[int]
+    used: list[float]
+    cost: float
+
+
+@dataclass(frozen=True)
+class _FlowPlan:
+    slots: list[tuple[float, float]]
+    axis: float
+    ends: list[int]
+    used: list[float]
+    anchor: float
+    anchor_overflow: bool
+    cost: float
+
+
+def _is_cjk_char(char: str) -> bool:
+    if not char:
+        return False
+    code = ord(char)
+    return (
+        0x3040 <= code <= 0x30FF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xF900 <= code <= 0xFAFF
+    )
+
+
+def _flow_break_penalty(before: str, after: str) -> float:
+    """Prefer sentence pauses and keep short English function words attached."""
+    raw_before, raw_after = before, after
+    before, after = before.rstrip(), after.lstrip()
+    if after and after[0] in _LINE_START_FORBIDDEN:
+        return 1000.0
+    if before and before[-1] in _LINE_END_FORBIDDEN:
+        return 1000.0
+    if before.endswith(_SENTENCE_END):
+        return 0.0
+    if before.endswith(_PAUSE):
+        return 20.0
+    first_word = re.match(r"[A-Za-z]*", after)[0].lower()
+    if first_word in _CONJUNCTIONS:
+        return 40.0
+    last_word = re.search(r"[A-Za-z]*$", before[-5:])
+    if last_word is not None and last_word[0].lower() in _FUNCTION_WORDS:
+        return 300.0
+    # A boundary without whitespace inside an English word is a last resort.
+    if (
+        raw_before
+        and raw_after
+        and not raw_before[-1].isspace()
+        and not raw_after[0].isspace()
+        and raw_before[-1].isascii()
+        and raw_before[-1].isalnum()
+        and raw_after[0].isascii()
+        and raw_after[0].isalnum()
+    ):
+        return 800.0
+    if before and after:
+        if before[-1].isdigit() and _is_cjk_char(after[0]):
+            return 260.0
+        if _is_cjk_char(before[-1]) and after[0].isdigit():
+            return 260.0
+        # Sentence punctuation inside a closing quote still ends a sentence.
+        if (
+            len(before) >= 2
+            and before[-1] in _LINE_START_FORBIDDEN
+            and before[-2] in _SENTENCE_END
+        ):
+            return 0.0
+    return 100.0
+
+
+def _atom_flow_text(atom: object) -> str:
+    return "".join(glyph.text for glyph in _glyph_atoms_in(atom))
+
+
+def _atom_is_blank(atom: object) -> bool:
+    return (
+        isinstance(atom, _GlyphAtom)
+        and atom.text.isspace()
+        and len(atom.text) == 1
+    )
+
+
+def _flow_boundary_breakable(
+    prev_atom: object,
+    prev_text: str,
+    next_atom: object,
+    next_text: str,
+    *,
+    horizontal: bool,
+) -> bool:
+    if _prevent_break(prev_atom, next_atom):
+        return False
+    # Trailing whitespace is excluded from line width; break after it.
+    if horizontal and _atom_is_blank(next_atom):
+        return False
+    stripped_next = next_text.lstrip()
+    if stripped_next and stripped_next[0] in _LINE_START_FORBIDDEN:
+        return False
+    stripped_prev = prev_text.rstrip()
+    if stripped_prev and stripped_prev[-1] in _LINE_END_FORBIDDEN:
+        return False
+    return True
+
+
+def _build_flow_units(
+    logical: Sequence[tuple[_Paragraph, tuple[object, ...]]],
+    advances: Sequence[Sequence[float]],
+    *,
+    horizontal: bool,
+) -> tuple[list[_FlowUnit], list[_FlowEntry]]:
+    units: list[_FlowUnit] = []
+    entries: list[_FlowEntry] = []
+    for (para, atoms), widths in zip(logical, advances):
+        if not atoms:
+            units.append(
+                _FlowUnit(len(units) + 1, 0.0, 0.0, True, True, 0.0)
+            )
+            entries.append(_FlowEntry(para, None))
+            continue
+        texts = [_atom_flow_text(atom) for atom in atoms]
+        full = "".join(texts)
+        position = 0
+        last_index = len(atoms) - 1
+        for index, atom in enumerate(atoms):
+            text = texts[index]
+            position_end = position + len(text)
+            advance = float(widths[index])
+            trailing = (
+                advance if horizontal and _atom_is_blank(atom) else 0.0
+            )
+            if index == last_index:
+                breakable = True
+                mandatory = True
+                penalty = 0.0
+            else:
+                breakable = _flow_boundary_breakable(
+                    atom,
+                    text,
+                    atoms[index + 1],
+                    texts[index + 1],
+                    horizontal=horizontal,
+                )
+                mandatory = False
+                penalty = (
+                    _flow_break_penalty(
+                        full[max(0, position_end - 64):position_end],
+                        full[position_end:position_end + 64],
+                    )
+                    if breakable
+                    else 0.0
+                )
+            units.append(
+                _FlowUnit(
+                    len(units) + 1,
+                    advance,
+                    trailing,
+                    breakable,
+                    mandatory,
+                    penalty,
+                )
+            )
+            entries.append(_FlowEntry(para, atom))
+            position = position_end
+    return units, entries
+
+
+def _balanced_flow_breaks(
+    units: Sequence[_FlowUnit], widths: Sequence[float]
+) -> _FlowBreaks | None:
+    """Choose legal breaks that fill every planned line, preserving paragraphs."""
+    size, count = len(units), len(widths)
+    if not count <= size <= 1024 or min(widths, default=0.0) < 1.0:
+        return None
+    required = sum(unit.advance - unit.trailing for unit in units)
+    if required > sum(widths) + 0.1 * count:
+        return None
+    infinity = float("inf")
+    costs = [infinity] * (size + 1)
+    costs[0] = 0.0
+    previous = [[-1] * (size + 1) for _ in range(count)]
+    prefix = [0.0]
+    for unit in units:
+        prefix.append(prefix[-1] + unit.advance)
+    mandatory = [
+        index for index, unit in enumerate(units, 1) if unit.mandatory
+    ]
+    widest_gap = max((unit.trailing for unit in units), default=0.0)
+    remaining = sum(widths)
+    for row, width in enumerate(widths):
+        width = float(width)
+        following = [infinity] * (size + 1)
+        remaining -= width
+        rows_left = count - row - 1
+        threshold = (
+            prefix[-1]
+            - remaining
+            - rows_left * (widest_gap + 0.1)
+            - 1e-7
+        )
+        earliest = bisect_left(prefix, threshold)
+        for start in range(size):
+            base_cost = costs[start]
+            if base_cost == infinity:
+                continue
+            next_break = bisect_right(mandatory, start)
+            last = size - rows_left
+            if next_break < len(mandatory):
+                last = min(last, mandatory[next_break])
+            if last < start + 1:
+                continue
+            begin = max(start + 1, earliest)
+            for end in range(begin, last + 1):
+                unit = units[end - 1]
+                visible = prefix[end] - prefix[start] - unit.trailing
+                if visible > width + 0.1:
+                    break
+                if not unit.breakable:
+                    continue
+                slack = (width - visible) / width
+                cost = (
+                    base_cost
+                    + slack * slack * 1000.0
+                    + unit.penalty
+                )
+                if end - start == 1 and size > 1 and count > 1:
+                    cost += 250.0
+                if cost < following[end]:
+                    following[end] = cost
+                    previous[row][end] = start
+        costs = following
+    if not math.isfinite(costs[size]):
+        return None
+    ends: list[int] = []
+    used: list[float] = []
+    end = size
+    for row in range(count - 1, -1, -1):
+        ends.append(units[end - 1].end)
+        start = int(previous[row][end])
+        if start < 0:
+            return None
+        used.append(prefix[end] - prefix[start] - units[end - 1].trailing)
+        end = start
+    if end != 0:
+        return None
+    return _FlowBreaks(
+        ends[::-1], used[::-1], float(costs[size]) / 1000.0
+    )
+
+
+def _flow_anchor(
+    slots: Sequence[tuple[float, float]],
+    axis: float,
+    used: Sequence[float],
+    vertical: bool,
+    alignment: int,
+) -> tuple[float, bool]:
+    """Return the common inline anchor and whether the block exceeds its slots."""
+    del vertical
+    if alignment == 1 or not used or not slots:
+        return axis, False
+    half = max(used, default=0.0) / 2.0
+    if alignment == 0:
+        low = slots[0][0]
+        high = min(
+            high_value - length
+            for (_low_value, high_value), length in zip(slots, used)
+        )
+        # Top/Left aligns every row/column to a common start edge while the
+        # longest one stays centered on the contour axis; shorter ones must
+        # still end inside their own band.
+        target = axis - half
+    else:
+        low = max(
+            low_value + length
+            for (low_value, _high_value), length in zip(slots, used)
+        )
+        high = slots[0][1]
+        target = axis + half
+    if low > high + 0.1:
+        return target, True
+    return max(low, min(target, high)), False
+
+
+def _rows_from_breaks(
+    entries: Sequence[_FlowEntry], ends: Sequence[int]
+) -> list[tuple[_Paragraph, tuple[object, ...]]]:
+    rows: list[tuple[_Paragraph, tuple[object, ...]]] = []
+    start = 0
+    for end in ends:
+        stop = max(start, min(len(entries), int(end)))
+        if start >= stop:
+            return []
+        para = entries[start].para
+        atoms = tuple(
+            entry.atom
+            for entry in entries[start:stop]
+            if entry.atom is not None
+        )
+        rows.append((para, atoms))
+        start = stop
+    return rows
+
+
+def _balanced_rows(
+    logical: Sequence[tuple[_Paragraph, tuple[object, ...]]],
+    advances: Sequence[Sequence[float]],
+    capacity: float,
+    *,
+    horizontal: bool,
+) -> list[tuple[_Paragraph, tuple[object, ...]]] | None:
+    """Balance one logical-line sequence with equal inline capacity."""
+    capacity = max(1.0, float(capacity))
+    units, entries = _build_flow_units(
+        logical, advances, horizontal=horizontal
+    )
+    if not units or len(units) > 1024:
+        return None
+    required = sum(unit.advance - unit.trailing for unit in units)
+    mandatory_count = sum(1 for unit in units if unit.mandatory)
+    count = max(
+        1,
+        mandatory_count,
+        int(math.ceil(max(0.0, required) / capacity)),
+    )
+    limit = len(units)
+    if count > limit:
+        count = limit
+    attempts = 0
+    while count <= limit and attempts < 128:
+        breaks = _balanced_flow_breaks(units, [capacity] * count)
+        if breaks is not None:
+            rows = _rows_from_breaks(entries, breaks.ends)
+            if rows:
+                return rows
+        count += 1
+        attempts += 1
+    return None
+
+
+def _greedy_rows(
+    logical: Sequence[tuple[_Paragraph, tuple[object, ...]]],
+    advances: Sequence[Sequence[float]],
+    capacity: float,
+    *,
+    horizontal: bool,
+) -> list[tuple[_Paragraph, tuple[object, ...]]]:
+    """Overflow fallback only: keeps every glyph when no balanced plan fits."""
+    capacity = max(1.0, float(capacity))
+    rows: list[tuple[_Paragraph, tuple[object, ...]]] = []
+    for (para, atoms), widths in zip(logical, advances):
+        if not atoms:
+            rows.append((para, ()))
+            continue
+        current: list[object] = []
+        current_width = 0.0
+        for atom, advance in zip(atoms, widths):
+            advance = float(advance)
+            is_space = horizontal and _atom_is_blank(atom)
+            if (
+                current
+                and current_width + advance > capacity + 1e-4
+                and not _prevent_break(current[-1], atom)
+            ):
+                rows.append((para, tuple(current)))
+                current = []
+                current_width = 0.0
+                if is_space:
+                    continue
+            current.append(atom)
+            current_width += advance
+        if current:
+            rows.append((para, tuple(current)))
+    return rows
+
+
+def _rank_flow_plans(
+    units: Sequence[_FlowUnit],
+    *,
+    bands_fn,
+    maximum: int,
+    inline_extent: float,
+    extent: float,
+    inset: float,
+    center_inline: float,
+    alignment: int,
+    vertical: bool,
+    step: float,
+    remaining: float,
+    required: float,
+    total: float,
+    use_offsets: bool = False,
+) -> list[_FlowPlan]:
+    plans: list[_FlowPlan] = []
+    mandatory = [unit.penalty for unit in units if unit.mandatory]
+    mandatory_count = len(mandatory)
+    optional = min(
+        (unit.penalty for unit in units if not unit.mandatory),
+        default=0.0,
+    )
+    best = float("inf")
+    first = max(1, mandatory_count)
+    last = min(maximum, len(units))
+    if last < first:
+        return plans
+    for count in range(first, last + 1):
+        break_cost = (
+            sum(mandatory) + (count - mandatory_count) * optional
+        ) / 1000.0
+        if break_cost >= best:
+            break
+        if (inline_extent - 2.0 * inset + 0.1) * count < required:
+            continue
+        slots, axis = bands_fn(count, 0.0)
+        offsets = [0.0]
+        if use_offsets and alignment != 1 and remaining > 0.5:
+            lengths = [high - low for low, high in slots]
+            tight = (
+                sum(lengths) < required
+                and max(lengths, default=0.0) - min(lengths, default=0.0)
+                > 0.5
+            )
+            drift = abs(axis - center_inline)
+            room = (remaining - (count - 1) * step) / 2.0
+            if room > 0.5 and (tight or drift > extent / 4.0):
+                offsets.extend(
+                    sign * room * part / 4.0
+                    for part in range(1, 5)
+                    for sign in (-1.0, 1.0)
+                )
+        for offset in offsets:
+            if offset:
+                slots, axis = bands_fn(count, offset)
+            widths = [
+                max(0.0, high - low) for low, high in slots
+            ]
+            if len(widths) != count:
+                continue
+            capacity = sum(widths)
+            if (
+                capacity + 0.1 * count < required
+                or min(widths, default=0.0) < 1.0
+            ):
+                continue
+            shift_cost = (
+                0.25 * (offset / max(1.0, extent)) ** 2 if offset else 0.0
+            )
+            squared = sum(width * width for width in widths)
+            slack_cost = (
+                max(0.0, capacity - total) ** 2 / squared
+                if squared > 0.0
+                else 0.0
+            )
+            if break_cost + slack_cost + shift_cost >= best:
+                continue
+            breaks = _balanced_flow_breaks(units, widths)
+            if breaks is None:
+                continue
+            longest = max(breaks.used, default=0.0)
+            shortest = min(breaks.used, default=0.0)
+            spread = (
+                (longest - shortest) / max(longest, 1.0)
+                if breaks.used
+                else 0.0
+            )
+            anchor, anchor_overflow = _flow_anchor(
+                slots, axis, breaks.used, vertical, alignment
+            )
+            midpoint = anchor + (1 - int(alignment)) * longest / 2.0
+            cost = (
+                breaks.cost
+                + spread * spread
+                + shift_cost
+                + 0.5
+                * ((midpoint - center_inline) / max(1.0, extent)) ** 2
+            )
+            plans.append(
+                _FlowPlan(
+                    list(slots),
+                    axis,
+                    breaks.ends,
+                    breaks.used,
+                    anchor,
+                    anchor_overflow,
+                    cost,
+                )
+            )
+            if not anchor_overflow and cost < best:
+                best = cost
+    return sorted(
+        plans, key=lambda plan: (plan.anchor_overflow, plan.cost)
+    )
+
+
 def _layout_horizontal(
     paragraphs: Sequence[_Paragraph],
     blk,
@@ -2548,7 +3144,13 @@ def _layout_horizontal(
     if not logical:
         logical = [(_Paragraph(runs=()), tuple())]
 
+    advances = [
+        [_atom_horizontal_width(atom, scale) for atom in atoms]
+        for _para, atoms in logical
+    ]
     flow_overflow = False
+    flow_shape_top: float | None = None
+    flow_shape_bottom: float | None = None
     wrapped: list[
         tuple[_Paragraph, tuple[object, ...], tuple[float, float] | None]
     ] = []
@@ -2567,139 +3169,139 @@ def _layout_horizontal(
             for atom in atoms
             for style in _atom_styles(atom)
         ]
-        inset = flow_inset(
-            _flow_extent_for_styles(flow_styles, False, scale, estimate_h),
-            rules=rules,
+        extent = _flow_extent_for_styles(
+            flow_styles, False, scale, estimate_h
         )
-        shape_top = rect.top() + bounds.top() * rect.height() + inset
-        shape_bottom = rect.top() + bounds.bottom() * rect.height() - inset
+        inset = flow_inset(extent, rules=rules)
+        flow_shape_top = rect.top() + bounds.top() * rect.height() + inset
+        flow_shape_bottom = (
+            rect.top() + bounds.bottom() * rect.height() - inset
+        )
         shape_center = rect.top() + bounds.center().y() * rect.height()
-        available_h = max(1.0, shape_bottom - shape_top)
         step_est = max(
             1.0,
-            estimate_h
-            * max(0.1, float(getattr(blk, "line_spacing", 1.2) or 1.2)),
+            extent
+            * max(1.0, float(getattr(blk, "line_spacing", 1.2) or 1.2)),
+        )
+        alignment = _block_alignment(blk)
+        center_inline = rect.left() + bounds.center().x() * rect.width()
+        remaining = (
+            bounds.height() * rect.height() - 2.0 * inset - extent
+        )
+        maximum = min(
+            64,
+            max(1, int(max(0.0, remaining) / step_est) + 1),
         )
 
-        def band_at(y: float) -> tuple[float, float]:
-            start = max(0.0, min(1.0, (y - rect.top()) / max(1.0, rect.height())))
-            end = max(
-                start,
-                min(1.0, (y + step_est - rect.top()) / max(1.0, rect.height())),
+        def bands(count: int, offset: float):
+            origin = (
+                shape_center
+                - ((count - 1) * step_est + extent) / 2.0
+                + offset
             )
-            if end <= start:
-                end = min(1.0, start + 1e-4)
-            low, high = flow_profile.band(start, end, vertical=False)
-            left = rect.left() + low * rect.width() + inset
-            right = rect.left() + high * rect.width() - inset
-            if right < left:
-                return 0.0, 0.0
-            return left, right
-
-        def wrap_at(y_start: float):
-            lines: list[
-                tuple[_Paragraph, tuple[object, ...], tuple[float, float] | None]
-            ] = []
-            y = y_start
-            overflow = False
-            width_overflow = False
-            for para, atoms in logical:
-                if not atoms:
-                    line_left, line_right = band_at(y)
-                    lines.append((para, (), (line_left, line_right)))
-                    y += step_est
-                    if y > shape_bottom + 0.5:
-                        overflow = True
-                    continue
-                current: list[object] = []
-                current_w = 0.0
-                line_left, line_right = band_at(y)
-                for atom in atoms:
-                    atom_w = _atom_horizontal_width(atom, scale)
-                    is_space = (
-                        isinstance(atom, _GlyphAtom)
-                        and atom.text.isspace()
-                        and len(atom.text) == 1
-                    )
-                    available = max(1.0, line_right - line_left)
-                    if (
-                        current
-                        and current_w + atom_w > available + 1e-4
-                        and not _prevent_break(current[-1], atom)
-                    ):
-                        lines.append(
-                            (para, tuple(current), (line_left, line_right))
-                        )
-                        if current_w > available + 0.5:
-                            width_overflow = True
-                        y += step_est
-                        current = []
-                        current_w = 0.0
-                        line_left, line_right = band_at(y)
-                        if is_space:
-                            continue
-                    current.append(atom)
-                    current_w += atom_w
-                if current:
-                    lines.append((para, tuple(current), (line_left, line_right)))
-                    available = max(1.0, line_right - line_left)
-                    if current_w > available + 0.5:
-                        width_overflow = True
-                    y += step_est
-                if y > shape_bottom + 0.5:
-                    overflow = True
-            return lines, y - y_start, overflow, width_overflow
-
-        start = shape_top
-        pass_lines, total_h, pass_overflow, width_overflow = wrap_at(start)
-        if total_h <= available_h + 0.5:
-            start = shape_center - total_h / 2.0
-            for _ in range(3):
-                pass_lines, total_h, pass_overflow, width_overflow = wrap_at(start)
-                if total_h > available_h + 0.5:
-                    start = shape_top
-                else:
-                    new_start = shape_center - total_h / 2.0
-                    if abs(new_start - start) < 0.5:
-                        break
-                    start = new_start
-        wrapped = pass_lines
-        flow_overflow = (
-            pass_overflow
-            or width_overflow
-            or ((shape_top - start) > 0.5)
-            or (total_h > available_h + 0.75)
-            or (start + total_h > shape_bottom + 0.75)
-        )
-    else:
-        # Wrap each logical line by the available width.
-        for para, atoms in logical:
-            if not atoms:
-                wrapped.append((para, (), None))
-                continue
-            current: list[object] = []
-            current_w = 0.0
-            for atom in atoms:
-                atom_w = _atom_horizontal_width(atom, scale)
-                is_space = (
-                    isinstance(atom, _GlyphAtom)
-                    and atom.text.isspace()
-                    and len(atom.text) == 1
+            raw: list[tuple[float, float]] = []
+            for index in range(count):
+                start = origin + index * step_est
+                low, high = flow_profile.band(
+                    (start - rect.top()) / max(1.0, rect.height()),
+                    (start + extent - rect.top()) / max(1.0, rect.height()),
+                    vertical=False,
                 )
-                if (
-                    current
-                    and current_w + atom_w > max_width + 1e-4
-                    and not _prevent_break(current[-1], atom)
-                ):
-                    wrapped.append((para, tuple(current), None))
-                    current = []
-                    current_w = 0.0
-                    if is_space:
-                        continue
-                current.append(atom)
-                current_w += atom_w
-            if current:
-                wrapped.append((para, tuple(current), None))
+                left = rect.left() + low * rect.width() + inset
+                right = rect.left() + high * rect.width() - inset
+                raw.append((left, right))
+            if not raw:
+                return [], center_inline
+            common_left = max(left for left, _right in raw)
+            common_right = min(right for _left, right in raw)
+            axis = median((left + right) / 2.0 for left, right in raw)
+            if common_left <= common_right:
+                axis = min(max(axis, common_left), common_right)
+            slots: list[tuple[float, float]] = []
+            for left, right in raw:
+                if alignment == 0:
+                    begin = common_left
+                    length = max(0.0, right - common_left)
+                elif alignment == 2:
+                    length = max(0.0, common_right - left)
+                    begin = common_right - length
+                else:
+                    half = max(0.0, min(axis - left, right - axis))
+                    begin = axis - half
+                    length = half * 2.0
+                slots.append((begin, begin + length))
+            return slots, axis
+
+        units, entries = _build_flow_units(
+            logical, advances, horizontal=True
+        )
+        total = sum(unit.advance for unit in units)
+        required = sum(unit.advance - unit.trailing for unit in units)
+        plans = _rank_flow_plans(
+            units,
+            bands_fn=bands,
+            maximum=maximum,
+            inline_extent=rect.width(),
+            extent=extent,
+            inset=inset,
+            center_inline=center_inline,
+            alignment=alignment,
+            vertical=False,
+            step=step_est,
+            remaining=remaining,
+            required=required,
+            total=total,
+        )
+        if plans:
+            plan = plans[0]
+            rows = _rows_from_breaks(entries, plan.ends)
+            if rows:
+                hint = (
+                    (plan.axis, plan.axis)
+                    if alignment == 1
+                    else (plan.anchor, plan.anchor)
+                )
+                wrapped = [
+                    (para, atoms, hint) for para, atoms in rows
+                ]
+                flow_overflow = plan.anchor_overflow
+            else:
+                plans = []
+        if not plans:
+            slot_left = (
+                rect.left() + bounds.left() * rect.width() + inset
+            )
+            slot_right = (
+                rect.left() + bounds.right() * rect.width() - inset
+            )
+            capacity = max(1.0, slot_right - slot_left)
+            rows = _balanced_rows(
+                logical, advances, capacity, horizontal=True
+            )
+            if rows is None:
+                rows = _greedy_rows(
+                    logical, advances, capacity, horizontal=True
+                )
+            if alignment == 1:
+                anchor = (slot_left + slot_right) / 2.0
+            elif alignment == 0:
+                anchor = slot_left
+            else:
+                anchor = slot_right
+            hint = (anchor, anchor)
+            wrapped = [
+                (para, atoms, hint) for para, atoms in rows
+            ]
+            flow_overflow = True
+    else:
+        rows = _balanced_rows(
+            logical, advances, max_width, horizontal=True
+        )
+        if rows is None:
+            rows = _greedy_rows(
+                logical, advances, max_width, horizontal=True
+            )
+        wrapped = [(para, atoms, None) for para, atoms in rows]
 
     lines: list[_HLine] = []
     for para, atoms, hint in wrapped:
@@ -2757,12 +3359,17 @@ def _layout_horizontal(
             line_step = ink_h * para.line_spacing
         else:
             line_step = ink_h * max(0.1, float(getattr(blk, "line_spacing", 1.2) or 1.2))
+        line_w = sum(widths)
+        for atom, width in zip(reversed(atoms), reversed(widths)):
+            if not _atom_is_blank(atom):
+                break
+            line_w -= width
         lines.append(
             _HLine(
                 atoms=atoms,
                 para=para,
                 widths=widths,
-                line_w=sum(widths),
+                line_w=max(0.0, line_w),
                 ink_h=ink_h,
                 baseline_rel=baseline_rel,
                 ruby_over=ruby_over,
@@ -2797,6 +3404,14 @@ def _layout_horizontal(
             rect.top() + _flow_bounds(flow_profile).center().y() * rect.height()
         )
         y_shift = shape_center_y - total_h / 2.0
+        if flow_shape_top is not None and flow_shape_bottom is not None:
+            available_h = max(1.0, flow_shape_bottom - flow_shape_top)
+            if (
+                total_h > available_h + 0.75
+                or y_shift < flow_shape_top - 0.5
+                or y_shift + total_h > flow_shape_bottom + 0.5
+            ):
+                flow_overflow = True
     else:
         y_shift = rect.top() + (rect.height() - total_h) / 2.0
     alignment = _block_alignment(blk)
@@ -3073,6 +3688,18 @@ def _layout_vertical(
     default_spacing = max(
         0.1, float(getattr(blk, "line_spacing", 1.2) or 1.2)
     )
+    advances = [
+        [
+            _atom_vertical_height(
+                atom,
+                scale,
+                rules,
+                standard_roman=standard_roman,
+            )
+            for atom in atoms
+        ]
+        for _para, atoms in logical
+    ]
     flow_overflow = False
     wrapped: list[
         tuple[_Paragraph, tuple[object, ...], tuple[float, float] | None]
@@ -3084,138 +3711,130 @@ def _layout_vertical(
             for atom in atoms
             for style in _atom_styles(atom)
         ]
-        inset = flow_inset(
-            _flow_extent_for_styles(flow_styles, True, scale, base_w),
-            rules=rules,
+        extent = _flow_extent_for_styles(
+            flow_styles, True, scale, base_w
         )
+        inset = flow_inset(extent, rules=rules)
         bounds = _flow_bounds(flow_profile)
-        shape_left = rect.left() + bounds.left() * rect.width() + inset
-        shape_right = rect.left() + bounds.right() * rect.width() - inset
         shape_center_x = rect.left() + bounds.center().x() * rect.width()
-        available_w = max(1.0, shape_right - shape_left)
-        slot_est = max(1.0, base_w * max(1.0, default_spacing))
-        alignment = _block_alignment(blk)
-
-        def band_at(x_right: float) -> tuple[float, float]:
-            x0 = x_right - slot_est
-            x1 = x_right
-            start = max(
-                0.0, min(1.0, (x0 - rect.left()) / max(1.0, rect.width()))
-            )
-            end = max(
-                start,
-                min(1.0, (x1 - rect.left()) / max(1.0, rect.width())),
-            )
-            if end <= start:
-                end = min(1.0, start + 1e-4)
-            low, high = flow_profile.band(start, end, vertical=True)
-            top = rect.top() + low * rect.height() + inset
-            bottom = rect.top() + high * rect.height() - inset
-            if bottom < top:
-                return 0.0, 0.0
-            return top, bottom
-
-        def wrap_columns(x_right: float):
-            cols: list[
-                tuple[_Paragraph, tuple[object, ...], tuple[float, float] | None]
-            ] = []
-            x = x_right
-            overflow = False
-            height_overflow = False
-            for para, atoms in logical:
-                if not atoms:
-                    top, bottom = band_at(x)
-                    cols.append((para, (), (top, bottom)))
-                    x -= slot_est
-                    if x < shape_left - 0.5:
-                        overflow = True
-                    continue
-                current: list[object] = []
-                current_h = 0.0
-                top, bottom = band_at(x)
-                available = max(1.0, bottom - top)
-                for atom in atoms:
-                    atom_h = _atom_vertical_height(
-                        atom,
-                        scale,
-                        rules,
-                        standard_roman=standard_roman,
-                    )
-                    if (
-                        current
-                        and current_h + atom_h > available + 1e-4
-                        and not _prevent_break(current[-1], atom)
-                    ):
-                        cols.append((para, tuple(current), (top, bottom)))
-                        if current_h > available + 0.5:
-                            height_overflow = True
-                        x -= slot_est
-                        current = []
-                        current_h = 0.0
-                        top, bottom = band_at(x)
-                        available = max(1.0, bottom - top)
-                    current.append(atom)
-                    current_h += atom_h
-                if current:
-                    cols.append((para, tuple(current), (top, bottom)))
-                    if current_h > available + 0.5:
-                        height_overflow = True
-                    x -= slot_est
-                if x < shape_left - 0.5:
-                    overflow = True
-            return cols, x, overflow, height_overflow
-
-        def group_left_for(count: int) -> tuple[float, bool]:
-            total = count * slot_est
-            left = shape_center_x - total / 2.0
-            bad = left < shape_left - 0.5 or left + total > shape_right + 0.5
-            if bad:
-                left = max(shape_left, min(left, shape_right - total))
-            return left, bad
-
-        x_right = shape_center_x + slot_est / 2.0
-        cols, last_x, overflow, h_overflow = wrap_columns(x_right)
-        for _ in range(4):
-            group_left, bad = group_left_for(len(cols))
-            target_right = group_left + len(cols) * slot_est
-            if abs(target_right - x_right) < 0.25:
-                break
-            x_right = target_right
-            cols, last_x, overflow, h_overflow = wrap_columns(x_right)
-        group_left, bad = group_left_for(len(cols))
-        wrapped = cols
-        flow_overflow = (
-            overflow
-            or h_overflow
-            or bad
-            or len(cols) * slot_est > available_w + 0.5
+        step_est = max(
+            1.0, extent * max(1.0, default_spacing)
         )
-    else:
-        for para, atoms in logical:
-            if not atoms:
-                wrapped.append((para, (), None))
-                continue
-            current: list[object] = []
-            current_h = 0.0
-            for atom in atoms:
-                atom_h = _atom_vertical_height(
-                    atom,
-                    scale,
-                    rules,
-                    standard_roman=standard_roman,
+        vertical_alignment = _block_vertical_alignment(blk)
+        center_inline = rect.top() + bounds.center().y() * rect.height()
+        remaining = (
+            bounds.width() * rect.width() - 2.0 * inset - extent
+        )
+        maximum = min(
+            64,
+            max(1, int(max(0.0, remaining) / step_est) + 1),
+        )
+
+        def bands(count: int, offset: float):
+            origin = (
+                shape_center_x
+                - ((count - 1) * step_est + extent) / 2.0
+                + offset
+            )
+            raw: list[tuple[float, float]] = []
+            for index in range(count):
+                start = origin + index * step_est
+                low, high = flow_profile.band(
+                    (start - rect.left()) / max(1.0, rect.width()),
+                    (start + extent - rect.left()) / max(1.0, rect.width()),
+                    vertical=True,
                 )
-                if (
-                    current
-                    and current_h + atom_h > max_height + 1e-4
-                    and not _prevent_break(current[-1], atom)
-                ):
-                    wrapped.append((para, tuple(current), None))
-                    current = []
-                    current_h = 0.0
-                current.append(atom)
-                current_h += atom_h
-            if current:
-                wrapped.append((para, tuple(current), None))
+                top = rect.top() + low * rect.height() + inset
+                bottom = rect.top() + high * rect.height() - inset
+                raw.append((top, bottom))
+            if not raw:
+                return [], center_inline
+            common_top = max(top for top, _bottom in raw)
+            common_bottom = min(bottom for _top, bottom in raw)
+            axis = median((top + bottom) / 2.0 for top, bottom in raw)
+            if common_top <= common_bottom:
+                axis = min(max(axis, common_top), common_bottom)
+            slots: list[tuple[float, float]] = []
+            for top, bottom in raw:
+                if vertical_alignment == 0:
+                    begin = common_top
+                    length = max(0.0, bottom - common_top)
+                elif vertical_alignment == 2:
+                    length = max(0.0, common_bottom - top)
+                    begin = common_bottom - length
+                else:
+                    half = max(0.0, min(axis - top, bottom - axis))
+                    begin = axis - half
+                    length = half * 2.0
+                slots.append((begin, begin + length))
+            slots.reverse()
+            return slots, axis
+
+        units, entries = _build_flow_units(
+            logical, advances, horizontal=False
+        )
+        total = sum(unit.advance for unit in units)
+        required = sum(unit.advance - unit.trailing for unit in units)
+        plans = _rank_flow_plans(
+            units,
+            bands_fn=bands,
+            maximum=maximum,
+            inline_extent=rect.height(),
+            extent=extent,
+            inset=inset,
+            center_inline=center_inline,
+            alignment=vertical_alignment,
+            vertical=True,
+            step=step_est,
+            remaining=remaining,
+            required=required,
+            total=total,
+            use_offsets=True,
+        )
+        if plans:
+            plan = plans[0]
+            rows = _rows_from_breaks(entries, plan.ends)
+            if rows:
+                hint = (plan.anchor, plan.anchor)
+                wrapped = [
+                    (para, atoms, hint) for para, atoms in rows
+                ]
+                flow_overflow = plan.anchor_overflow
+            else:
+                plans = []
+        if not plans:
+            slot_top = rect.top() + bounds.top() * rect.height() + inset
+            slot_bottom = (
+                rect.top() + bounds.bottom() * rect.height() - inset
+            )
+            capacity = max(1.0, slot_bottom - slot_top)
+            rows = _balanced_rows(
+                logical, advances, capacity, horizontal=False
+            )
+            if rows is None:
+                rows = _greedy_rows(
+                    logical, advances, capacity, horizontal=False
+                )
+            if vertical_alignment == 0:
+                anchor = slot_top
+            elif vertical_alignment == 2:
+                anchor = slot_bottom
+            else:
+                anchor = (slot_top + slot_bottom) / 2.0
+            hint = (anchor, anchor)
+            wrapped = [
+                (para, atoms, hint) for para, atoms in rows
+            ]
+            flow_overflow = True
+    else:
+        rows = _balanced_rows(
+            logical, advances, max_height, horizontal=False
+        )
+        if rows is None:
+            rows = _greedy_rows(
+                logical, advances, max_height, horizontal=False
+            )
+        wrapped = [(para, atoms, None) for para, atoms in rows]
 
     columns: list[_VColumn] = []
     seen_paragraphs: set[int] = set()
@@ -3325,17 +3944,14 @@ def _layout_vertical(
         base_right = base_left + column.base_w
         base_center_x = (base_left + base_right) / 2.0
         if column.flow_top is not None and column.flow_bottom is not None:
-            region_top = column.flow_top
-            region_bottom = column.flow_bottom
-            available_h = max(0.0, region_bottom - region_top)
+            # Flow hints carry the common inline anchor chosen with the slots.
+            anchor = column.flow_top
             if vertical_alignment == 0:
-                cursor_y = region_top
+                cursor_y = anchor
             elif vertical_alignment == 2:
-                cursor_y = region_bottom - column.content_h
+                cursor_y = anchor - column.content_h
             else:
-                cursor_y = region_top + (available_h - column.content_h) / 2.0
-            if column.content_h > available_h + 0.5:
-                plan.flow_overflow = True
+                cursor_y = anchor - column.content_h / 2.0
         elif vertical_alignment == 0:
             cursor_y = rect.top()
         elif vertical_alignment == 2:
@@ -3749,6 +4365,7 @@ class BlockLayoutMeasure:
     fits: bool
     vertical: bool
     rendered_px: int
+    line_count: int = 0
 
 
 @lru_cache(maxsize=64)
@@ -3849,6 +4466,7 @@ def measure_block_layout(
         fits=_plan_fits(plan, rect),
         vertical=vertical,
         rendered_px=rendered_px,
+        line_count=len(plan.edit_bands),
     )
 
 
@@ -4283,19 +4901,104 @@ def _paint_decoration(painter: QPainter, draw: _RectDraw) -> None:
 # ── effect stack rendering ───────────────────────────────────────────────
 
 
+def _stroke_auto_follow_enabled() -> bool:
+    """Read the legacy ``stroke_auto_follow`` switch (defaults on)."""
+    try:
+        from utils.config import pcfg
+    except Exception:
+        return True
+    return bool(getattr(pcfg, "stroke_auto_follow", True))
+
+
+def _resolve_legacy_stroke_color(blk, stack: TextEffectStack) -> TextEffectStack:
+    """Apply legacy auto-follow stroke color before painting.
+
+    Why this lives in the renderer: older fork projects (``stroke_color_custom``
+    false or absent) store a placeholder ``srgb``/stroke paint (usually black)
+    and relied on legacy ``TextBlkItem.set_fontformat`` resolving
+    ``FontFormat.effective_stroke_color`` at load/paint time (black text gets a
+    white outline, white text gets a black outline; ``stroke_auto_follow``
+    controls the fallback).  The QML renderer paints the serialized effect
+    stack directly, so resolving only at data-load would mutate or miss copies
+    created by the lightweight headless/CLI block wrappers.  Resolve a copy
+    here instead: keep the stored paint for ``stroke_color_custom=True``, and
+    for the historical auto mode replace only the primary Stroke's paint with
+    the inverse of the block foreground color, matching the legacy renderer.
+    """
+    raw_custom = getattr(blk, "stroke_color_custom", None)
+    if raw_custom is None:
+        font_format = getattr(blk, "font_format", None) or getattr(
+            blk, "fontformat", None
+        )
+        if font_format is not None:
+            raw_custom = getattr(font_format, "stroke_color_custom", None)
+    # Synthetic/fake blocks in tests and non-project callers do not declare the
+    # legacy flag; leave their explicit stroke paint untouched.
+    if raw_custom is not False:
+        return stack
+    stroke = primary_stroke(stack)
+    if (
+        stroke is None
+        or not stroke.enabled
+        or stroke.opacity <= 0.0
+        or stroke.width <= 0.0
+    ):
+        return stack
+    auto_follow = _stroke_auto_follow_enabled()
+    if not auto_follow:
+        return stack
+    color = None
+    try:
+        resolver = getattr(blk, "effective_stroke_color", None)
+        if callable(resolver):
+            color = resolver(auto_follow=True)
+        else:
+            font_format = getattr(blk, "font_format", None) or getattr(
+                blk, "fontformat", None
+            )
+            resolver = getattr(font_format, "effective_stroke_color", None)
+            if callable(resolver):
+                color = resolver(auto_follow=True)
+            else:
+                frgb = getattr(blk, "frgb", None)
+                if frgb is None and font_format is not None:
+                    frgb = getattr(font_format, "frgb", None)
+                if frgb is not None:
+                    color = [
+                        max(0, min(255, 255 - int(round(float(v)))))
+                        for v in list(frgb)[:3]
+                    ]
+    except Exception:
+        color = None
+    if not isinstance(color, (list, tuple)) or len(color) < 3:
+        return stack
+    try:
+        rgb = tuple(max(0, min(255, int(round(float(v))))) for v in color[:3])
+    except (TypeError, ValueError):
+        return stack
+    paint = SolidPaint(rgb)
+    if stroke.paint == paint:
+        return stack
+    return with_primary_stroke(stack, paint=paint)
+
+
 def _effect_stack_for_block(blk, font_px: float) -> TextEffectStack:
     raw = getattr(blk, "text_effects", None)
     if isinstance(raw, TextEffectStack):
-        return raw
+        return _resolve_legacy_stroke_color(blk, raw)
     if raw is not None:
         try:
-            return coerce_text_effect_stack(raw)
+            return _resolve_legacy_stroke_color(
+                blk, coerce_text_effect_stack(raw)
+            )
         except Exception:
             pass
     font_format = getattr(blk, "font_format", None)
     if font_format is not None:
         try:
-            return font_format.text_effects
+            return _resolve_legacy_stroke_color(
+                blk, font_format.text_effects
+            )
         except Exception:
             pass
     # Fallback synthesis for lightweight fake block objects without FontFormat.
@@ -5544,9 +6247,12 @@ def _layout_text_plan(
 
 
 def _paragraphs_for_render(blk, base_style, preview_text=None):
+    vertical = bool(getattr(blk, "vertical", False))
     if preview_text is not None:
         normalized = str(preview_text).replace("\r\n", "\n").replace("\r", "\n")
-        return _plain_paragraphs(normalized, base_style)
+        return _normalize_paragraph_quotes(
+            _plain_paragraphs(normalized, base_style), vertical
+        )
     return _paragraphs_for_block(blk, base_style)
 
 
