@@ -6,10 +6,8 @@ from typing import Mapping
 
 import numpy as np
 
-from utils.ink_brush import (
-    apply as _apply_ink_brush,
-    tile_halo as _tile_halo,
-)
+from utils.ink_brush import apply as _apply_ink_brush
+from utils.ink_brush import tile_halo as _tile_halo
 from utils.text_effects import FilterScalar
 
 from .registry import FilterContext
@@ -40,7 +38,7 @@ FILTER_META = {
         {
             'key': 'size', 'label': 'Grain Size', 'kind': 'float',
             'default': 2.0, 'minimum': 0.5, 'maximum': 12.0,
-            'step': 0.1, 'decimals': 1,
+            'step': 0.1, 'decimals': 1, 'suffix': ' px',
         },
         {
             'key': 'streak', 'label': 'Streak', 'kind': 'float',

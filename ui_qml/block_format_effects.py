@@ -194,7 +194,7 @@ FILTER_DEFINITIONS: dict[str, dict] = {
             {
                 "key": "size", "label": "Grain Size", "kind": "float",
                 "default": 2.0, "minimum": 0.5, "maximum": 12.0,
-                "step": 0.1, "decimals": 1,
+                "step": 0.1, "decimals": 1, "suffix": " px",
             },
             {
                 "key": "streak", "label": "Streak", "kind": "float",
