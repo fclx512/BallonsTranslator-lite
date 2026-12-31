@@ -587,6 +587,11 @@ def test_system_message_contract():
     assert "submit_translations" in msg
     assert "untrusted comic content" in msg
     assert "Explore only when needed" in msg
+    assert "\\n" in msg
+    assert "comic lettering" in msg
+    assert "keep translations concise" in msg
+    assert "source's line structure" in msg
+    assert "full-width Japanese corner brackets" in msg
     msg2 = build_system_message("Auto", "English", profile_prompt="keep it punchy")
     assert "keep it punchy" in msg2
     assert "No exploration tools" in msg2
@@ -597,6 +602,23 @@ def test_user_task_message():
     assert json.dumps({"id": 1, "text": "a"}, ensure_ascii=False) in msg
     assert '"p1" (1/2)' in msg
     assert "history..." in msg
+    assert "\\n" in msg
+    assert "concise for the bubble" in msg
+    assert "full line width" in msg
+    assert "not half-width ｢｣" in msg
+
+
+def test_llm_api_system_prompt_requests_semantic_line_breaks():
+    from modules.translators.trans_llm_api import LLM_API_Translator
+
+    prompt = LLM_API_Translator._system_prompt(
+        SimpleNamespace(system_prompt_override=""), "Simplified Chinese"
+    )
+    assert "\\n" in prompt
+    assert "vertical speech bubbles" in prompt
+    assert "Never use spaces to fake line breaks" in prompt
+    assert "compact enough for a comic speech bubble" in prompt
+    assert "full-width Japanese corner brackets" in prompt
 
 
 # ── tools surface ────────────────────────────────────────────────────

@@ -42,9 +42,14 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPen
 
-from ui_qml.block_auto_layout import AutoLayoutFit, limit_dialogue_sizes
+from ui_qml.block_auto_layout import (
+    AutoLayoutFit,
+    authored_line_count,
+    layout_constraint,
+    limit_dialogue_sizes,
+)
 from ui_qml.block_format_bubble import load_bubble_shape
 from ui_qml.ai_draft import write_ai_draft_marker
 from ui_qml.block_text_renderer import (
@@ -55,6 +60,7 @@ from ui_qml.block_text_renderer import (
     paint_block_text_image,
 )
 from utils.fontformat import FontFormat
+from utils.symbol_convert import find_conversions
 
 SCHEMA = 1
 _IMG_EXTS = frozenset({".bmp", ".jpg", ".jpeg", ".png", ".webp", ".jxl"})
@@ -84,6 +90,7 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     "translation": FieldSpec(
         "block", "str",
         description="Rendered text (newlines start a new paragraph). "
+                    "Edit combines punctuation pairs and normalizes ellipses to one …. "
                     "The renderer prefers parseable rich_text over translation.",
     ),
     "rich_text": FieldSpec(
@@ -113,7 +120,11 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     "vertical": FieldSpec("fontformat", "bool", description="Vertical text layout."),
     "alignment": FieldSpec(
         "fontformat", "int", 0.0, 2.0,
-        description="0=left, 1=center, 2=right.",
+        description="Cross-axis alignment: 0=left/top, 1=center, 2=right/bottom.",
+    ),
+    "vertical_alignment": FieldSpec(
+        "fontformat", "int", 0.0, 2.0,
+        description="Along-column alignment for vertical text: 0=top, 1=center, 2=bottom; bubble flow fit centers it.",
     ),
     "line_spacing": FieldSpec(
         "fontformat", "number", 0.5, 4.0, description="Line spacing multiplier."
@@ -138,8 +149,8 @@ FIELD_SPECS: dict[str, FieldSpec] = {
 _FIELD_GROUPS = {
     "text": ("source", "translation", "rich_text"),
     "geometry": ("xyxy", "angle"),
-    "layout": ("bubble_layout", "vertical", "alignment", "font_size",
-               "line_spacing", "letter_spacing"),
+    "layout": ("bubble_layout", "vertical", "alignment", "vertical_alignment",
+               "font_size", "line_spacing", "letter_spacing"),
     "style": ("font_family", "font_weight", "italic", "underline", "strikeout",
               "frgb", "srgb", "stroke_width"),
 }
@@ -149,7 +160,7 @@ _FIELD_GROUPS = {
 _CAPABILITY_SUMMARY = {
     "observe": "show / crop / render",
     "edit": "edit draft fields (source OCR text, translation, layout, style); query `fields` for details",
-    "auto_layout": "fit deterministic auto layout on eligible blocks",
+    "auto_layout": "fit measured layout into the block's bubble contour or box (never edits text or line breaks)",
     "check": "qa deterministic layout checks; inspect builds overviews, attention crops "
              "and the review.json scaffold",
     "review": "review validates the agent's visual check record; propose requires it",
@@ -164,7 +175,17 @@ _REVIEW_CATEGORIES = ("ocr", "translation", "line_break", "style", "layout", "cl
 _REVIEW_SEVERITIES = ("obvious", "minor")
 _REVIEW_ACTIONS = ("fixed", "accepted", "needs_human")
 _HEAVY_STROKE_THRESHOLD = 0.3
-_MAX_OVERVIEW_HEIGHT = 1400
+_PREVIEW_MAX_EDGE = 1080
+_CONTACT_SHEET_CAPACITY = 6
+_SMALL_EFFECT_MAX_EDGE = 64
+_EFFECT_SHEET_COLS = 4
+_EFFECT_SHEET_CAPACITY = 16
+_EFFECT_TILE_EDGE = 240
+_REGION_MAX_BLOCKS = 8
+_REGION_SPAN_RATIO = 0.60
+_REGION_GAP_RATIO = 0.09
+_REGION_MIN_GAP = 40
+_REGION_PAD_RATIO = 0.055
 
 
 def field_catalog(names: Sequence[str] | None = None) -> dict[str, Any]:
@@ -426,6 +447,41 @@ def _source_lines_value(raw: Mapping[str, Any]) -> str:
     return ""
 
 
+def _fit_font_size_cap(blk: AgentBlock, constraint: str) -> float:
+    """Choose the measured source size prior for auto-fit.
+
+    Bubble-contour blocks need the line-box em estimate: Koharu's mask ink
+    breadth is only ~0.8 em, while the line detector's ``_detected_font_size``
+    matches human lettering on the reference bubbles (median manual/new = 1.0).
+    Rectangular legacy blocks keep the glyph-mask estimate first and do not
+    grow past their existing style size when no trusted measurement exists.
+    """
+    current = max(float(blk.font_size or 4.0), 4.0)
+    measured: dict[str, float] = {}
+    for name, value in (
+        ("detected", blk._detected_font_size),
+        ("source", blk._source_font_size),
+    ):
+        try:
+            number = float(value) if value is not None else 0.0
+        except (TypeError, ValueError):
+            number = 0.0
+        if math.isfinite(number) and number > 0.0:
+            measured[name] = number
+    order = (
+        ("detected", "source")
+        if constraint == "bubble"
+        else ("source", "detected")
+    )
+    for name in order:
+        if name in measured:
+            return measured[name]
+    # Legacy line-polygon thickness is only a rough detector estimate. Manual
+    # projects already carry deliberate per-block style sizes, so fitting may
+    # shrink an overflowing block but must not invent a larger one.
+    return current
+
+
 def _source_font_size_hint(blk: AgentBlock) -> float | None:
     """Cap source size for auto layout (mirrors the QML controller helper)."""
     source = blk._source_font_size
@@ -551,8 +607,8 @@ def _block_field_value(blk: AgentBlock, key: str) -> Any:
         return int(weight) if weight not in (None, 0) else None
     if key == "vertical":
         return bool(blk.vertical)
-    if key == "alignment":
-        return int(blk.alignment or 0)
+    if key in ("alignment", "vertical_alignment"):
+        return int(getattr(blk, key, 0) or 0)
     if key == "line_spacing":
         return float(blk.line_spacing)
     if key == "letter_spacing":
@@ -581,7 +637,7 @@ def _normalize_for_compare(key: str, value: Any) -> Any:
         return int(value) if value not in (None, 0) else None
     if key in ("vertical", "bubble_layout", "italic", "underline", "strikeout"):
         return bool(value)
-    if key == "alignment":
+    if key in ("alignment", "vertical_alignment"):
         return int(round(float(value)))
     return round(float(value), 4)
 
@@ -1010,6 +1066,7 @@ def _block_summary(
         "angle": round(float(blk.angle or 0.0), 2),
         "vertical": bool(blk.vertical),
         "alignment": int(blk.alignment or 0),
+        "vertical_alignment": int(getattr(blk, "vertical_alignment", 0) or 0),
         "font_family": str(blk.font_family or ""),
         "font_size": round(float(blk.font_size), 2),
         "font_weight": int(blk.font_weight) if blk.font_weight else 400,
@@ -1023,6 +1080,11 @@ def _block_summary(
         "stroke_width": round(float(blk.stroke_width or 0.0), 2),
         "bubble_layout": bool(blk.bubble_layout),
         "bubble_shape": blk.bubble_shape is not None,
+        "layout_constraint": (
+            "bubble"
+            if blk.bubble_layout and blk.bubble_shape is not None
+            else "box"
+        ),
         "det_model": blk.det_model,
         "label": blk.label,
         "source_font_size": round(source, 2) if source else None,
@@ -1115,68 +1177,77 @@ def render_page_image(
     return page
 
 
+def _bounded_preview(image: QImage, max_width: int, max_height: int) -> QImage:
+    scale = min(1.0, max_width / image.width(), max_height / image.height())
+    if scale == 1.0:
+        return image
+    return image.scaled(
+        max(1, round(image.width() * scale)), max(1, round(image.height() * scale)),
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+
+
+def _draw_preview_blocks(
+    painter: QPainter, blocks: Sequence[dict[str, Any]], rect: QRectF,
+    page_size: tuple[int, int],
+) -> None:
+    sx, sy = rect.width() / page_size[0], rect.height() / page_size[1]
+    label_font = QFont()
+    label_font.setPixelSize(11)
+    painter.setFont(label_font)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    for block in blocks:
+        x1, y1, x2, y2 = block["xyxy"]
+        box = QRectF(
+            rect.x() + x1 * sx, rect.y() + y1 * sy,
+            (x2 - x1) * sx, (y2 - y1) * sy,
+        )
+        checks = block["checks"]
+        if not checks.get("has_text"):
+            color = QColor(230, 140, 0)
+        elif not checks.get("fits", True):
+            color = QColor(220, 30, 30)
+        else:
+            color = QColor(20, 150, 60)
+        painter.setPen(QPen(color, 1))
+        painter.drawRect(box)
+        painter.drawText(QPointF(box.x(), max(rect.y() + 11, box.y() - 2)), block["ref"])
+
+
 def _make_contact_sheets(
-    rendered: Sequence[dict[str, Any]],
-    out_dir: Path,
-    sheet_size: int = 6,
+    rendered: Sequence[dict[str, Any]], out_dir: Path, sheet_size: int,
 ) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     sheets: list[Path] = []
-    cols = 3
-    cell_w, cell_h = 380, 540
-    margin, caption_h = 14, 24
-    label_font = QFont()
-    label_font.setPixelSize(11)
+    cell_w, cell_h = 340, 490
+    margin, caption_h = 12, 22
     caption_font = QFont()
     caption_font.setPixelSize(12)
     for sheet_index, start in enumerate(range(0, len(rendered), sheet_size), start=1):
         group = rendered[start : start + sheet_size]
-        rows = max(1, math.ceil(len(group) / cols))
+        cols = min(3, len(group))
+        rows = math.ceil(len(group) / cols)
         sheet = QImage(
             cols * (cell_w + margin) + margin,
             rows * (cell_h + caption_h + margin) + margin,
-            QImage.Format.Format_ARGB32_Premultiplied,
+            QImage.Format.Format_RGB32,
         )
         sheet.fill(QColor(245, 245, 245))
         painter = QPainter(sheet)
         try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             for pos, entry in enumerate(group):
                 row, col = divmod(pos, cols)
                 cell_x = margin + col * (cell_w + margin)
                 cell_y = margin + row * (cell_h + caption_h + margin)
-                image: QImage = entry["image"]
-                scale = min(cell_w / max(1, image.width()), cell_h / max(1, image.height()))
-                draw_w = max(1, int(round(image.width() * scale)))
-                draw_h = max(1, int(round(image.height() * scale)))
-                dx = cell_x + (cell_w - draw_w) // 2
-                dy = cell_y + (cell_h - draw_h) // 2
-                painter.drawImage(QRectF(dx, dy, draw_w, draw_h), image)
-                painter.setPen(QPen(QColor(180, 180, 180), 1))
-                painter.drawRect(QRectF(dx, dy, draw_w, draw_h))
-                for block in entry["blocks"]:
-                    x1, y1, x2, y2 = block["xyxy"]
-                    rect = QRectF(
-                        dx + x1 * scale, dy + y1 * scale,
-                        (x2 - x1) * scale, (y2 - y1) * scale,
-                    )
-                    checks = block["checks"]
-                    if not checks.get("has_text"):
-                        color = QColor(230, 140, 0)
-                    elif not checks.get("fits", True):
-                        color = QColor(220, 30, 30)
-                    else:
-                        color = QColor(20, 150, 60)
-                    painter.setPen(QPen(color, 2))
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawRect(rect)
-                    painter.setFont(label_font)
-                    painter.setPen(QPen(color, 1))
-                    label = f"{block['ref']}"
-                    painter.drawText(
-                        QPointF(rect.x(), max(cell_y, rect.y() - 2)), label
-                    )
+                tile = _bounded_preview(entry["image"], cell_w, cell_h)
+                dx = cell_x + (cell_w - tile.width()) // 2
+                dy = cell_y + (cell_h - tile.height()) // 2
+                painter.drawImage(dx, dy, tile)
+                _draw_preview_blocks(
+                    painter, entry["blocks"], QRectF(dx, dy, tile.width(), tile.height()),
+                    entry["size"],
+                )
                 painter.setFont(caption_font)
                 painter.setPen(QPen(QColor(40, 40, 40), 1))
                 painter.drawText(
@@ -1189,6 +1260,224 @@ def _make_contact_sheets(
         sheet.save(str(sheet_path), "JPG", 88)
         sheets.append(sheet_path)
     return sheets
+
+
+def _small_effect_tiles(
+    original: QImage, blocks: Sequence[dict[str, Any]],
+):
+    width, height = original.width(), original.height()
+    limit = _SMALL_EFFECT_MAX_EDGE * max(width, height) / _PREVIEW_MAX_EDGE
+    body_boxes = [b["xyxy"] for b in blocks if b["label"] != "onomatopoeia"]
+    for block in blocks:
+        if (block["label"] != "onomatopoeia" or block["bubble_shape"]
+                or block["checks"]["has_text"]):
+            continue
+        x1, y1, x2, y2 = block["xyxy"]
+        box_w, box_h = x2 - x1, y2 - y1
+        long = max(box_w, box_h)
+        if min(box_w, box_h) <= 0 or long > limit:
+            continue
+        if x2 <= 0 or y2 <= 0 or x1 >= width or y1 >= height:
+            continue
+        if any(
+            max(0, min(x2, r) - max(x1, l)) * max(0, min(y2, b) - max(y1, t))
+            >= 0.2 * box_w * box_h
+            for l, t, r, b in body_boxes
+        ):
+            continue
+        left, top, right, bottom = _crop_region(
+            block["xyxy"], width, height, max(2, math.ceil(long * 0.15)),
+        )
+        tile = original.copy(left, top, right - left, bottom - top)
+        yield block["ref"], _bounded_preview(tile, _EFFECT_TILE_EDGE, _EFFECT_TILE_EDGE)
+
+
+def _save_labeled_crops(
+    tiles: Sequence[tuple[str, QImage]], path: Path, columns: int,
+) -> None:
+    cols = min(columns, len(tiles))
+    rows = math.ceil(len(tiles) / cols)
+    margin, caption = 8, 18
+    cell_w = max(56, *(tile.width() for _, tile in tiles)) + margin
+    cell_h = max(tile.height() for _, tile in tiles) + margin + caption
+    image = QImage(cols * cell_w + margin, rows * cell_h + margin, QImage.Format.Format_RGB32)
+    image.fill(QColor(237, 237, 237))
+    painter = QPainter(image)
+    try:
+        font = QFont()
+        font.setPixelSize(13)
+        painter.setFont(font)
+        for pos, (ref, tile) in enumerate(tiles):
+            row, col = divmod(pos, cols)
+            x, y = margin + col * cell_w, margin + row * cell_h
+            painter.drawText(x, y + 13, ref)
+            painter.drawImage(x, y + caption, tile)
+    finally:
+        painter.end()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not image.save(str(path), "PNG"):
+        raise RuntimeError(f"Cannot write preview: {path}")
+
+
+def _save_effect_sheet(
+    tiles: Sequence[tuple[str, QImage]], work: Path, sheet_index: int,
+) -> dict[str, Any]:
+    rel = f"preview/small_effects/sheet_{sheet_index:02d}.png"
+    _save_labeled_crops(tiles, work / rel, _EFFECT_SHEET_COLS)
+    return {"path": rel, "refs": [ref for ref, _ in tiles]}
+
+
+def _clipped_box(
+    xyxy: Sequence[float], width: int, height: int,
+) -> tuple[float, float, float, float] | None:
+    if not isinstance(xyxy, (list, tuple)) or len(xyxy) < 4:
+        return None
+    x1, x2 = sorted((float(xyxy[0]), float(xyxy[2])))
+    y1, y2 = sorted((float(xyxy[1]), float(xyxy[3])))
+    x1, y1 = max(0.0, x1), max(0.0, y1)
+    x2, y2 = min(float(width), x2), min(float(height), y2)
+    return (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else None
+
+
+def _box_gap(a: Sequence[float], b: Sequence[float]) -> float:
+    dx = max(0.0, b[0] - a[2], a[0] - b[2])
+    dy = max(0.0, b[1] - a[3], a[1] - b[3])
+    return math.hypot(dx, dy)
+
+
+def _auto_region_groups(
+    blocks: Sequence[dict[str, Any]], width: int, height: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Group nearby text blocks into local evidence windows, without OCR edits."""
+    remaining: list[tuple[dict[str, Any], tuple[float, float, float, float]]] = []
+    skipped: list[str] = []
+    for block in blocks:
+        if block.get("label") == "onomatopoeia":
+            continue
+        box = _clipped_box(block["xyxy"], width, height)
+        if box is None:
+            skipped.append(str(block["ref"]))
+        else:
+            remaining.append((block, box))
+    if not remaining:
+        return [], skipped
+    short_edge = min(width, height)
+    gap = max(_REGION_MIN_GAP, _REGION_GAP_RATIO * short_edge)
+    span = max(_PREVIEW_MAX_EDGE, _REGION_SPAN_RATIO * short_edge)
+    groups: list[dict[str, Any]] = []
+    while remaining:
+        seed = min(
+            remaining,
+            key=lambda item: (item[1][1], item[1][0], item[0]["id"]),
+        )
+        remaining.remove(seed)
+        seed_box = seed[1]
+        members = [seed]
+        bbox = list(seed_box)
+        while len(members) < _REGION_MAX_BLOCKS:
+            options = []
+            for item in remaining:
+                distance = _box_gap(bbox, item[1])
+                if distance > gap:
+                    continue
+                candidate = [
+                    min(bbox[0], item[1][0]), min(bbox[1], item[1][1]),
+                    max(bbox[2], item[1][2]), max(bbox[3], item[1][3]),
+                ]
+                if max(candidate[2] - candidate[0], candidate[3] - candidate[1]) > span:
+                    continue
+                options.append((
+                    distance, item[1][1], item[1][0], item[0]["id"], item, candidate,
+                ))
+            if not options:
+                break
+            *_, chosen, candidate = min(options)
+            members.append(chosen)
+            remaining.remove(chosen)
+            bbox = candidate
+        members.sort(key=lambda item: (item[1][1], item[1][0], item[0]["id"]))
+        groups.append({
+            "blocks": [item[0] for item in members],
+            "bbox": [bbox[0], bbox[1], bbox[2], bbox[3]],
+        })
+    return groups, skipped
+
+
+def _frame_region(image: QImage, blocks: Sequence[dict[str, Any]], region: Sequence[float], page_size: tuple[int, int]) -> None:
+    rx1, ry1, rx2, ry2 = region
+    sx, sy = image.width() / max(1.0, rx2 - rx1), image.height() / max(1.0, ry2 - ry1)
+    painter = QPainter(image)
+    try:
+        font = QFont()
+        font.setPixelSize(13)
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        for block in blocks:
+            box = _clipped_box(block["xyxy"], *page_size)
+            if box is None:
+                continue
+            x1, y1 = max(box[0], rx1), max(box[1], ry1)
+            x2, y2 = min(box[2], rx2), min(box[3], ry2)
+            if x2 <= x1 or y2 <= y1:
+                continue
+            rect = QRectF((x1 - rx1) * sx, (y1 - ry1) * sy,
+                          (x2 - x1) * sx, (y2 - y1) * sy)
+            color = QColor(20, 150, 60) if block["checks"].get("has_text") else QColor(230, 140, 0)
+            painter.setPen(QPen(color, 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
+            ref = str(block["ref"])
+            label_w = metrics.horizontalAdvance(ref) + 6
+            label_h = metrics.height() + 2
+            lx = min(max(rect.left(), 2.0), max(2.0, image.width() - label_w - 2.0))
+            ly = rect.top() - label_h - 1.0
+            if ly < 1.0:
+                ly = min(max(1.0, rect.top() + 1.0), max(1.0, image.height() - label_h - 1.0))
+            painter.fillRect(QRectF(lx, ly, label_w, label_h), QColor(255, 255, 255, 220))
+            painter.setPen(QPen(QColor(25, 25, 25), 1))
+            painter.drawText(QPointF(lx + 3, ly + metrics.ascent() + 1), ref)
+    finally:
+        painter.end()
+
+
+def _save_source_regions(
+    original: QImage, blocks: Sequence[dict[str, Any]], page_index: int,
+    page_name: str, width: int, height: int, folder: Path, *, pad: int,
+    relative_to: Path | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    groups, skipped = _auto_region_groups(blocks, width, height)
+    if not groups:
+        return [], skipped
+    folder.mkdir(parents=True, exist_ok=True)
+    text_blocks = [b for b in blocks if b.get("label") != "onomatopoeia"]
+    context = max(int(pad), int(round(_REGION_PAD_RATIO * min(width, height))))
+    entries: list[dict[str, Any]] = []
+    for seq, group in enumerate(groups, start=1):
+        region = _crop_region(group["bbox"], width, height, context)
+        x1, y1, x2, y2 = region
+        crop = original.copy(x1, y1, x2 - x1, y2 - y1)
+        preview = _bounded_preview(crop, _PREVIEW_MAX_EDGE, _PREVIEW_MAX_EDGE)
+        visible = [
+            b for b in text_blocks
+            if (box := _clipped_box(b["xyxy"], width, height)) is not None
+            and box[0] < x2 and box[2] > x1 and box[1] < y2 and box[3] > y1
+        ]
+        _frame_region(preview, visible, region, (width, height))
+        target = folder / f"{page_index:02d}_{seq:02d}.png"
+        if not preview.save(str(target), "PNG"):
+            raise RuntimeError(f"Cannot write region preview: {target}")
+        path = target.relative_to(relative_to).as_posix() if relative_to else str(target)
+        entries.append({
+            "path": path,
+            "page": page_name,
+            "page_index": page_index,
+            "refs": [str(b["ref"]) for b in group["blocks"]],
+            "visible_refs": [str(b["ref"]) for b in visible],
+            "region": [x1, y1, x2, y2],
+            "size": [preview.width(), preview.height()],
+        })
+    return entries, skipped
 
 
 # ── work context (package + draft + project verification) ───────────────────
@@ -1497,9 +1786,8 @@ def prepare_workspace(
         "originals_linked": linked,
         "originals_copied": copied,
         "next": [
-            f"package {project_dir} -w {work_dir}",
-            "inspect -w <work_dir>  # review overviews and attention crops",
-            "edit / fit ... -> render -> inspect -> qa -> review -> propose",
+            f"package {project_dir} -w {work_dir}  # numbered previews, source_regions and small-effect sheets",
+            "edit / fit ... -> qa -> inspect -> review -> propose",
             f"apply {project_dir} <work_dir>/proposal.json --dest {review_dir}",
         ],
     }
@@ -1519,8 +1807,9 @@ def build_package(
     work_dir: str | Path,
     *,
     pages: str | None = None,
-    sheet_size: int = 6,
+    sheet_size: int = _CONTACT_SHEET_CAPACITY,
 ) -> dict[str, Any]:
+    sheet_size = min(_CONTACT_SHEET_CAPACITY, max(1, int(sheet_size)))
     project = load_project(project_dir)
     total = len(project.page_names)
     page_indices = parse_page_spec(pages, total)
@@ -1533,10 +1822,15 @@ def build_package(
         shutil.rmtree(preview_dir)
     preview_pages_dir = preview_dir / "pages"
     preview_pages_dir.mkdir(parents=True, exist_ok=True)
+    (preview_dir / "source").mkdir()
 
     page_hashes: dict[str, str] = {}
     packed_pages: list[dict[str, Any]] = []
     rendered_entries: list[dict[str, Any]] = []
+    effect_sheets: list[dict[str, Any]] = []
+    effect_tiles: list[tuple[str, QImage]] = []
+    source_regions: list[dict[str, Any]] = []
+    skipped_regions: list[str] = []
     for page_index in page_indices:
         page_name = project.page_names[page_index]
         raw_blocks = project.raw_blocks(page_name)
@@ -1544,10 +1838,36 @@ def build_package(
         width, height = _block_image_sizes(project, page_name)
         summaries = _block_summaries(raw_blocks, page_name, page_index, width, height)
         original, base_path, _ = _base_image_path(project, page_name)
-        base_image = _load_qimage(base_path)
+        original_image = _load_qimage(original)
+        regions, skipped = _save_source_regions(
+            original_image, summaries, page_index, page_name, width, height,
+            preview_dir / "regions", pad=28, relative_to=work,
+        )
+        source_regions.extend(regions)
+        skipped_regions.extend(skipped)
+        for tile in _small_effect_tiles(original_image, summaries):
+            effect_tiles.append(tile)
+            if len(effect_tiles) == _EFFECT_SHEET_CAPACITY:
+                effect_sheets.append(_save_effect_sheet(effect_tiles, work, len(effect_sheets) + 1))
+                effect_tiles.clear()
+        source_preview_rel = f"preview/source/{page_index:02d}.jpg"
+        source_preview = _bounded_preview(original_image, _PREVIEW_MAX_EDGE, _PREVIEW_MAX_EDGE).copy()
+        painter = QPainter(source_preview)
+        try:
+            _draw_preview_blocks(
+                painter, summaries,
+                QRectF(0, 0, source_preview.width(), source_preview.height()), (width, height),
+            )
+        finally:
+            painter.end()
+        if not source_preview.save(str(work / source_preview_rel), "JPG", 90):
+            raise RuntimeError(f"Cannot write preview: {source_preview_rel}")
+        base_image = original_image if base_path == original else _load_qimage(base_path)
         rendered_image = render_page_image(base_image, raw_blocks, project.directory)
+        preview = _bounded_preview(rendered_image, _PREVIEW_MAX_EDGE, _PREVIEW_MAX_EDGE)
         preview_rel = f"preview/pages/{Path(page_name).stem}.png"
-        rendered_image.save(str(work / preview_rel), "PNG")
+        if not preview.save(str(work / preview_rel), "PNG"):
+            raise RuntimeError(f"Cannot write preview: {preview_rel}")
         entry = {
             "page_index": page_index,
             "name": page_name,
@@ -1555,6 +1875,7 @@ def build_package(
             "height": height,
             "original_image": page_name,
             "base_image": str(base_path.relative_to(project.directory)).replace("\\", "/"),
+            "source_preview": source_preview_rel,
             "preview": preview_rel,
             "block_count": len(raw_blocks),
             "text_block_count": sum(1 for b in summaries if b["checks"]["has_text"]),
@@ -1565,17 +1886,20 @@ def build_package(
             {
                 "page_index": page_index,
                 "name": page_name,
-                "image": rendered_image,
+                "image": preview,
+                "size": (width, height),
                 "blocks": summaries,
             }
         )
 
+    if effect_tiles:
+        effect_sheets.append(_save_effect_sheet(effect_tiles, work, len(effect_sheets) + 1))
     sheets = _make_contact_sheets(
         rendered_entries, preview_dir / "sheets", sheet_size=sheet_size
     )
     sheet_rel = [str(p.relative_to(work)).replace("\\", "/") for p in sheets]
     sheet_by_page = {
-        entry["name"]: sheet_rel[pos // max(1, int(sheet_size))]
+        entry["name"]: sheet_rel[pos // sheet_size]
         for pos, entry in enumerate(rendered_entries)
     }
     for entry in packed_pages:
@@ -1595,6 +1919,9 @@ def build_package(
         },
         "page_hashes": page_hashes,
         "pages": packed_pages,
+        "source_regions": source_regions,
+        "skipped_region_blocks": skipped_regions,
+        "small_effect_sheets": effect_sheets,
         "capabilities": _CAPABILITY_SUMMARY,
     }
     _write_json(work / "package.json", package)
@@ -1612,6 +1939,10 @@ def build_package(
         "blocks": sum(p["block_count"] for p in packed_pages),
         "text_blocks": sum(p["text_block_count"] for p in packed_pages),
         "sheets": sheet_rel,
+        "source_regions": [entry["path"] for entry in source_regions],
+        "source_region_count": len(source_regions),
+        "small_effect_sheets": [sheet["path"] for sheet in effect_sheets],
+        "small_effect_blocks": sum(len(sheet["refs"]) for sheet in effect_sheets),
         "base_hash": base_hash,
     }
 
@@ -1671,6 +2002,13 @@ def show_blocks(
     }
 
 
+def _normalize_translation(text: str) -> str:
+    text = re.sub(r"(?:[…⋯︙]|[.．]{3,})+", "…", text)
+    for start, end, symbol in reversed(find_conversions(text)):
+        text = text[:start] + symbol + text[end:]
+    return text
+
+
 def edit_draft(
     work_dir: str | Path,
     patch: Mapping[str, Any],
@@ -1713,7 +2051,8 @@ def edit_draft(
                     errors.append(f"{where}: unknown field {key!r}")
                     continue
                 try:
-                    fields[key] = _normalize_field_value(key, value)
+                    value = _normalize_field_value(key, value)
+                    fields[key] = _normalize_translation(value) if key == "translation" else value
                 except ValueError as exc:
                     errors.append(f"{where}: {exc}")
             accepted.append((page_name, bid, fields))
@@ -1770,9 +2109,13 @@ def edit_draft(
 
 
 def _eligible_auto_layout(blk: AgentBlock) -> bool:
-    if not _plain_text(blk).strip():
-        return False
-    return bool(blk.bubble_layout or blk.det_model == "koharu")
+    """Any block with rendered text can be fitted.
+
+    Constraint selection is independent of the detector: Koharu blocks
+    use their bubble contour when present, while legacy projects fall back to
+    their own ``xyxy`` box.  Empty or decorative blocks are left untouched.
+    """
+    return bool(_plain_text(blk).strip())
 
 
 def fit_draft(
@@ -1817,36 +2160,58 @@ def fit_draft(
                             "id": bid,
                             "ref": f"{page_index}:{bid}",
                             "eligible": False,
-                            "skipped_reason": "requires bubble_layout or det_model=koharu and plain text",
+                            "skipped_reason": "block has no rendered text",
                         }
                     )
                 else:
                     ineligible_skipped += 1
                 continue
-            if blk.bubble_layout and blk.bubble_shape is not None:
-                fx, fy, fw, fh = blk.bubble_shape.frame
-                target = QRectF(float(fx), float(fy), float(fw), float(fh))
-            else:
-                x1, y1, x2, y2 = [float(v) for v in blk.xyxy[:4]]
-                target = QRectF(x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1))
-            cap = _source_font_size_hint(blk)
-            if cap is None or cap <= 0:
-                cap = max(float(blk.font_size), 4.0)
-            fit = AutoLayoutFit(blk, target, flow_profile_for_block(blk), cap)
+            target, constraint = layout_constraint(blk)
+            # Fit must measure with the alignment it will write: vertical
+            # columns share a top start edge, and the flow anchor keeps the
+            # column group centered along the contour axis.
+            layout_fields: dict[str, Any] = {}
+            if bool(blk.vertical):
+                layout_fields["alignment"] = 1
+                layout_fields["vertical_alignment"] = 0
+            measure_blk = blk
+            if layout_fields:
+                measure_blk = AgentBlock(
+                    _apply_fields_to_raw(raw, layout_fields), bid
+                )
+            cap = _fit_font_size_cap(measure_blk, constraint)
+            fit = AutoLayoutFit(
+                measure_blk,
+                target,
+                flow_profile_for_block(measure_blk),
+                cap,
+                preferred_lines=authored_line_count(measure_blk),
+            )
             fits.append(fit)
-            fit_rows.append((blk, fit, {"target": target, "base_blk": base_blk}))
+            fit_rows.append(
+                (
+                    blk,
+                    fit,
+                    {
+                        "target": target,
+                        "base_blk": base_blk,
+                        "constraint": constraint,
+                        "layout_fields": layout_fields,
+                    },
+                )
+            )
         if consistent and len(fits) > 1:
             limit_dialogue_sizes(fits)
         for blk, fit, meta in fit_rows:
             target: QRectF = meta["target"]
             new_fields: dict[str, Any] = {
-                "alignment": 1,
                 "xyxy": [
                     float(target.x()),
                     float(target.y()),
                     float(target.x() + target.width()),
                     float(target.y() + target.height()),
                 ],
+                **meta["layout_fields"],
             }
             if auto_size:
                 new_fields["font_size"] = float(fit.target)
@@ -1888,15 +2253,22 @@ def fit_draft(
                     "id": blk.bid,
                     "ref": f"{page_index}:{blk.bid}",
                     "eligible": True,
+                    "constraint": meta["constraint"],
                     "before": {
                         "font_size": round(float(meta["base_blk"].font_size), 2),
                         "xyxy": [round(v, 2) for v in meta["base_blk"].xyxy],
                         "alignment": int(meta["base_blk"].alignment or 0),
+                        "vertical_alignment": int(
+                            getattr(meta["base_blk"], "vertical_alignment", 0) or 0
+                        ),
                     },
                     "after": {
                         "font_size": round(float(effective_blk.font_size), 2),
                         "xyxy": [round(v, 2) for v in effective_blk.xyxy],
                         "alignment": int(effective_blk.alignment or 0),
+                        "vertical_alignment": int(
+                            getattr(effective_blk, "vertical_alignment", 0) or 0
+                        ),
                     },
                     "fitted_px": int(fit.fitted),
                     "changed": changed,
@@ -1943,14 +2315,15 @@ def render_draft(
             {
                 "page_index": page_index,
                 "name": page_name,
-                "image": image,
+                "image": _bounded_preview(image, _PREVIEW_MAX_EDGE, _PREVIEW_MAX_EDGE),
+                "size": (width, height),
                 "blocks": _block_summaries(
                     raw_blocks, page_name, page_index, width, height
                 ),
             }
         )
     sheets = _make_contact_sheets(
-        rendered_entries, render_dir / "sheets"
+        rendered_entries, render_dir / "sheets", _CONTACT_SHEET_CAPACITY,
     )
     sheet_rel = [str(p.relative_to(ctx.work)).replace("\\", "/") for p in sheets]
     state = {
@@ -2000,6 +2373,87 @@ def _make_crop_sheet(
         painter.drawImage(pos * (crop_w + gap), 0, image.copy(x1, y1, crop_w, crop_h))
     painter.end()
     return sheet
+
+
+def crop_source_sheets(
+    work_dir: str | Path, items: str, *, out: str | None, pad: int,
+) -> dict[str, Any]:
+    ctx = load_work_context(work_dir)
+    refs = _select_refs(ctx, items)
+    if not refs:
+        raise ValueError("--items must list at least one page_index:block_id")
+    folder = Path(out).expanduser().resolve() if out else ctx.work / "source-crops"
+    columns, capacity, tile_edge = 2, 4, 480
+    tiles: list[tuple[str, QImage]] = []
+    sheets: list[dict[str, Any]] = []
+    skipped: list[str] = []
+
+    def save_sheet() -> None:
+        first = tiles[0][0].replace(":", "_")
+        target = folder / f"source_{first}.png"
+        _save_labeled_crops(tiles, target, columns)
+        sheets.append({"path": str(target), "refs": [ref for ref, _ in tiles]})
+        tiles.clear()
+
+    for page_name in ctx.page_order:
+        bids = sorted(bid for name, bid in refs if name == page_name)
+        if not bids:
+            continue
+        original = _load_qimage(ctx.project.directory / page_name)
+        index = ctx.pages_by_name[page_name]["page_index"]
+        for bid in bids:
+            blk = AgentBlock(ctx.effective_blocks[page_name][bid], bid)
+            ref = f"{index}:{bid}"
+            try:
+                x1, y1, x2, y2 = _crop_region(blk.xyxy, original.width(), original.height(), pad)
+            except ValueError:
+                skipped.append(ref)
+                continue
+            tile = original.copy(x1, y1, x2 - x1, y2 - y1)
+            tiles.append((ref, _bounded_preview(tile, tile_edge, tile_edge)))
+            if len(tiles) == capacity:
+                save_sheet()
+    if tiles:
+        save_sheet()
+    return {"ok": True, "work": str(ctx.work), "sheets": sheets, "empty_regions": skipped}
+
+
+def crop_regions(
+    work_dir: str | Path,
+    *,
+    pages: str | None = None,
+    out: str | None = None,
+    pad: int = 28,
+) -> dict[str, Any]:
+    """Generate numbered original-image crops grouped by text-box distribution."""
+    ctx = load_work_context(work_dir)
+    selected = _select_pages(ctx, pages)
+    folder = Path(out).expanduser().resolve() if out else ctx.work / "regions"
+    if out is None and folder.exists():
+        shutil.rmtree(folder)
+    entries: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for page_name in selected:
+        page = ctx.pages_by_name[page_name]
+        width, height = int(page["width"]), int(page["height"])
+        page_index = int(page["page_index"])
+        original = _load_qimage(ctx.project.directory / page_name)
+        summaries = _block_summaries(
+            ctx.effective_blocks[page_name], page_name, page_index, width, height
+        )
+        regions, page_skipped = _save_source_regions(
+            original, summaries, page_index, page_name, width, height,
+            folder, pad=int(pad),
+        )
+        entries.extend(regions)
+        skipped.extend(page_skipped)
+    return {
+        "ok": True,
+        "work": str(ctx.work),
+        "pages": selected,
+        "regions": entries,
+        "skipped": skipped,
+    }
 
 
 def crop_blocks(
@@ -2071,20 +2525,11 @@ def crop_blocks(
 # ── inspect / review / handoff ──────────────────────────────────────────────
 
 
-def _make_overview_sheet(
-    original: QImage,
-    rendered: QImage,
-    *,
-    max_height: int = _MAX_OVERVIEW_HEIGHT,
-    gap: int = 12,
-) -> QImage:
-    def sized(image: QImage) -> QImage:
-        if image.height() <= max_height:
-            return image
-        return image.scaledToHeight(max_height, Qt.TransformationMode.SmoothTransformation)
-
-    left = sized(original)
-    right = sized(rendered)
+def _make_overview_sheet(original: QImage, rendered: QImage) -> QImage:
+    gap = 12
+    panel_width = (_PREVIEW_MAX_EDGE - gap) // 2
+    left = _bounded_preview(original, panel_width, _PREVIEW_MAX_EDGE)
+    right = _bounded_preview(rendered, panel_width, _PREVIEW_MAX_EDGE)
     width = left.width() + right.width() + gap
     height = max(left.height(), right.height())
     sheet = QImage(width, height, QImage.Format.Format_RGB32)
@@ -2130,7 +2575,7 @@ def _write_review_scaffold(ctx: WorkContext) -> tuple[Path, bool]:
 def inspect_work(
     work_dir: str | Path,
     *,
-    crops: str = "flagged",
+    crops: str = "none",
     pad: int = 28,
 ) -> dict[str, Any]:
     """Build the visual inspection pack and review.json scaffold.
@@ -2486,20 +2931,22 @@ def agent_guide() -> dict[str, Any]:
         },
         "loop": [
             "prepare <source_dir> -w <workspace> [--name NAME]",
-            "package <project_dir> -w <work_dir>",
-            "inspect -w <work_dir>  # read inspect/manifest.json, overviews and attention crops",
+            f"package {project_dir} -w {work_dir}  # numbered previews, source_regions and small_effect_sheets",
+            "read each page source_preview once for layout; read source_regions for text/OCR review",
             "edit -w <work_dir> patch.json / fit -w <work_dir>",
-            "render -w <work_dir>; crop -w <work_dir> --items p:b to inspect details",
-            "inspect -w <work_dir>; fix or write findings into review.json",
-            "qa -w <work_dir>; review -w <work_dir>",
+            "qa -w <work_dir>; inspect -w <work_dir> --crops none",
+            "regions follow the initial geometry; after moving boxes run crop -w <work_dir> --regions --pages ...",
+            "use crop -w <work_dir> --items p:b,p:b --source-sheet or a full-res triple crop only for unresolved doubts",
+            "review -w <work_dir>",
             "propose -w <work_dir> --note \"...\"",
             "apply <project_dir> <work_dir>/proposal.json --dest <review_dir>",
         ],
         "inspection": {
             "must_review": [
-                "OCR/source: verify every block's source text against a zoomed crop of the original image",
+                "read each page source_preview once for page layout and block numbering; do not re-open full-page originals for text review",
+                "read source_regions to verify OCR text and detect merged/split sentences against the original art; read small_effect_sheets for effect text",
                 "every page overview in inspect/manifest.json (left original, right current)",
-                "every attention crop; run `crop` for any other suspicious block",
+                "resolve every attention flag; use a full-resolution crop only when the region image and text cannot resolve it",
                 "translation completeness and line breaking (no orphan lines, no unintended rewrap)",
                 "typesetting style (font size consistency, stroke width, contrast, alignment)",
                 "layout and cleanup (overflow, overlap, base image residue)",
@@ -2524,6 +2971,19 @@ def agent_guide() -> dict[str, Any]:
                         "attention flag is fixed or acknowledged (accepted/needs_human).",
             },
         },
+        "typesetting_norms": {
+            "constraints": "prefer the detected bubble contour when present (bubble_layout=true with bubble_shape): fit uses the contour bands and its frame; blocks without a contour use their xyxy box; never treat the source bounding box as a bubble outline. Vertical blocks center across columns (alignment=1) and start every column at the top (vertical_alignment=0); the flow anchor keeps the whole column group centered along the contour axis. Box fit preserves horizontal alignment.",
+            "alignment": "vertical blocks center across columns (alignment=1); horizontal blocks follow the project style (center, or left for paragraph-like blocks)",
+            "vertical_alignment": "Top (0): every vertical column starts on the same top edge while the group is centered along the contour axis; do not center individual columns with vertical_alignment=1",
+            "spacing": "keep one consistent pair per project: letter_spacing about 1.1 (1.0-1.15); line_spacing about 1.1 for compact horizontal narration/profile blocks and 1.1-1.2 for bubbles (up to 1.3 only for airy styles)",
+            "font_size": "preserve the project's style size and use measured fit (fit -w ...) inside the contour/box; manual projects use a small set of style sizes (e.g. body 45/50 or 25/30), so do not recompute every block from an area formula or vary sizes per block without reason. Bubble contour fits cap at the line-box source size (`_detected_font_size`); box/legacy fits use the glyph-mask estimate; existing style sizes remain the fallback ceiling. Fit preserves the authored explicit line/column count by shrinking first and only adds natural wraps when even the minimum readable size cannot keep those breaks.",
+            "box": "keep the source center; without a bubble contour, widen vertical blocks only by the measured column needs and grow horizontal blocks in height; stay inside the page. Prefer bubble contour frames when present instead of rescaling the source box.",
+            "line_breaks": "preserve explicit \\n and rich_text paragraph breaks; they encode semantic columns/lines. Re-break only deliberately: vertical columns usually 2-6 CJK chars, keep punctuation with its phrase, avoid 1-char orphan lines; half-width spaces are pauses/gaps, not line breaks. When the translation is much longer than the source bubble, first tighten the wording or adjust semantic breaks without losing meaning; then let fit choose the font size. Do not fix overflow by shrinking text to an unreadable size when a shorter phrasing is available.",
+            "horizontal_text": "for horizontal narration, synopsis, captions and profile descriptions, follow the source's line/paragraph structure and use the full available width; break only at real paragraph or sentence boundaries (not every short phrase), keep body size near the source style (for example about 20px for small profile blocks), and keep line_spacing near 1.1 so multi-line descriptions stay compact. The 2-6 char short-line rule applies to vertical columns/bubbles, not horizontal wide blocks.",
+            "quotes": "type full-width Japanese corner brackets 「」 and nested 『』 in both horizontal and vertical text; do not type half-width ｢｣, Chinese curly quotes (“”) or ASCII double quotes. In vertical layout the renderer rotates/aligns them and the project's halfwidth_jp_corner_brackets setting compacts them like manually typed brackets; enable that setting when the project expects the compact vertical look",
+            "punctuation": "keep the project's dash convention; do not use runs of half-width spaces to fake line breaks",
+            "background_stroke": "for non-bubble text over busy, patterned or mixed-contrast artwork, inspect the rendered crop and add a stroke only where the background interferes with readability; tune only stroke_width (about 0.08-0.18 of the font size for subtle separation, up to 0.30 for heavy/dark backgrounds) and keep the project's default inverse-of-font-color auto-follow instead of setting stroke color manually. Leave clean solid bubbles/plain backgrounds at stroke_width=0; record which non-bubble blocks were checked and the chosen widths in the report.",
+        },
         "handoff": {
             "open_gui": "In Ballon use Open Folder ... (or Open Project ...) and pick "
                         "review_dir; it is a normal project, no special AI menu exists.",
@@ -2538,6 +2998,8 @@ def agent_guide() -> dict[str, Any]:
             "style taste are judged from overviews/crops.",
             "Bubble contour, effect stacks, onomatopoeia fonts and base-image repair residue "
             "stay manual in Ballon.",
+            "source_regions are geometric proximity groups for evidence only; they do not "
+            "split/merge OCR blocks or prove that a sentence boundary is correct.",
         ],
     }
 
@@ -2801,33 +3263,34 @@ def _write_defect_sheet(ctx: WorkContext, issues: Sequence[dict[str, Any]]) -> l
         return []
     crops_dir = ctx.work / "qa_defects"
     crops_dir.mkdir(parents=True, exist_ok=True)
-    rows: list[tuple[dict[str, Any], QImage]] = []
+    rows: list[QImage] = []
+    cached_page = None
     for page_name, bid in unique[:12]:
         page = ctx.pages_by_name[page_name]
         page_index = int(page["page_index"])
         width, height = int(page["width"]), int(page["height"])
-        original_path, base_path, _ = _base_image_path(ctx.project, page_name)
-        original_image = _load_qimage(original_path)
-        base_image = _load_qimage(base_path)
-        rendered_image = render_page_image(
-            base_image, ctx.effective_blocks[page_name], ctx.project.directory
-        )
         raw = ctx.effective_blocks[page_name][bid]
         blk = AgentBlock(raw, bid)
-        region = _crop_region(blk.xyxy, width, height, 24)
+        try:
+            region = _crop_region(blk.xyxy, width, height, 24)
+        except ValueError:
+            continue
+        if page_name != cached_page:
+            original_path, base_path, _ = _base_image_path(ctx.project, page_name)
+            original_image = _load_qimage(original_path)
+            base_image = original_image if base_path == original_path else _load_qimage(base_path)
+            rendered_image = render_page_image(
+                base_image, ctx.effective_blocks[page_name], ctx.project.directory
+            )
+            cached_page = page_name
         sheet = _make_crop_sheet(original_image, base_image, rendered_image, region)
-        row_issues = [i for i in issues if i["page"] == page_name and i["id"] == bid]
-        detail = {
-            "ref": f"{page_index}:{bid}",
-            "codes": [i["code"] for i in row_issues],
-        }
-        rows.append((detail, sheet))
+        rows.append(sheet)
         sheet.save(str(crops_dir / f"{page_index}_{bid}.png"), "PNG")
     if not rows:
         return []
     target_w = 960
     scaled: list[QImage] = []
-    for _, image in rows:
+    for image in rows:
         scale = min(1.0, target_w / max(1, image.width()))
         scaled.append(
             image.scaled(

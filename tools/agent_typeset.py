@@ -73,8 +73,8 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="agent_typeset",
         description="Headless typesetting session for Ballon projects (agent-facing).",
         epilog=(
-            "Loop: prepare -> package -> inspect overviews/crops -> edit or fit -> "
-            "render/inspect -> qa -> review.json -> review -> propose -> apply. "
+            "Loop: prepare -> package source previews/effect sheets -> edit or fit -> "
+            "qa -> inspect overviews and targeted crops -> review -> propose -> apply. "
             "The source project is never modified; apply writes a normal project "
             "copy with AI_REVIEW.md and metadata."
         ),
@@ -107,7 +107,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("project_dir")
     p.add_argument("-w", "--work", required=True)
     p.add_argument("--pages", default=None, help="Page range/index list, e.g. 0-4,7")
-    p.add_argument("--sheet-size", type=int, default=6, help="Pages per contact sheet")
+    p.add_argument("--sheet-size", type=int, default=6, help="Pages per contact sheet (1–6)")
 
     p = sub.add_parser("show", help="Show current block summaries after draft edits")
     p.add_argument("-w", "--work", required=True)
@@ -131,12 +131,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("-w", "--work", required=True)
     p.add_argument("--pages", default=None)
 
-    p = sub.add_parser("crop", help="Original | base | draft triple crops")
+    p = sub.add_parser("crop", help="Targeted crops or auto-grouped source regions")
     p.add_argument("-w", "--work", required=True)
-    p.add_argument("--items", required=True,
+    p.add_argument("--items", default=None,
                    help="Comma list of page_index:block_id refs")
-    p.add_argument("--out", default=None, help="Output file (single item) or directory")
+    p.add_argument("--regions", action="store_true",
+                   help="Auto-group text blocks spatially into numbered source regions")
+    p.add_argument("--pages", default=None,
+                   help="Page range/index list for --regions (e.g. 0-4,7)")
+    p.add_argument("--out", default=None, help="Output file (single triple crop) or directory")
     p.add_argument("--pad", type=int, default=24, help="Context padding in pixels")
+    p.add_argument("--source-sheet", action="store_true", help="Group numbered original-only crops")
 
     p = sub.add_parser("qa", help="Deterministic layout QA and defect crops")
     p.add_argument("-w", "--work", required=True)
@@ -149,8 +154,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--crops",
         choices=("flagged", "all", "none"),
-        default="flagged",
-        help="Which blocks get original|base|draft crops (default: flagged)",
+        default="none",
+        help="Which blocks get original|base|draft crops (default: none)",
     )
     p.add_argument("--pad", type=int, default=28, help="Crop padding in pixels")
 
@@ -233,7 +238,14 @@ def _dispatch(args: argparse.Namespace) -> dict:
     if args.command == "render":
         return core.render_draft(args.work, pages=args.pages)
     if args.command == "crop":
-        return core.crop_blocks(args.work, args.items, out=args.out, pad=args.pad)
+        if args.regions:
+            if args.items or args.source_sheet:
+                raise ValueError("--regions cannot be combined with --items or --source-sheet")
+            return core.crop_regions(args.work, pages=args.pages, out=args.out, pad=args.pad)
+        if not args.items:
+            raise ValueError("crop requires --items or --regions")
+        crop = core.crop_source_sheets if args.source_sheet else core.crop_blocks
+        return crop(args.work, args.items, out=args.out, pad=args.pad)
     if args.command == "qa":
         return core.run_qa(args.work)
     if args.command == "inspect":

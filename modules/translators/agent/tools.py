@@ -125,7 +125,13 @@ AGENT_TOOL_DEFINITIONS = [
             "the ONLY way to deliver results. 'translations' maps every "
             "block id from the task to its translation string. All ids "
             "must be covered; ids reported as missing must be submitted "
-            "in a follow-up call."
+            "in a follow-up call. Keep wording concise and natural for the "
+            "bubble; when the source is short, prefer a shorter phrasing that "
+            "preserves meaning. Follow the source's line structure where it "
+            "reads naturally: use \\n for vertical comic columns and only at "
+            "real paragraph/sentence boundaries in horizontal blocks, using "
+            "full line width. Use full-width 「」/『』 rather than half-width "
+            "｢｣, curly or ASCII quotes; layout handles vertical compact display."
         ),
         "input_schema": {
             "type": "object",
@@ -134,7 +140,8 @@ AGENT_TOOL_DEFINITIONS = [
                     "type": "object",
                     "description": (
                         'Mapping of block id to translation, '
-                        'e.g. {"1": "...", "2": "..."}'
+                        'e.g. {"1": "...", "2": "..."}. Use \\n for '
+                        "semantic comic line/column breaks where needed."
                     ),
                     "additionalProperties": {"type": "string"},
                 },

@@ -45,6 +45,31 @@ def build_system_message(
     lines.append(
         "6. Never merge, split, reorder or invent blocks: exactly one translation string per id."
     )
+    lines.append(
+        "7. For comic lettering, match the source's line structure: when the source "
+        "already has explicit line breaks, keep roughly the same number of lines and "
+        "break near the source's break positions where the wording allows; do not "
+        "split one source line into several short lines when the block has room. In "
+        "vertical speech bubbles, \\n separates columns (CJK columns usually 2-6 "
+        "characters) with punctuation kept with its phrase; in horizontal narration, "
+        "synopsis, captions and profile/description blocks, use the full line width "
+        "and use \\n only at real paragraph or sentence boundaries. Omit breaks for "
+        "short single-line text and never use spaces to fake line breaks."
+    )
+    lines.append(
+        "8. Fit comic bubbles: keep translations concise and natural. When the "
+        "source is short, do not pad with repeated subjects, filler or explanations; "
+        "prefer a shorter idiomatic phrasing over a long literal one while keeping "
+        "meaning, tone and key information. Break lines/columns to suit the bubble "
+        "space instead of cramming many characters into one line."
+    )
+    lines.append(
+        "9. Use full-width Japanese corner brackets 「」 (nested 『』) for quoted "
+        "words and titles in both horizontal and vertical text; do not type the "
+        "half-width forms ｢｣. Vertical layout and the project's corner-bracket "
+        "option handle rotation and compact display. Avoid Chinese curly quotes "
+        "(“”) and ASCII double quotes."
+    )
     contract = "\n".join(lines)
     if synopsis:
         contract += "\n\n" + synopsis_section(synopsis)
@@ -238,6 +263,17 @@ def build_user_task_message(
     parts.append(
         "Translate the following text blocks and deliver them via "
         "submit_translations, covering every id:"
+    )
+    parts.append(
+        "Line-break rule: follow the source's line structure where the wording "
+        "allows; in vertical speech bubbles use \\n for columns (CJK columns "
+        "usually 2-6 characters, punctuation attached) and in horizontal narration "
+        "or info blocks use the full line width with breaks only at real paragraph "
+        "or sentence boundaries. Never use spaces to fake breaks. Keep wording "
+        "concise for the bubble: when the source is short, prefer a natural "
+        "shorter phrasing that preserves meaning over a long literal one. Use "
+        "full-width Japanese corner brackets 「」/『』 (not half-width ｢｣, curly "
+        "quotes or ASCII double quotes) in both orientations."
     )
     entries = []
     for i, text in enumerate(src_list):

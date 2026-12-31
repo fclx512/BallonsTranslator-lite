@@ -125,7 +125,8 @@ class AgentTypesetSessionTest(unittest.TestCase):
         fitted = fit["results"][0]
         self.assertTrue(fitted["eligible"])
         self.assertLess(fitted["after"]["font_size"], fitted["before"]["font_size"])
-        self.assertEqual(fitted["after"]["alignment"], 1)
+        # Horizontal box blocks keep their authored alignment.
+        self.assertEqual(fitted["after"]["alignment"], 0)
         self.assertEqual(core.run_qa(self.work)["verdict"], "pass")
 
         edit = core.edit_draft(
@@ -144,6 +145,7 @@ class AgentTypesetSessionTest(unittest.TestCase):
         inspected = core.inspect_work(self.work)
         self.assertTrue(inspected["ok"])
         self.assertEqual(inspected["attention_count"], 0)
+        self.assertEqual(inspected["crops"], 0)
         self.assertTrue(Path(inspected["manifest"]).is_file())
         self.assertTrue(
             (self.work / "inspect" / "overviews" / "00.jpg").is_file()
@@ -207,6 +209,280 @@ class AgentTypesetSessionTest(unittest.TestCase):
         )
         self.assertIsNone(resolve_ai_draft_project(self.project))
 
+    def test_package_bounds_previews_and_groups_only_small_effects(self) -> None:
+        project_json = self.project / "imgtrans_proj.json"
+        payload = json.loads(project_json.read_text(encoding="utf-8"))
+        small = {"xyxy": [10, 10, 75, 85], "label": "onomatopoeia", "text": ["ド"]}
+        payload["pages"] = {
+            "p1.png": [small] * 9 + [
+                {**small, "label": "text", "xyxy": [500, 500, 565, 575]},
+                {**small, "xyxy": [500, 500, 565, 575]},
+                {**small, "xyxy": [50, 50, 350, 150]},
+                {**small, "translation": "砰"},
+                {**small, "xyxy": [2500, 10, 2565, 85]},
+            ],
+            "p2.png": [small] * 8,
+        }
+        for name, size in {"p1.png": (2400, 1200), "p2.png": (1200, 2400)}.items():
+            image = QImage(*size, QImage.Format.Format_RGB32)
+            image.fill(QColor("white"))
+            self.assertTrue(image.save(str(self.project / name)))
+        project_json.write_text(json.dumps(payload), encoding="utf-8")
+        original = project_json.read_bytes()
+
+        result = core.build_package(self.project, self.work)
+        package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["small_effect_blocks"], 17)
+        sheets = package["small_effect_sheets"]
+        self.assertEqual([s["refs"] for s in sheets], [
+            [f"0:{i}" for i in range(9)] + [f"1:{i}" for i in range(7)], ["1:7"],
+        ])
+        self.assertEqual(sum(len(p["blocks"]) for p in package["pages"]), 22)
+        for page, expected in zip(package["pages"], [(1080, 540), (540, 1080)]):
+            for key in ("source_preview", "preview"):
+                preview = QImage(str(self.work / page[key]))
+                self.assertEqual((preview.width(), preview.height()), expected)
+        rendered = core.render_draft(self.work)
+        inspected = core.inspect_work(self.work, crops="none")
+        manifest = json.loads(Path(inspected["manifest"]).read_text(encoding="utf-8"))
+        for path in [*rendered["sheets"], *result["sheets"], *result["small_effect_sheets"],
+                     *(p["overview"] for p in manifest["pages"])]:
+            image = QImage(str(self.work / path))
+            self.assertTrue(0 < max(image.width(), image.height()) <= 1080, path)
+        full = QImage(str(self.work / rendered["pages"][0]))
+        self.assertEqual((full.width(), full.height()), (2400, 1200))
+        source = core.crop_source_sheets(self.work, "1:7,0:13,0:11,0:1,1:0,0:9", out=None, pad=24)
+        self.assertEqual(source["empty_regions"], ["0:13"])
+        self.assertEqual([s["refs"] for s in source["sheets"]], [
+            ["0:1", "0:9", "0:11", "1:0"], ["1:7"],
+        ])
+        for sheet in source["sheets"]:
+            image = QImage(sheet["path"])
+            self.assertTrue(0 < max(image.width(), image.height()) <= 1080)
+        core.edit_draft(self.work, {"pages": {"p1.png": [{"id": 13, "translation": "越界"}]}})
+        qa = core.run_qa(self.work)
+        self.assertIn(("0:13", "out_of_bounds"), {(i["ref"], i["code"]) for i in qa["issues"]})
+        self.assertEqual(project_json.read_bytes(), original)
+
+    def test_package_builds_source_regions_and_crop_refreshes(self) -> None:
+        project_json = self.project / "imgtrans_proj.json"
+        payload = json.loads(project_json.read_text(encoding="utf-8"))
+        base = payload["pages"]["p1.png"][0]
+
+        def block(xyxy: list[int], *, label: str = "text", translation: str = "译文") -> dict:
+            return {**copy.deepcopy(base), "xyxy": xyxy, "label": label,
+                    "translation": translation}
+
+        payload["pages"] = {
+            "p1.png": [
+                block([80, 90, 280, 240]), block([300, 100, 500, 230]),
+                block([50, 1000, 220, 1230]), block([800, 1000, 940, 1150],
+                                                    label="onomatopoeia", translation=""),
+                block([2000, 2000, 2100, 2100], translation=""),
+            ],
+            "p2.png": [block([100, 100, 400, 300]), block([450, 110, 700, 280])],
+        }
+        for name, size in {"p1.png": (1200, 1600), "p2.png": (1000, 1200)}.items():
+            image = QImage(*size, QImage.Format.Format_RGB32)
+            image.fill(QColor("white"))
+            self.assertTrue(image.save(str(self.project / name)))
+        project_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        original = project_json.read_bytes()
+
+        result = core.build_package(self.project, self.work)
+        package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["source_region_count"], 3)
+        self.assertEqual(len(result["source_regions"]), 3)
+        self.assertEqual(package["skipped_region_blocks"], ["0:4"])
+        self.assertEqual(len(package["source_regions"]), 3)
+        by_ref = {ref: region for region in package["source_regions"] for ref in region["refs"]}
+        self.assertEqual(set(by_ref), {"0:0", "0:1", "0:2", "1:0", "1:1"})
+        self.assertEqual(by_ref["0:0"]["path"], by_ref["0:1"]["path"])
+        self.assertNotEqual(by_ref["0:0"]["path"], by_ref["0:2"]["path"])
+        self.assertEqual(by_ref["1:0"]["path"], by_ref["1:1"]["path"])
+        first = by_ref["0:0"]
+        self.assertLessEqual(first["region"][0], 80)
+        self.assertGreaterEqual(first["region"][2], 500)
+        self.assertLessEqual(first["size"][0], 1080)
+        self.assertLessEqual(first["size"][1], 1080)
+        self.assertTrue((self.work / first["path"]).is_file())
+        self.assertNotIn("0:3", by_ref)
+        self.assertEqual(project_json.read_bytes(), original)
+
+        core.edit_draft(self.work, {"pages": {"p1.png": [{"id": 0, "xyxy": [1000, 200, 1100, 300]}]}})
+        custom = self.root / "region_out"
+        refreshed = core.crop_regions(self.work, pages="0", out=custom)
+        self.assertEqual(refreshed["pages"], ["p1.png"])
+        self.assertEqual(refreshed["skipped"], ["0:4"])
+        moved = {ref: entry for entry in refreshed["regions"] for ref in entry["refs"]}
+        self.assertEqual(set(moved), {"0:0", "0:1", "0:2"})
+        self.assertNotEqual(moved["0:0"]["path"], moved["0:1"]["path"])
+        self.assertTrue(Path(moved["0:0"]["path"]).is_file())
+
+    def test_edit_normalizes_translation_punctuation_only(self) -> None:
+        core.build_package(self.project, self.work)
+        patch = {"pages": {"p1.png": [{
+            "id": 0, "source": "原文！？……", "translation": "什么！？……⋯\n真的！！.... 1.2",
+        }]}}
+        expected = "什么⁉…\n真的‼… 1.2"
+        applied = core.edit_draft(self.work, patch)["changed_blocks"][0]["applied"]
+        self.assertEqual(applied, {"source": "原文！？……", "translation": expected})
+        self.assertEqual(core.show_blocks(self.work)["blocks"][0]["translation"], expected)
+        self.assertTrue(core.fit_draft(self.work)["results"][0]["eligible"])
+        self.assertEqual(core.show_blocks(self.work)["blocks"][0]["translation"], expected)
+
+    def test_fit_constraint_policy_and_line_break_preservation(self) -> None:
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        first = payload["pages"]["p1.png"][0]
+        first.update(
+            {
+                "xyxy": [80, 80, 200, 180],
+                "translation": "第一行\n第二行",
+                "rich_text": "",
+                "bubble_layout": True,
+                "src_is_vertical": True,
+                "_source_font_size": 18.0,
+                "_detected_font_size": 40.0,
+                "bubble_shape": {
+                    "frame": [20, 20, 280, 210],
+                    "nodes": [
+                        [0, 0, 0, 0, 0, 0],
+                        [1, 0, 1, 0, 1, 0],
+                        [1, 1, 1, 1, 1, 1],
+                        [0, 1, 0, 1, 0, 1],
+                    ],
+                },
+            }
+        )
+        first["fontformat"]["vertical"] = True
+        first["fontformat"]["alignment"] = 0
+        legacy = copy.deepcopy(first)
+        legacy.pop("bubble_layout", None)
+        legacy.pop("bubble_shape", None)
+        legacy.update(
+            {
+                "det_model": "ppocrv6_onnx",
+                "translation": "短句",
+                "fontformat": dict(
+                    first["fontformat"], font_size=12.0
+                ),
+            }
+        )
+        legacy.pop("_source_font_size", None)
+        legacy["_detected_font_size"] = -1.0
+        payload["pages"]["p1.png"] = [first, legacy]
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+
+        core.build_package(self.project, self.work)
+        fitted = core.fit_draft(self.work)
+        by_id = {row["id"]: row for row in fitted["results"]}
+        self.assertEqual(by_id[0]["constraint"], "bubble")
+        self.assertEqual(by_id[1]["constraint"], "box")
+        self.assertEqual(by_id[1]["after"]["font_size"], 12.0)
+        self.assertGreaterEqual(by_id[0]["after"]["font_size"], 30.0)
+        self.assertEqual(by_id[0]["after"]["vertical_alignment"], 0)
+        blocks = core.show_blocks(self.work)["blocks"]
+        self.assertEqual(blocks[0]["translation"], "第一行\n第二行")
+        self.assertEqual(blocks[0]["layout_constraint"], "bubble")
+        self.assertEqual(blocks[0]["vertical_alignment"], 0)
+        self.assertEqual(
+            blocks[0]["xyxy"], [20.0, 20.0, 300.0, 230.0]
+        )
+        self.assertEqual(blocks[1]["translation"], "短句")
+
+    def test_vertical_bubble_fit_measures_centered_alignment(self) -> None:
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        block = payload["pages"]["p1.png"][0]
+        block.update(
+            {
+                "xyxy": [33.629, 601.992, 234.533, 913.744],
+                "translation": "艾露！\n再累也要\n把臂摆好！",
+                "rich_text": "",
+                "bubble_layout": True,
+                "src_is_vertical": True,
+                "_source_font_size": 25.0833,
+                "_detected_font_size": 32.0,
+                "bubble_shape": {
+                    "frame": [33.629, 601.992, 200.904, 311.752],
+                    "nodes": [
+                        [0.90427, 0.63663, 1.0, 0.40216, 0.80855, 0.8711],
+                        [0.32667, 0.92454, 0.54995, 1.0, 0.1034, 0.84908],
+                        [0.09573, 0.36337, 0.0, 0.59784, 0.19145, 0.1289],
+                        [0.67333, 0.07546, 0.45005, 0.0, 0.8966, 0.15092],
+                    ],
+                },
+            }
+        )
+        block["fontformat"].update(
+            {
+                "font_family": "Noto Serif SC",
+                "font_size": 32.0,
+                "font_weight": 700,
+                "alignment": 1,
+                "vertical_alignment": 0,
+                "vertical": True,
+                "line_spacing": 1.2,
+                "letter_spacing": 1.1,
+            }
+        )
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        canvas = QImage(360, 1000, QImage.Format.Format_RGB32)
+        canvas.fill(QColor(255, 255, 255))
+        canvas.save(str(self.project / "p1.png"), "PNG")
+
+        core.build_package(self.project, self.work)
+        fitted = core.fit_draft(self.work)
+        row = fitted["results"][0]
+        self.assertEqual(row["constraint"], "bubble")
+        self.assertEqual(row["after"]["vertical_alignment"], 0)
+        self.assertLessEqual(row["after"]["font_size"], 32.0)
+        qa = core.run_qa(self.work)
+        self.assertEqual(qa["summary"]["hard_fail_count"], 0)
+
+    def test_fit_shrinks_before_adding_wrapped_lines(self) -> None:
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        block = payload["pages"]["p1.png"][0]
+        block.update(
+            {
+                "xyxy": [30, 30, 190, 230],
+                "translation": "第一行译文非常非常长\n短",
+                "rich_text": "",
+                "bubble_layout": False,
+                "_source_font_size": 30.0,
+                "_detected_font_size": -1.0,
+            }
+        )
+        block["fontformat"].update(
+            {
+                "font_family": "Noto Serif SC",
+                "font_size": 30.0,
+                "vertical": True,
+                "alignment": 1,
+                "vertical_alignment": 0,
+                "line_spacing": 1.2,
+                "letter_spacing": 1.1,
+            }
+        )
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+
+        core.build_package(self.project, self.work)
+        fitted = core.fit_draft(self.work)
+        row = fitted["results"][0]
+        self.assertEqual(row["constraint"], "box")
+        # At 30px the block fits only by wrapping the explicit first line
+        # into extra columns; preserving the authored 2 columns shrinks it.
+        self.assertLess(row["after"]["font_size"], 30.0)
+        self.assertEqual(core.run_qa(self.work)["summary"]["hard_fail_count"], 0)
+
     def test_inspect_attention_and_review_gate(self) -> None:
         payload_path = self.project / "imgtrans_proj.json"
         payload = json.loads(payload_path.read_text(encoding="utf-8"))
@@ -239,6 +515,11 @@ class AgentTypesetSessionTest(unittest.TestCase):
             self.work, {"pages": {"p1.png": [{"id": 0, "font_size": 31.0}]}}
         )
         inspected = core.inspect_work(self.work)
+        self.assertEqual(inspected["crops"], 0)
+        self.assertEqual(inspected["attention"], [
+            {**item, "crop": None}
+            for item in core.inspect_work(self.work, crops="flagged")["attention"]
+        ])
         codes_by_ref: dict[str, set[str]] = {}
         for item in inspected["attention"]:
             codes_by_ref.setdefault(item["ref"], set()).add(item["code"])
