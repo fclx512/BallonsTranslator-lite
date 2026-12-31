@@ -26,7 +26,6 @@ class NavItemModel(QAbstractListModel):
             {"kind": "item", "key": "typesetting", "title": QCoreApplication.translate("ConfigPanel", "Typesetting")},
             {"kind": "item", "key": "interface", "title": QCoreApplication.translate("ConfigPanel", "Interface")},
             {"kind": "item", "key": "shortcuts", "title": QCoreApplication.translate("ConfigPanel", "Shortcuts")},
-            {"kind": "item", "key": "quick_menus", "title": QCoreApplication.translate("ConfigPanel", "Quick Menus")},
             {"kind": "item", "key": "config_mgmt", "title": QCoreApplication.translate("ConfigPanel", "App")},
             {"kind": "item", "key": "workbench_temp", "title": QCoreApplication.translate("ConfigPanel", "Workbench")},
         ]

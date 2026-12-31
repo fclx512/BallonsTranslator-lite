@@ -69,10 +69,6 @@ ShellMenu {
             text: qsTranslate("Canvas", "Auto layout"),
             needSelection: true
         }
-        case "normalize_breaks": return {
-            objectName: "canvasCtx_normalize_breaks",
-            text: qsTranslate("TitleBar", "Normalize Breaks…")
-        }
         case "reorder": return {
             objectName: "canvasCtx_reorder",
             text: qsTranslate("TitleBar", "Path Reorder…")

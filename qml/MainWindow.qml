@@ -289,7 +289,7 @@ ApplicationWindow {
         }
 
         // Typing section floating cards sit above the shell content and below
-        // pipeline/pie/status overlays; cards slide horizontally from the
+        // pipeline/status overlays; cards slide horizontally from the
         // column side rather than scaling out of their trigger icon.
         TypingSectionOverlay {
             id: sectionOverlay
@@ -351,12 +351,6 @@ ApplicationWindow {
             anchors.fill: contentRoot
             anchors.topMargin: titleBar.height
             z: 80
-        }
-
-        // Runtime quick-menu overlay (legacy ui/pie_menu.py).
-        PieMenuOverlay {
-            anchors.fill: parent
-            z: 95
         }
 
         // Transient status/error banner (redetect/Photoshop prompts etc.).
@@ -719,17 +713,6 @@ ApplicationWindow {
         onActivated: MainWindow.triggerAction("global_search")
     }
     Shortcut {
-        sequences: window.shortcutMap["escape"] || []
-        enabled: (MainWindow.alignModeActive || MainWindow.colorSampleMode)
-                 && !Pipeline.isRunning
-        onActivated: {
-            if (MainWindow.alignModeActive)
-                MainWindow.requestAlignCancel()
-            else
-                MainWindow.cancelColorSample()
-        }
-    }
-    Shortcut {
         sequences: window.shortcutMap["space_inpaint"] || []
         enabled: MainWindow.paintMode && MainWindow.drawingTool === "rect"
                  && !Pipeline.isRunning && !window.editingText
@@ -764,12 +747,6 @@ ApplicationWindow {
         enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
                  && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.setSoftKeyboardEnabled(!MainWindow.softKeyboardEnabled)
-    }
-    Shortcut {
-        sequences: window.shortcutMap["advanced_align"] || []
-        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
-                 && !MainWindow.inpaintConfirmPending
-        onActivated: MainWindow.triggerAction("whole_book_align")
     }
     Shortcut {
         sequences: window.shortcutMap["toggle_original_opacity"] || []

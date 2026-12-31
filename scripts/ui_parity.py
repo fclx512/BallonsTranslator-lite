@@ -16,9 +16,9 @@ Outputs under ``--out`` (default ``tmp/ui_parity``)::
     report.md                 label/shortcut coverage diff, control summary,
                               skipped scenes and reasons
 
-Default scenes cover the 8 main-window states, all 10 settings pages, the run
+Default scenes cover the 8 main-window states, all 9 settings pages, the run
 pipeline dialog and all 10 Tools/Help dialogs (About + 9 tool windows).  Two
-legacy dialog scenes (path reorder / pair no-text) are captured on the QML side
+the legacy dialog scene (path reorder) is captured on the QML side
 only and reported as skipped with their structural reason.  Label comparison
 normalises rich text (HTML tags/entities stripped, ``<br>``/block tags split
 into lines, ``Label: value`` split into label + value).
@@ -68,17 +68,11 @@ DEFAULT_SCENES = (
     "settings.app",
     "settings.workbench",
     "settings.shortcuts",
-    "settings.quick_menus",
     "run_pipeline.main",
     "dialogs.about",
-    "dialogs.normalize_breaks",
-    "dialogs.whole_book_align",
     "dialogs.path_reorder",
-    "dialogs.pair_no_text",
     "dialogs.workbench_merge",
     "dialogs.workbench_simple_inpaint",
-    "dialogs.color_palette",
-    "dialogs.translation_prep",
     "dialogs.font_style_manager",
 )
 

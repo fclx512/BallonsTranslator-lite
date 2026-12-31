@@ -43,7 +43,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QCursor, QFont, QGuiApplication, QMouseEvent, QWheelEvent
+from PySide6.QtGui import QFont, QGuiApplication, QMouseEvent, QWheelEvent
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterSingletonInstance, qmlRegisterType
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -71,7 +71,6 @@ from .settings_llm import LlmProfileController
 from .settings_models import ModelsController
 from .settings_pipeline import PipelineController
 from .settings_project import ProjectController
-from .settings_quickmenus import QuickMenusController
 from .settings_shortcuts import ShortcutsController
 from .settings_typesetting import FontExclusionController, TypesettingController
 from .settings_workbench import WorkbenchController
@@ -85,14 +84,9 @@ QML_ENTRY = QML_DIR / "MainWindow.qml"
 SETTINGS_QML = QML_DIR / "SettingsWindow.qml"
 PIPELINE_QML = QML_DIR / "pipeline" / "RunPipelineDialog.qml"
 ABOUT_QML = QML_DIR / "dialogs" / "AboutDialog.qml"
-NORMALIZE_QML = QML_DIR / "dialogs" / "NormalizeBreaksDialog.qml"
-ALIGN_QML = QML_DIR / "dialogs" / "WholeBookAlignDialog.qml"
 PATH_REORDER_QML = QML_DIR / "dialogs" / "PathReorderDialog.qml"
-PAIR_NO_TEXT_QML = QML_DIR / "dialogs" / "PairNoTextDialog.qml"
 WORKBENCH_MERGE_QML = QML_DIR / "dialogs" / "WorkbenchMergeDialog.qml"
 WORKBENCH_SIMPLE_QML = QML_DIR / "dialogs" / "WorkbenchSimpleInpaintDialog.qml"
-COLOR_PALETTE_QML = QML_DIR / "dialogs" / "ColorPaletteDialog.qml"
-TRANSLATION_PREP_QML = QML_DIR / "dialogs" / "TranslationPrepDialog.qml"
 FONT_STYLE_QML = QML_DIR / "dialogs" / "FontStyleManagerDialog.qml"
 TRANSLATE_DIR = ROOT / "translate"
 DEMO_DIR = ROOT / "tmp" / "mainshell_agent" / "demo_project"
@@ -115,7 +109,6 @@ class MainWindowContext:
     extra_controllers: list[object] = field(default_factory=list)
     run_pipeline: RunPipelineController | None = None
     shortcuts: ShortcutsController | None = None
-    quick_menus: QuickMenusController | None = None
     typesetting: TypesettingController | None = None
     fonts: FontExclusionController | None = None
 
@@ -216,7 +209,6 @@ def create_main_window_context(
     settings_pipeline = PipelineController(persist=persist)
     llm = LlmProfileController(persist=persist)
     shortcuts = ShortcutsController(persist=persist)
-    quick_menus = QuickMenusController(persist=persist)
     llm.profilesChanged.connect(settings_pipeline.refreshProfiles)
 
     page_names = [page.name for page in controller._pages]
@@ -250,7 +242,6 @@ def create_main_window_context(
         (PipelineController, "SettingsPipeline", settings_pipeline),
         (LlmProfileController, "SettingsLlm", llm),
         (ShortcutsController, "SettingsShortcuts", shortcuts),
-        (QuickMenusController, "SettingsQuickMenus", quick_menus),
     ):
         qmlRegisterSingletonInstance(cls, "Ballons.Backend", 1, 0, name, obj)
     qmlRegisterSingletonInstance(
@@ -298,12 +289,11 @@ def create_main_window_context(
         warnings=warnings,
         extra_controllers=[
             nav_model, project, typesetting, fonts, app_settings, workbench,
-            models, settings_pipeline, llm, shortcuts, quick_menus,
+            models, settings_pipeline, llm, shortcuts,
             prototype_bridge,
         ],
         run_pipeline=run_pipeline,
         shortcuts=shortcuts,
-        quick_menus=quick_menus,
         typesetting=typesetting,
         fonts=fonts,
     )
@@ -373,25 +363,14 @@ def create_main_window_context(
             _show_child_window(PIPELINE_QML, "runPipelineWindow")
         elif action_id == "about":
             _show_child_window(ABOUT_QML, "aboutWindow")
-        elif action_id == "normalize_breaks":
-            _show_child_window(NORMALIZE_QML, "normalizeBreaksWindow")
-        elif action_id == "whole_book_align":
-            _show_child_window(ALIGN_QML, "wholeBookAlignWindow")
         elif action_id == "path_reorder":
             _show_child_window(PATH_REORDER_QML, "pathReorderWindow")
-        elif action_id == "pair_no_text":
-            _show_child_window(PAIR_NO_TEXT_QML, "pairNoTextWindow")
         elif action_id == "workbench_merge":
             controller.planWorkbenchMerge()
             _show_child_window(WORKBENCH_MERGE_QML, "workbenchMergeWindow")
         elif action_id == "workbench_simple_inpaint":
             controller.planWorkbenchSimpleInpaint()
             _show_child_window(WORKBENCH_SIMPLE_QML, "workbenchSimpleInpaintWindow")
-        elif action_id == "workbench_fg_palette":
-            _show_child_window(COLOR_PALETTE_QML, "colorPaletteWindow")
-        elif action_id == "workbench_translation_prep":
-            controller.loadTranslationPrep()
-            _show_child_window(TRANSLATION_PREP_QML, "translationPrepWindow")
         elif action_id == "font_style_manager":
             _show_child_window(FONT_STYLE_QML, "fontStyleManagerWindow")
 
@@ -439,15 +418,8 @@ def create_main_window_context(
     )
     controller.actionRequested.connect(_on_action)
     settings.clipTextOverflowChanged.connect(controller.onClipTextOverflowChanged)
-    # Live shortcut / quick-menu edits from the settings window.
+    # Live shortcut edits from the settings window.
     shortcuts.shortcutsEdited.connect(controller.refreshShortcuts)
-    for signal in (
-        quick_menus.menusChanged,
-        quick_menus.previewChanged,
-        quick_menus.currentChanged,
-        quick_menus.conflictChanged,
-    ):
-        signal.connect(controller.refreshPieMenus)
     # Typesetting switches that affect existing block rendering invalidate
     # the cached block textures immediately.
     for signal in (
@@ -1043,8 +1015,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
         try:
             controller.setTextEditMode(True)
             controller.setTextBlockMode(False)
-            if controller.colorSampleMode:
-                controller.setColorSampleMode(False)
             controller.clearBlockSelection()
             controller.selectBlockOnly(0)
             controller.requestFitToWindow()
@@ -2239,8 +2209,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
-    # 16. Tools/Help menu dialogs: about, normalize breaks, whole-book align,
-    #     path reorder, pair no-text, workbench merge / simple background fill.
+    # 16. Tools/Help menu dialogs: about, path reorder, workbench merge /
+    #     simple background fill, font style manager.
     feature_root = Path(tempfile.mkdtemp(prefix="smoke_tools_", dir=str(ROOT / "tmp" / "mainshell_agent")))
     try:
         import numpy as np
@@ -2254,10 +2224,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         # 16a. every Tools/Help action opens a real QML dialog window
         dialog_specs = [
             ("about", "aboutWindow", "aboutVersionText"),
-            ("normalize_breaks", "normalizeBreaksWindow", "normalizeAllPages"),
-            ("whole_book_align", "wholeBookAlignWindow", "alignTargetField"),
             ("path_reorder", "pathReorderWindow", "pathReorderStrokeArea"),
-            ("pair_no_text", "pairNoTextWindow", "pairOpenFolderButton"),
             ("workbench_merge", "workbenchMergeWindow", "workbenchMergeList"),
             ("workbench_simple_inpaint", "workbenchSimpleInpaintWindow", "workbenchSimpleInpaintList"),
         ]
@@ -2299,226 +2266,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 win.close()
         _wait(80)
 
-        # 16b. Normalize Breaks: non-vertical blocks across pages + squeeze undo
-        p0b0 = controller._pages[0].blocks[0]
-        p0v = controller._pages[0].blocks[1]
-        p1b0 = controller._pages[1].blocks[0]
-        orig_trans = p0b0.translation
-        orig_xy = list(p0b0.xyxy)
-        vert_before = p0v.translation
-        norm_msg = controller.applyNormalizeBreaks(True, [], "space", True)
-        after_norm_trans = p0b0.translation
-        after_norm_xy = list(p0b0.xyxy)
-        norm_ok = (
-            after_norm_trans == "你好， 最近好吗？"
-            and p1b0.translation == "第二页 翻译演示"
-            and p0v.translation == vert_before
-            and after_norm_xy != orig_xy
-            and (after_norm_xy[2] - after_norm_xy[0]) < (orig_xy[2] - orig_xy[0])
-            and "2" in norm_msg
-            and controller.canUndo
-        )
-        controller.undo()
-        undo_norm_ok = (
-            p0b0.translation == orig_trans
-            and all(abs(p0b0.xyxy[i] - orig_xy[i]) < 1e-6 for i in range(4))
-        )
-        controller.redo()
-        redo_norm_ok = (
-            p0b0.translation == after_norm_trans
-            and all(abs(p0b0.xyxy[i] - after_norm_xy[i]) < 1e-6 for i in range(4))
-        )
-        check(
-            "normalize breaks edits non-vertical blocks, squeezes and undoes",
-            norm_ok and undo_norm_ok and redo_norm_ok,
-            f"msg={norm_msg!r} text={after_norm_trans!r} xy={after_norm_xy}",
-        )
-
-        # 16c. Whole-book alignment: page range, axis/edge, multi-page undo/redo
-        controller.loadProject(str(tools_project))
-        _wait(80)
-        before_pages = [
-            [list(blk.xyxy) for blk in page.blocks] for page in controller._pages
-        ]
-        default_target = controller.alignDefaultTarget("y", "top")
-        aligned_count = controller.applyWholeBookAlign(True, 0, 2, "y", "top", 100.0)
-        aligned_ok = (
-            default_target == 420
-            and aligned_count == 6
-            and all(
-                abs(blk.xyxy[1] - 100.0) < 1e-6
-                for page in controller._pages
-                for blk in page.blocks
-            )
-        )
-        controller.undo()
-        undo_align_ok = all(
-            all(
-                abs(controller._pages[pi].blocks[bi].xyxy[k] - before_pages[pi][bi][k]) < 1e-6
-                for k in range(4)
-            )
-            for pi in range(len(before_pages))
-            for bi in range(len(before_pages[pi]))
-        )
-        controller.redo()
-        redo_align_ok = all(
-            abs(blk.xyxy[1] - 100.0) < 1e-6
-            for page in controller._pages
-            for blk in page.blocks
-        )
-        controller.loadProject(str(tools_project))
-        _wait(80)
-        page0_before = [list(blk.xyxy) for blk in controller._pages[0].blocks]
-        page2_before = [list(blk.xyxy) for blk in controller._pages[2].blocks]
-        range_count = controller.applyWholeBookAlign(False, 1, 1, "x", "left", 120.0)
-        page1 = controller._pages[1].blocks
-        range_ok = (
-            range_count == 2
-            and all(abs(blk.xyxy[0] - 120.0) < 1e-6 for blk in page1)
-            and [list(blk.xyxy) for blk in controller._pages[0].blocks] == page0_before
-            and [list(blk.xyxy) for blk in controller._pages[2].blocks] == page2_before
-        )
-        controller.undo()
-        range_undo_ok = [list(blk.xyxy) for blk in controller._pages[1].blocks] == before_pages[1]
-        check(
-            "whole-book align applies axis/edge/range and multi-page undo/redo",
-            aligned_ok and undo_align_ok and redo_align_ok and range_ok and range_undo_ok,
-            f"target={default_target} count={aligned_count}/{range_count}",
-        )
-
-        # 16c2. Whole-book align canvas mode: guide/ghost, blank click, block
-        #       pick, guide drag, page refresh reset and Esc cancel.
-        controller.loadProject(str(tools_project))
-        _wait(80)
-        controller.selectPage(0)
-        controller.requestFitToWindow()
-        _wait(350)
-        controller.triggerAction("whole_book_align")
-        _wait(350)
-        align_dialog_win = ctx.find_child_window("wholeBookAlignWindow")
-        align_canvas = find_item(window, "canvasView")
-        align_guide = find_item(window, "alignGuide")
-        align_zoom = float(align_canvas.property("zoom")) if align_canvas is not None else 0.0
-        align_pan_x = float(align_canvas.property("panX")) if align_canvas is not None else 0.0
-        align_pan_y = float(align_canvas.property("panY")) if align_canvas is not None else 0.0
-
-        def _align_window_point(local_x, local_y):
-            point = align_canvas.mapToScene(QPointF(local_x, local_y))
-            return QPoint(round(point.x()), round(point.y()))
-
-        def _align_click_page(page_x, page_y):
-            point = _align_window_point(
-                align_pan_x + page_x * align_zoom,
-                align_pan_y + page_y * align_zoom)
-            QTest.mouseClick(
-                window, Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier, point)
-            _wait(200)
-
-        align_open_ok = (
-            align_dialog_win is not None
-            and align_dialog_win.isVisible()
-            and align_canvas is not None
-            and controller.alignModeActive
-            and align_guide is not None
-            and bool(align_guide.property("visible"))
-            and int(round(float(align_dialog_win.property("targetValue"))))
-                == int(round(float(controller.alignTarget)))
-            and len(controller.alignGhosts) > 0
-        )
-        _align_click_page(700, 60)
-        blank_ok = (
-            abs(float(controller.alignTarget) - 60.0) < 1e-6
-            and int(round(float(align_dialog_win.property("targetValue")))) == 60
-            and len(controller.alignGhosts) > 0
-        )
-        _align_click_page(365, 220)
-        pick_ok = (
-            int(align_dialog_win.property("pickedBlockId")) == 0
-            and abs(float(controller.alignTarget) - 120.0) < 1e-6
-            and int(round(float(align_dialog_win.property("targetValue")))) == 120
-            and len(controller.alignGhosts) > 0
-        )
-        align_drag_x = align_pan_x + 400 * align_zoom
-        align_drag_y0 = align_pan_y + 120 * align_zoom
-        align_drag_y1 = align_pan_y + 200 * align_zoom
-        QTest.mousePress(
-            window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-            _align_window_point(align_drag_x, align_drag_y0))
-        QTest.mouseMove(
-            window, _align_window_point(align_drag_x, (align_drag_y0 + align_drag_y1) / 2))
-        QTest.mouseMove(window, _align_window_point(align_drag_x, align_drag_y1))
-        QTest.mouseRelease(
-            window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-            _align_window_point(align_drag_x, align_drag_y1))
-        _wait(220)
-        drag_ok = (
-            abs(float(controller.alignTarget) - 200.0) < 1e-6
-            and int(round(float(align_dialog_win.property("targetValue")))) == 200
-        )
-        check(
-            "whole-book align canvas guide/ghost reacts to click, block pick and drag",
-            align_open_ok and blank_ok and pick_ok and drag_ok,
-            f"open={align_open_ok} blank={blank_ok} pick={pick_ok} drag={drag_ok} "
-            f"target={controller.alignTarget} ghosts={len(controller.alignGhosts)}",
-        )
-        controller.selectPage(1)
-        _wait(250)
-        page_reset_ok = (
-            int(align_dialog_win.property("pickedBlockId")) == -1
-            and abs(float(controller.alignTarget) - 150.0) < 1e-6
-            and int(round(float(align_dialog_win.property("targetValue")))) == 150
-            and not bool(align_dialog_win.property("userSetTarget"))
-            and len(controller.alignGhosts) == 1
-        )
-        align_dialog_win.requestActivate()
-        _wait(120)
-        QTest.keyClick(align_dialog_win, Qt.Key.Key_Escape)
-        _wait(250)
-        cancel_ok = (
-            not align_dialog_win.isVisible()
-            and not controller.alignModeActive
-            and len(controller.alignGhosts) == 0
-            and not bool(align_guide.property("visible"))
-        )
-        check(
-            "whole-book align resets on page change and exits on Esc",
-            page_reset_ok and cancel_ok,
-            f"reset={page_reset_ok} cancel={cancel_ok} target={controller.alignTarget}",
-        )
-        _align_cfg_before = (
-            getattr(pcfg, "point_align_axis", "y"),
-            getattr(pcfg, "point_align_edge_y", "top"),
-            getattr(pcfg, "point_align_edge_x", "left"),
-            bool(getattr(pcfg, "point_align_all_pages", True)),
-        )
-        try:
-            controller.setAlignDialogAxis("x")
-            controller.setAlignDialogEdge("x", "center")
-            controller.setAlignDialogAllPages(False)
-            align_cfg = controller.alignDialogSettings()
-            align_cfg_ok = (
-                align_cfg.get("axis") == "x"
-                and align_cfg.get("edge") == "center"
-                and align_cfg.get("edgeY") == "top"
-                and align_cfg.get("edgeX") == "center"
-                and align_cfg.get("allPages") is False
-            )
-        finally:
-            (
-                pcfg.point_align_axis,
-                pcfg.point_align_edge_y,
-                pcfg.point_align_edge_x,
-                pcfg.point_align_all_pages,
-            ) = _align_cfg_before
-        check(
-            "whole-book align settings persist axis/edge/all-pages",
-            align_cfg_ok,
-            f"settings={controller.alignDialogSettings()}",
-        )
-        controller.loadProject(str(tools_project))
-        _wait(80)
-
         # 16d. Path reorder: stroke/order apply, undo/redo and save/reload
         controller.loadProject(str(tools_project))
         _wait(80)
@@ -2551,43 +2298,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and redo_order == [2, 0, 1]
             and reloaded_translations == ["明天见！", "你好，\n最近好吗？", "这是测试文本"],
             f"stroke={stroke_count}/{stroke_order} after={after_order} reload={reloaded_translations}",
-        )
-
-        # 16e. Pair no-text images: similarity pairing + import into notext/
-        notext_src = feature_root / "notext_src"
-        notext_src.mkdir()
-        candidate_by_page = {
-            "page_001.png": "b.png",
-            "page_002.png": "a.png",
-            "page_003.png": "c.png",
-        }
-        for page_name, candidate_name in candidate_by_page.items():
-            Image.open(tools_project / page_name).save(notext_src / candidate_name)
-        pair_count = controller.scanNoTextFolder(str(notext_src))
-        pair_map = {row["pageName"]: row["candidateName"] for row in controller.noTextPairs}
-        controller.triggerAction("pair_no_text")
-        _wait(120)
-        pair_win = ctx.find_child_window("pairNoTextWindow")
-        pair_list = find_item(pair_win, "pairNoTextList") if pair_win is not None else None
-        pair_list_count = int(pair_list.property("count")) if pair_list is not None else -1
-        if pair_win is not None:
-            pair_win.close()
-        pair_msg = controller.applyNoTextPairs([0, 1, 2])
-        notext_dir = tools_project / "notext"
-        copied_ok = all(
-            (notext_dir / page_name).is_file()
-            and (notext_dir / page_name).read_bytes()
-            == (notext_src / candidate_name).read_bytes()
-            for page_name, candidate_name in candidate_by_page.items()
-        )
-        check(
-            "pair no-text pairs by similarity and imports matched images",
-            pair_count == 3
-            and pair_map == candidate_by_page
-            and pair_list_count == 3
-            and copied_ok
-            and "3" in pair_msg,
-            f"count={pair_count} map={pair_map} list={pair_list_count} msg={pair_msg!r}",
         )
 
         # 16f. Workbench merge: plan rows, apply, undo/redo and persisted merge
@@ -3182,12 +2892,11 @@ def run_smoke(ctx: MainWindowContext) -> int:
     finally:
         shutil.rmtree(fmt_root, ignore_errors=True)
 
-    # 18. Remaining Tools workbench tools (palette / translation materials /
-    #     global style library), search actions, soft keyboard and overflow.
+    # 18. Tools workbench tools (global style library), search actions,
+    #     soft keyboard and overflow.
     extra_root = Path(
         tempfile.mkdtemp(prefix="smoke_extra_", dir=str(ROOT / "tmp" / "mainshell_agent"))
     )
-    old_glossary_path = getattr(pcfg.module, "llm_glossary_path", "")
     old_source_only = bool(getattr(pcfg, "symbol_keyboard_source_only", True))
     old_clip = bool(getattr(pcfg, "clip_text_overflow", True))
     old_overflow = bool(getattr(pcfg, "overflow_mode", False))
@@ -3255,202 +2964,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"global={global_search_ok} page={page_search_ok} counts={global_count}/{page2_count}",
         )
 
-        # 18b. Colors and speakers: dialog + project JSON palette roundtrip and
-        #      canvas sampling.
-        controller.selectPage(0)
-        controller.triggerAction("workbench_fg_palette")
-        _wait(150)
-        palette_win = ctx.find_child_window("colorPaletteWindow")
-        palette_items_ok = (
-            palette_win is not None
-            and palette_win.isVisible()
-            and find_item(palette_win, "paletteSampleButton") is not None
-            and find_item(palette_win, "paletteAddColorButton") is not None
-            and find_item(palette_win, "paletteClearButton") is not None
-        )
-        initial_palette = controller.fgPalette
-        palette_list = find_item(palette_win, "paletteList") if palette_win else None
-        force_frame(palette_win) if palette_win else None
-        role_field = (
-            find_visual_item(palette_win, "paletteRoleField0") if palette_win else None
-        )
-        initial_role_ok = (
-            len(initial_palette) == 1
-            and initial_palette[0]["role"] == "B"
-            and initial_palette[0]["hex"] == "#0a141e"
-            and palette_list is not None
-            and int(palette_list.property("count")) == 1
-            and role_field is not None
-            and role_field.property("fieldValue") == "Speaker B"
-        )
-        controller.setPaletteRole(0, "Alice")
-        _wait(60)
-        add_msg = controller.addPaletteColorHex("#ff0000")
-        _wait(60)
-        controller.setColorSampleMode(True)
-        _wait(60)
-        controller.requestFitToWindow()
-        _wait(200)
-        # Real canvas click in sampling mode (page point 100,100).
-        zoom_now = float(canvas.property("zoom"))
-        pan_x_now = float(canvas.property("panX"))
-        pan_y_now = float(canvas.property("panY"))
-        sample_scene = canvas.mapToScene(
-            QPointF(100 * zoom_now + pan_x_now, 100 * zoom_now + pan_y_now)
-        )
-        QTest.mouseClick(
-            window,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
-            QPoint(round(sample_scene.x()), round(sample_scene.y())),
-        )
-        _wait(140)
-        sampled_palette = controller.fgPalette
-        dup_msg = controller.samplePaletteAt(100, 100)
-        after_dup_palette = controller.fgPalette
-        remove_msg = controller.removePaletteColor(1)
-        _wait(80)
-        saved_palette_payload = json.loads(extra_json.read_text(encoding="utf-8"))
-        saved_palette = saved_palette_payload.get("fg_palette", [])
-        palette_saved_ok = (
-            len(sampled_palette) == 3
-            and sampled_palette[0]["role"] == "Alice"
-            and len(after_dup_palette) == 3
-            and ("已" in dup_msg or "palette" in dup_msg)
-            and len(saved_palette) == 2
-            and saved_palette[0].get("keep_entry") == "yes"
-            and saved_palette[0].get("role") == "Alice"
-            and saved_palette_payload.get("unknown_extra_keep") == {"stays": True}
-            and int(saved_palette_payload.get("fg_palette_seq", 0)) >= 4
-        )
-        if palette_win is not None:
-            palette_win.close()
-        _wait(100)
-        controller.loadProject(str(extra_proj))
-        _wait(80)
-        reloaded_palette = controller.fgPalette
-        palette_reload_ok = (
-            len(reloaded_palette) == 2
-            and reloaded_palette[0]["role"] == "Alice"
-            and reloaded_palette[1]["displayRole"].startswith("Speaker ")
-        )
-        controller.clearPalette()
-        _wait(60)
-        cleared_payload = json.loads(extra_json.read_text(encoding="utf-8"))
-        palette_clear_ok = (
-            len(controller.fgPalette) == 0
-            and "fg_palette" not in cleared_payload
-            and int(cleared_payload.get("fg_palette_seq", 0)) >= 4
-            and not controller.colorSampleMode
-        )
-        check(
-            "colors and speakers edits, samples, saves and reloads palette",
-            palette_items_ok
-            and initial_role_ok
-            and palette_saved_ok
-            and palette_reload_ok
-            and palette_clear_ok
-            and bool(add_msg)
-            and bool(remove_msg),
-            f"items={palette_items_ok} init={initial_role_ok} save={palette_saved_ok} "
-            f"reload={palette_reload_ok} clear={palette_clear_ok} sample={len(sampled_palette)}",
-        )
-
-        # 18c. Translation materials: glossary + story drafts, frequency
-        #      prefill, apply and reload persistence.
-        glossary_file = extra_root / "glossary_extra.json"
-        glossary_file.write_text(
-            json.dumps(
-                [
-                    {"src": "你好", "dst": "Hello", "info": "greeting"},
-                    {"src": "再见", "dst": "Bye", "info": ""},
-                ],
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        pcfg.module.llm_glossary_path = str(glossary_file)
-        # Seed a repeated source→translation pair for the local prefill tool.
-        controller._pages[0].blocks[0].source_lines = ["Hero"]
-        controller._pages[0].blocks[0].translation = "英雄"
-        controller._pages[1].blocks[0].source_lines = ["Hero"]
-        controller._pages[1].blocks[0].translation = "英雄"
-        controller.triggerAction("workbench_translation_prep")
-        _wait(150)
-        prep_win = ctx.find_child_window("translationPrepWindow")
-        prep_items_ok = (
-            prep_win is not None
-            and prep_win.isVisible()
-            and find_item(prep_win, "prepGlossaryList") is not None
-            and find_item(prep_win, "prepSynopsisArea") is not None
-            and find_item(prep_win, "prepApplyButton") is not None
-        )
-        ai_button = find_item(prep_win, "prepAiButton") if prep_win else None
-        ai_disabled_ok = ai_button is not None and not bool(ai_button.property("enabled"))
-        prep_prefill_btn = find_item(prep_win, "prepPrefillButton") if prep_win else None
-        if prep_prefill_btn is not None:
-            _click_item(prep_win, prep_prefill_btn)
-        else:
-            controller.prefillGlossaryFromFrequency()
-        _wait(120)
-        prefill_rows = controller.glossaryRows
-        prefill_ok = len(prefill_rows) == 3 and any(
-            row.get("src") == "Hero" and row.get("dst") == "英雄" for row in prefill_rows
-        )
-        controller.addGlossaryRow()
-        _wait(60)
-        new_row_index = len(controller.glossaryRows) - 1
-        controller.setGlossaryRow(new_row_index, "测试", "Test", "note")
-        controller.setStorySynopsis("A test synopsis")
-        controller.setStoryPageSummary("page_001.png", "Page one summary")
-        prep_apply_btn = find_item(prep_win, "prepApplyButton") if prep_win else None
-        if prep_apply_btn is not None:
-            _click_item(prep_win, prep_apply_btn)
-        else:
-            controller.applyTranslationPrep()
-        _wait(150)
-        applied_glossary = json.loads(glossary_file.read_text(encoding="utf-8"))
-        applied_project = json.loads(extra_json.read_text(encoding="utf-8"))
-        apply_ok = (
-            len(applied_glossary) == 4
-            and any(row.get("src") == "测试" and row.get("dst") == "Test" for row in applied_glossary)
-            and isinstance(applied_project.get("llm_compact_memory"), dict)
-            and applied_project["llm_compact_memory"].get("text") == "A test synopsis"
-            and applied_project.get("image_info", {})
-            .get("page_001.png", {})
-            .get("llm_visual_summary")
-            == "Page one summary"
-            and applied_project.get("unknown_extra_keep") == {"stays": True}
-            and not applied_project.get("image_info", {})
-            .get("page_002.png", {})
-            .get("llm_visual_summary")
-        )
-        if prep_win is not None:
-            prep_win.close()
-        _wait(80)
-        controller.loadProject(str(extra_proj))
-        _wait(80)
-        controller.loadTranslationPrep()
-        prep_reload_ok = (
-            controller.storySynopsis == "A test synopsis"
-            and any(
-                row["pageName"] == "page_001.png" and row["summary"] == "Page one summary"
-                for row in controller.storyPageSummaries
-            )
-            and len(controller.glossaryRows) == 4
-        )
-        pcfg.module.llm_glossary_path = old_glossary_path
-        check(
-            "translation materials edit prefill apply and reload glossary/story",
-            prep_items_ok
-            and ai_disabled_ok
-            and prefill_ok
-            and apply_ok
-            and prep_reload_ok,
-            f"items={prep_items_ok} ai={ai_disabled_ok} prefill={prefill_ok} "
-            f"apply={apply_ok} reload={prep_reload_ok} rows={len(prefill_rows)}",
-        )
-
         # 18d. Font Style Manager: global style library CRUD + persistence,
         #      never applying the template to any block.
         styles_file = extra_root / "global_styles_extra.json"
@@ -3466,6 +2979,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         style_items_ok = (
             style_win is not None
             and style_win.isVisible()
+            and style_win.property("mode") == "base"
             and find_item(style_win, "fontStyleList") is not None
             and find_item(style_win, "fontStyleNameField") is not None
             and find_item(style_win, "fontStyleFamilyField") is not None
@@ -3803,7 +3317,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
             f"clip={clipped_dims} overlay={overwrite_visible}/{overlay_hidden}",
         )
     finally:
-        pcfg.module.llm_glossary_path = old_glossary_path
         pcfg.symbol_keyboard_source_only = old_source_only
         pcfg.clip_text_overflow = old_clip
         pcfg.overflow_mode = old_overflow
@@ -8301,11 +7814,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
     from PySide6.QtTest import QTest as _QTest2
 
     shortcuts = ctx.shortcuts
-    quick_menus = ctx.quick_menus
     typesetting = ctx.typesetting
     canvas = find_item(window, "canvasView")
     orig_shortcuts = copy.deepcopy(getattr(pcfg, "shortcuts", {}))
-    orig_pie_menus = copy.deepcopy(getattr(pcfg, "pie_menus", []))
     orig_typesetting = {
         attr: getattr(pcfg, attr)
         for attr in (
@@ -8317,7 +7828,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
     }
     try:
-        controller.cancelPieMenu()
         # Earlier smoke sections may leave a temp project whose directory was
         # removed in cleanup; reload the demo project so page switches during
         # the shortcut checks still resolve valid images.
@@ -8425,252 +7935,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
             controller.selectBlockOnly(0)
         check("dynamic shortcuts rebuild and clear/reset from settings", shortcut_ok, shortcut_detail)
 
-        # 21b. Quick-menu runtime: ring/list popup, conflict, click, cancel.
-        pie_ok = False
-        pie_detail = "missing-controller"
-        overlay_anim_ok = False
-        overlay_anim_detail = "missing-overlay"
-        if canvas is not None and quick_menus is not None:
-            overlay = find_item(window, "pieMenuOverlay")
-            controller.cancelPieMenu()
-            if canvas is not None:
-                canvas.forceActiveFocus()
-            _wait(40)
-            canvas_global = canvas.mapToGlobal(
-                QPointF(canvas.width() / 2.0, canvas.height() / 2.0)
-            )
-            QCursor.setPos(int(round(canvas_global.x())), int(round(canvas_global.y())))
-            _wait(120)
-            anchor_local = window.mapFromGlobal(QCursor.pos())
-            ring_zoom_events: list[int] = []
-            controller.zoomInRequested.connect(lambda: ring_zoom_events.append(1))
-
-            def _menu_payload(trigger: str, layout: str, name: str) -> dict:
-                slots = [[] for _ in range(8)]
-                panels = [[] for _ in range(5)]
-                if layout == "list":
-                    panels[2] = ["zoom_in"]
-                else:
-                    slots[0] = ["zoom_in"]
-                return {
-                    "id": "runtime_test",
-                    "name": name,
-                    "trigger": trigger,
-                    "sectors": 8,
-                    "layout": layout,
-                    "slots": slots,
-                    "direction": "right",
-                    "panels": panels,
-                }
-
-            # Settings-page edit path: QuickMenusController writes trigger.
-            quick_menus.resetDefaults()
-            quick_menus.setCurrentIndex(0)
-            quick_menus.startTriggerRecording()
-            quick_menus.commitTriggerRecording(int(Qt.Key.Key_F10.value), 0)
-            _wait(80)
-            _QTest2.keyPress(window, Qt.Key.Key_F10)
-            _wait(80)
-            settings_trigger_holding = controller.pieMenuState == "holding"
-            _QTest2.keyRelease(window, Qt.Key.Key_F10)
-            _wait(80)
-            settings_trigger_pin = controller.pieMenuState == "pin"
-            settings_pie_data = dict(controller.property("pieMenuData") or {})
-            _QTest2.keyClick(window, Qt.Key.Key_Escape)
-            _wait(80)
-            settings_trigger_closed = controller.pieMenuState == "hidden"
-
-            # Conflict with main shortcut (T = textEditMode): trigger key opens
-            # the menu instead of toggling the mode.
-            pcfg.pie_menus = [_menu_payload("T", "ring", "Ring Test")]
-            controller.refreshPieMenus()
-            mode_before = controller.textEditMode
-            _QTest2.keyPress(window, Qt.Key.Key_T)
-            _wait(80)
-            ring_holding = controller.pieMenuState == "holding"
-            ring_mode_kept = controller.textEditMode == mode_before
-            _QTest2.keyRelease(window, Qt.Key.Key_T)
-            _wait(80)
-            ring_pin = controller.pieMenuState == "pin"
-            if overlay is not None and ring_pin:
-                open_progress = float(overlay.property("openProgress") or 0.0)
-                open_scale = float(overlay.property("openScale") or 0.0)
-                anim_enabled = overlay.property("animationsEnabled")
-                overlay_anim_ok = (
-                    bool(overlay.property("visible"))
-                    and abs(open_progress - 1.0) < 1e-6
-                    and abs(open_scale - 1.0) < 1e-6
-                    and anim_enabled is False
-                )
-                overlay_anim_detail = (
-                    f"progress={open_progress:.2f} scale={open_scale:.2f} "
-                    f"enabled={anim_enabled}"
-                )
-            ring_data = dict(controller.property("pieMenuData") or {})
-            ring_top_card = (
-                (ring_data.get("groups") or [[]])[0][0]
-                if (ring_data.get("groups") or [[]])[0]
-                else {}
-            )
-            ring_card_point = QPoint(anchor_local.x(), anchor_local.y() - 142)
-            _QTest2.mouseMove(window, ring_card_point)
-            _wait(80)
-            ring_hover_ok = controller._pie_hover_cmd == "zoom_in"
-            zoom_count_before = len(ring_zoom_events)
-            _QTest2.mouseClick(
-                window,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                ring_card_point,
-            )
-            _wait(140)
-            ring_click_ran = (
-                len(ring_zoom_events) > zoom_count_before
-                and controller.pieMenuState == "hidden"
-            )
-
-            # Esc / trigger-again / center click cancel a pinned menu.
-            _QTest2.keyPress(window, Qt.Key.Key_T)
-            _QTest2.keyRelease(window, Qt.Key.Key_T)
-            _wait(80)
-            _QTest2.keyClick(window, Qt.Key.Key_Escape)
-            _wait(80)
-            ring_esc_cancel = controller.pieMenuState == "hidden"
-            _QTest2.keyPress(window, Qt.Key.Key_T)
-            _QTest2.keyRelease(window, Qt.Key.Key_T)
-            _wait(80)
-            _QTest2.keyPress(window, Qt.Key.Key_T)
-            _wait(60)
-            ring_retrigger_cancel = controller.pieMenuState == "hidden"
-            _QTest2.keyRelease(window, Qt.Key.Key_T)
-            _wait(60)
-            _QTest2.keyPress(window, Qt.Key.Key_T)
-            _QTest2.keyRelease(window, Qt.Key.Key_T)
-            _wait(80)
-            _QTest2.mouseClick(
-                window,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                QPoint(anchor_local.x() + 4, anchor_local.y() + 4),
-            )
-            _wait(100)
-            ring_center_cancel = controller.pieMenuState == "hidden"
-
-            # Long hold + hovered release commit.
-            zoom_count_hold = len(ring_zoom_events)
-            _QTest2.keyPress(window, Qt.Key.Key_T)
-            _wait(320)
-            controller.setPieMenuHover("zoom_in")
-            _wait(60)
-            _QTest2.keyRelease(window, Qt.Key.Key_T)
-            _wait(140)
-            ring_hold_commit = (
-                len(ring_zoom_events) > zoom_count_hold
-                and controller.pieMenuState == "hidden"
-            )
-
-            # List layout popup + row click execution.
-            QCursor.setPos(int(round(canvas_global.x())), int(round(canvas_global.y())))
-            _wait(100)
-            anchor_local = window.mapFromGlobal(QCursor.pos())
-            pcfg.pie_menus = [_menu_payload("F9", "list", "List Test")]
-            controller.refreshPieMenus()
-            _QTest2.keyPress(window, Qt.Key.Key_F9)
-            _QTest2.keyRelease(window, Qt.Key.Key_F9)
-            _wait(80)
-            list_pin = (
-                controller.pieMenuState == "pin"
-                and str((dict(controller.property("pieMenuData") or {})).get("layout")) == "list"
-            )
-            zoom_count_list = len(ring_zoom_events)
-            _QTest2.mouseClick(
-                window,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                QPoint(anchor_local.x() + 30, anchor_local.y()),
-            )
-            _wait(140)
-            list_click_ran = (
-                len(ring_zoom_events) > zoom_count_list
-                and controller.pieMenuState == "hidden"
-            )
-
-            # Unsupported command is exposed disabled and click cancels.
-            QCursor.setPos(int(round(canvas_global.x())), int(round(canvas_global.y())))
-            _wait(100)
-            anchor_local = window.mapFromGlobal(QCursor.pos())
-            disabled_menu = _menu_payload("F9", "list", "Disabled Test")
-            disabled_menu["panels"] = [[], [], ["behavior"], [], []]
-            pcfg.pie_menus = [disabled_menu]
-            controller.refreshPieMenus()
-            _QTest2.keyPress(window, Qt.Key.Key_F9)
-            _QTest2.keyRelease(window, Qt.Key.Key_F9)
-            _wait(80)
-            disabled_data = dict(controller.property("pieMenuData") or {})
-            disabled_cmd = ((disabled_data.get("groups") or [[], [], []])[2] or [{}])[0]
-            _QTest2.mouseClick(
-                window,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                QPoint(anchor_local.x() + 30, anchor_local.y()),
-            )
-            _wait(100)
-            disabled_click_cancel = (
-                disabled_cmd.get("enabled") is False
-                and controller.pieMenuState == "hidden"
-            )
-
-            # Text input: trigger key still types normally, Tab stays inert.
-            trans_editor = find_item(window, "translationTextEditor")
-            text_input_ok = True
-            if trans_editor is not None:
-                _click_item(window, trans_editor)
-                _wait(80)
-                before_text = controller.selectedTranslationText
-                _QTest2.keyClick(window, Qt.Key.Key_T)
-                _wait(100)
-                text_input_ok = (
-                    controller.pieMenuState == "hidden"
-                    and controller.selectedTranslationText != before_text
-                    and "t" in str(controller.selectedTranslationText)
-                )
-                controller.undo()
-                _wait(60)
-                if canvas is not None:
-                    canvas.forceActiveFocus()
-
-            pie_ok = (
-                settings_trigger_holding
-                and settings_trigger_pin
-                and settings_trigger_closed
-                and not (settings_pie_data.get("layout") == "list")
-                and ring_holding
-                and ring_mode_kept
-                and ring_pin
-                and ring_top_card.get("cmdId") == "zoom_in"
-                and ring_top_card.get("enabled") is True
-                and ring_hover_ok
-                and ring_click_ran
-                and ring_esc_cancel
-                and ring_retrigger_cancel
-                and ring_center_cancel
-                and ring_hold_commit
-                and list_pin
-                and list_click_ran
-                and disabled_click_cancel
-                and text_input_ok
-            )
-            pie_detail = (
-                f"settings={settings_trigger_holding}/{settings_trigger_pin}/"
-                f"{settings_trigger_closed} ring={ring_holding}/{ring_pin}/"
-                f"mode={ring_mode_kept}/hover={ring_hover_ok}/click={ring_click_ran}/"
-                f"hold={ring_hold_commit} "
-                f"cancel={ring_esc_cancel}/{ring_retrigger_cancel}/{ring_center_cancel} "
-                f"list={list_pin}/{list_click_ran} disabled={disabled_click_cancel} "
-                f"text={text_input_ok}"
-            )
-        check("quick menu runtime opens, executes and cancels", pie_ok, pie_detail)
-        check("quick menu pop-in animation gated and settled", overlay_anim_ok, overlay_anim_detail)
 
         # 21c. Typesetting config signals invalidate block text textures.
         ts_ok = False
@@ -8699,16 +7963,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
         check("typesetting render settings invalidate text cache", ts_ok, ts_detail)
     finally:
         try:
-            controller.cancelPieMenu()
-        except Exception:
-            pass
-        try:
             pcfg.shortcuts = orig_shortcuts
-            pcfg.pie_menus = orig_pie_menus
             for attr, value in orig_typesetting.items():
                 setattr(pcfg, attr, value)
             controller.refreshShortcuts()
-            controller.refreshPieMenus()
             controller.onTextRenderConfigChanged()
             controller.setTextEditMode(True)
             controller.selectPage(0)
@@ -8717,7 +7975,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
 
     # 22. Block-level actions + remaining quick-menu commands.
     from PySide6.QtGui import QGuiApplication as _QGuiApp2
-    from PySide6.QtGui import QImage as _QImagePie
+    from PySide6.QtGui import QImage as _QImageCtx
 
     block_root = Path(
         tempfile.mkdtemp(
@@ -8735,8 +7993,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _wait(40)
 
     try:
-        controller.cancelPieMenu()
-
         # 22a. merge_blks / move_* shortcuts (real QML Shortcut bindings).
         block_action_ok = True
         block_action_detail: list[str] = []
@@ -8818,53 +8074,50 @@ def run_smoke(ctx: MainWindowContext) -> int:
             " ".join(block_action_detail),
         )
 
-        # 22b. Pie commands: copy / paste / copy_src / paste_src / reset /
-        #      squeeze / align / merge plus the enabled matrix.
+        # 22b. Context-menu commands: copy / paste / copy_src / paste_src /
+        #      reset / squeeze / align / merge plus the enabled matrix.
         _reload_demo_project()
         controller.clearBlockSelection()
         enabled_matrix_ok = (
-            not controller._pie_command_enabled("copy")
-            and not controller._pie_command_enabled("delete_mask")
-            and not controller._pie_command_enabled("reset_angle")
-            and not controller._pie_command_enabled("squeeze")
-            and not controller._pie_command_enabled("auto_layout")
-            and not controller._pie_command_enabled("align_left")
-            and not controller._pie_command_enabled("merge")
-            and controller._pie_command_enabled("paste")
-            and controller._pie_command_enabled("copy_src")
-            and controller._pie_command_enabled("paste_src")
-            and not controller._pie_command_enabled("align")
-            and not controller._pie_command_enabled("behavior")
+            not controller._context_command_enabled("copy")
+            and not controller._context_command_enabled("delete_mask")
+            and not controller._context_command_enabled("reset_angle")
+            and not controller._context_command_enabled("squeeze")
+            and not controller._context_command_enabled("auto_layout")
+            and not controller._context_command_enabled("align_left")
+            and not controller._context_command_enabled("merge")
+            and controller._context_command_enabled("paste")
+            and controller._context_command_enabled("copy_src")
+            and controller._context_command_enabled("paste_src")
             and all(
-                not controller._pie_command_enabled(cid)
+                not controller._context_command_enabled(cid)
                 for cid in (
                     "translate",
                     "ocr",
                     "ocr_translate",
                     "ocr_translate_inpaint",
                     "inpaint",
-                    "act_ocr_fix",
-                    "act_retranslate",
+                    "reorder",
                 )
             )
         )
         controller.selectBlockOnly(0)
         enabled_single_ok = (
-            controller._pie_command_enabled("copy")
-            and controller._pie_command_enabled("delete_mask")
-            and controller._pie_command_enabled("reset_angle")
-            and controller._pie_command_enabled("squeeze")
-            and controller._pie_command_enabled("auto_layout")
-            and not controller._pie_command_enabled("align_left")
-            and not controller._pie_command_enabled("merge")
+            controller._context_command_enabled("copy")
+            and controller._context_command_enabled("delete_mask")
+            and controller._context_command_enabled("reset_angle")
+            and controller._context_command_enabled("squeeze")
+            and controller._context_command_enabled("auto_layout")
+            and not controller._context_command_enabled("align_left")
+            and not controller._context_command_enabled("merge")
         )
         controller.clickBlock(1, True)
         enabled_multi_ok = (
-            controller._pie_command_enabled("align_left")
-            and controller._pie_command_enabled("merge")
+            controller._context_command_enabled("align_left")
+            and controller._context_command_enabled("merge")
         )
         controller.selectBlockOnly(0)
-        copy_ok = controller._execute_pie_command("copy")
+        copy_ok = controller._execute_context_command("copy")
         copied_xy = (
             list(controller._clipboard_blocks[0].xyxy)
             if controller._clipboard_blocks
@@ -8872,7 +8125,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
         controller.clearBlockSelection()
         controller.setCanvasCursorPos(400, 500)
-        paste_blocks_ok = controller._execute_pie_command("paste")
+        paste_blocks_ok = controller._execute_context_command("paste")
         pasted_block = controller.current_blocks()[-1] if controller.current_blocks() else None
         paste_blocks_check = (
             copy_ok
@@ -8894,7 +8147,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.selectBlockOnly(0)
         controller.clickBlock(1, True)
         _QGuiApp2.clipboard().setText("P1\nP2")
-        paste_text_ok = bool(controller._execute_pie_command("paste"))
+        paste_text_ok = bool(controller._execute_context_command("paste"))
         paste_text_values = [
             blk.translation for blk in controller.current_blocks()[:2]
         ]
@@ -8905,10 +8158,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
 
         controller.selectBlockOnly(0)
         controller.clickBlock(1, True)
-        copy_src_ok = bool(controller._execute_pie_command("copy_src"))
+        copy_src_ok = bool(controller._execute_context_command("copy_src"))
         copied_src = str(_QGuiApp2.clipboard().text())
         _QGuiApp2.clipboard().setText("SRC A\nSRC B")
-        paste_src_ok = bool(controller._execute_pie_command("paste_src"))
+        paste_src_ok = bool(controller._execute_context_command("paste_src"))
         pasted_src = [list(blk.source_lines) for blk in controller.current_blocks()[:2]]
         controller.undo()
         pasted_src_undo_ok = [
@@ -8919,7 +8172,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         controller.selectBlockOnly(0)
         controller.current_blocks()[0].angle = 12.5
         reset_angle_ok = (
-            bool(controller._execute_pie_command("reset_angle"))
+            bool(controller._execute_context_command("reset_angle"))
             and controller.current_blocks()[0].angle == 0.0
         )
         controller.undo()
@@ -8928,7 +8181,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _reload_demo_project()
         controller.selectBlockOnly(0)
         controller.current_blocks()[0].xyxy = [0.0, 0.0, 900.0, 900.0]
-        squeeze_ok = bool(controller._execute_pie_command("squeeze"))
+        squeeze_ok = bool(controller._execute_context_command("squeeze"))
         squeezed = list(controller.current_blocks()[0].xyxy)
         controller.undo()
         squeezed_undo_ok = list(controller.current_blocks()[0].xyxy) == [
@@ -8955,7 +8208,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _reload_demo_project()
             controller.selectAllBlocks()
             before_rects = [list(blk.xyxy) for blk in controller.current_blocks()]
-            ran = bool(controller._execute_pie_command(cmd_id))
+            ran = bool(controller._execute_context_command(cmd_id))
             after_rects = [list(blk.xyxy) for blk in controller.current_blocks()]
             controller.undo()
             undone = [
@@ -8968,10 +8221,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
         _reload_demo_project()
         controller.selectBlockOnly(0)
         controller.clickBlock(1, True)
-        merge_pie_ok = bool(controller._execute_pie_command("merge"))
+        merge_ctx_ok = bool(controller._execute_context_command("merge"))
         merged_blocks = controller.current_blocks()
-        merged_pie_check = (
-            merge_pie_ok
+        merged_ctx_check = (
+            merge_ctx_ok
             and len(merged_blocks) == 2
             and merged_blocks[0].source_lines
             == ["こんにちは、元気ですか？", "これはテストです"]
@@ -8980,9 +8233,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and controller.selectedBlockCount == 1
         )
         controller.undo()
-        merge_pie_undo_ok = len(controller.current_blocks()) == 3
+        merge_ctx_undo_ok = len(controller.current_blocks()) == 3
 
-        pie_block_ok = (
+        ctx_block_ok = (
             enabled_matrix_ok
             and enabled_single_ok
             and enabled_multi_ok
@@ -9002,19 +8255,19 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and squeezed != [0.0, 0.0, 900.0, 900.0]
             and squeezed_undo_ok
             and align_ok
-            and merged_pie_check
-            and merge_pie_undo_ok
+            and merged_ctx_check
+            and merge_ctx_undo_ok
         )
         check(
-            "pie block commands copy/paste/src/squeeze/align/merge work and undo",
-            pie_block_ok,
+            "context-menu block commands copy/paste/src/squeeze/align/merge work and undo",
+            ctx_block_ok,
             f"enabled={enabled_matrix_ok}/{enabled_single_ok}/{enabled_multi_ok} "
             f"paste={paste_blocks_check}/{paste_blocks_undo_ok} "
             f"text={paste_text_ok}/{paste_text_values}/{paste_text_undo_ok} "
             f"src={copy_src_ok}/{copied_src!r}/{paste_src_ok}/{pasted_src}/{pasted_src_undo_ok} "
             f"angle={reset_angle_ok}/{reset_angle_undo_ok} squeeze={squeeze_ok}/{squeezed}/{squeezed_undo_ok} "
             f"align={'yes' if align_ok else ','.join(align_detail)} "
-            f"merge={merged_pie_check}/{merge_pie_undo_ok}",
+            f"merge={merged_ctx_check}/{merge_ctx_undo_ok}",
         )
 
         # 22b2. Canvas right-click context menu: pcfg order normalization,
@@ -9067,12 +8320,38 @@ def run_smoke(ctx: MainWindowContext) -> int:
             menu_open_ok = bool(ctx_menu.property("opened")) or bool(
                 ctx_menu.property("visible")
             )
+            ctx_groups = ctx_menu.property("groups") or []
+            if hasattr(ctx_groups, "toVariant"):
+                ctx_groups = ctx_groups.toVariant()
+            ctx_group_keys = []
+            ctx_group_rows = 0
+            for group in ctx_groups:
+                ctx_group_keys.append(str(group.get("key", "")))
+                ctx_group_rows += len(group.get("items") or [])
+            groups_ok = (
+                set(ctx_group_keys) == {"edit", "layout", "arrange", "align", "pipeline"}
+                and ctx_group_rows >= 20
+            )
+            menu_x = float(ctx_menu.property("x"))
+            menu_y = float(ctx_menu.property("y"))
+            menu_w = float(ctx_menu.property("width"))
+            menu_h = float(ctx_menu.property("height"))
+            geometry_ok = (
+                menu_w > 0
+                and menu_h > 0
+                and menu_x >= 0
+                and menu_y >= 0
+                and menu_x + menu_w <= window.width() + 1
+                and menu_y + menu_h <= window.height() + 1
+            )
             QTest.keyClick(window, Qt.Key.Key_Escape)
             _wait(80)
         check(
             "canvas context menu order, behavior toggle and popup",
-            order_ok and behavior_ok and menu_open_ok,
+            order_ok and behavior_ok and menu_open_ok and groups_ok and geometry_ok,
             f"order={order_ok} behavior={behavior_ok} popup={menu_open_ok} "
+            f"groups={ctx_group_keys}/{ctx_group_rows} geo={geometry_ok}/"
+            f"{menu_x:.0f},{menu_y:.0f},{menu_w:.0f}x{menu_h:.0f} "
             f"menu={ctx_menu is not None}",
         )
 
@@ -9121,8 +8400,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
             controller.maskPixelValue(20, 20),
             controller.maskPixelValue(60, 50),
         )
-        dm_ran = bool(controller._execute_pie_command("delete_mask"))
-        dm_after_img = _QImagePie(controller._pages[0].base_path)
+        dm_ran = bool(controller._execute_context_command("delete_mask"))
+        dm_after_img = _QImageCtx(controller._pages[0].base_path)
         dm_inside_px = dm_after_img.pixelColor(20, 20).getRgb()[:3]
         dm_outside_px = dm_after_img.pixelColor(60, 50).getRgb()[:3]
         dm_after_mask = (
@@ -9135,21 +8414,21 @@ def run_smoke(ctx: MainWindowContext) -> int:
             else ""
         )
         controller.undo()
-        dm_undo_img = _QImagePie(controller._pages[0].base_path)
+        dm_undo_img = _QImageCtx(controller._pages[0].base_path)
         dm_undo_ok = (
             dm_undo_img.pixelColor(20, 20).getRgb()[:3] == (200, 10, 10)
             and controller.maskPixelValue(20, 20) == 255
             and controller.maskPixelValue(60, 50) == 255
         )
         controller.redo()
-        dm_redo_img = _QImagePie(controller._pages[0].base_path)
+        dm_redo_img = _QImageCtx(controller._pages[0].base_path)
         dm_redo_ok = (
             dm_redo_img.pixelColor(20, 20).getRgb()[:3] == (240, 240, 240)
             and controller.maskPixelValue(20, 20) == 0
             and controller.maskPixelValue(60, 50) == 255
         )
         check(
-            "pie delete_mask restores original pixels and clears mask with undo",
+            "context-menu delete_mask restores original pixels and clears mask with undo",
             dm_ran
             and dm_before_mask == (255, 255)
             and dm_inside_px == (240, 240, 240)
@@ -9182,7 +8461,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             "This is a much longer translation that definitely cannot fit "
             "in the small bubble frame at forty pixels."
         )
-        auto_ran = bool(controller._execute_pie_command("auto_layout"))
+        auto_ran = bool(controller._execute_context_command("auto_layout"))
         auto_after = (
             int(auto_blk.alignment),
             float(auto_blk.font_size),
@@ -9195,7 +8474,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             list(auto_blk.xyxy),
         )
         check(
-            "pie auto_layout centers and fits bubble block with undo",
+            "context-menu auto_layout centers and fits bubble block with undo",
             auto_ran
             and auto_after[0] == 1
             and 9.0 <= auto_after[1] < 40.0
@@ -9358,7 +8637,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             controller.selectBlockOnly(0)
             outline_blk = controller._find_block(0)
             outline_before_undo = len(controller._undo_stack)
-            outline_ran = bool(controller._execute_pie_command("auto_layout"))
+            outline_ran = bool(controller._execute_context_command("auto_layout"))
             outline_frame = [20.0, 420.0, 160.0, 510.0]
             outline_measure = measure_block_layout(
                 outline_blk,
@@ -9399,7 +8678,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             balance_blocks = [controller._find_block(bid) for bid in balance_ids]
             balance_before = _auto_state(balance_blocks)
             balance_undo_before = len(controller._undo_stack)
-            balance_ran = bool(controller._execute_pie_command("auto_layout"))
+            balance_ran = bool(controller._execute_context_command("auto_layout"))
             ordinary_sizes = [
                 float(controller._find_block(bid).font_size)
                 for bid in (1, 2, 3)
@@ -9472,7 +8751,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             pcfg.consistent_dialogue_size = True
             pcfg.let_fntsize_flag = 0
             _select_auto([6, 7, 8])
-            shared_ran = bool(controller._execute_pie_command("auto_layout"))
+            shared_ran = bool(controller._execute_context_command("auto_layout"))
             shared_a = controller._find_block(6)
             shared_b = controller._find_block(7)
             shared_c = controller._find_block(8)
@@ -9497,7 +8776,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             pcfg.consistent_dialogue_size = False
             pcfg.let_fntsize_flag = 0
             _select_auto([1, 2, 3, 4])
-            independent_ran = bool(controller._execute_pie_command("auto_layout"))
+            independent_ran = bool(controller._execute_context_command("auto_layout"))
             ind_roomy = float(controller._find_block(4).font_size)
             ind_ordinary = float(controller._find_block(1).font_size)
             independent_ok = (
@@ -9511,7 +8790,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             global_blk = controller._find_block(0)
             global_blk.font_size = 28.0
             global_blk.alignment = 0
-            global_ran = bool(controller._execute_pie_command("auto_layout"))
+            global_ran = bool(controller._execute_context_command("auto_layout"))
             global_ok = (
                 global_ran
                 and int(global_blk.alignment) == 1
@@ -9533,10 +8812,6 @@ def run_smoke(ctx: MainWindowContext) -> int:
             pcfg.let_fntsize_flag = orig_let_fntsize
             _reload_auto_project()
     finally:
-        try:
-            controller.cancelPieMenu()
-        except Exception:
-            pass
         try:
             pcfg.shortcuts = orig_block_shortcuts
             controller.refreshShortcuts()

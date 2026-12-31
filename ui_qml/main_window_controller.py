@@ -55,7 +55,6 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
-    QCursor,
     QColor,
     QFont,
     QFontDatabase,
@@ -109,7 +108,6 @@ from utils.text_effects import (
     primary_stroke,
     with_primary_stroke,
 )
-from utils.text_normalize import normalize_softbreaks
 
 from . import bubble_edit_geometry as bubble_geom
 from .config_persistence import (
@@ -117,7 +115,7 @@ from .config_persistence import (
     save_config_now,
     schedule_config_save,
 )
-from . import global_styles_qml, point_align_ops, project_styles_qml, region_redetect_logic, workbench_extra, workbench_ops
+from . import global_styles_qml, project_styles_qml, region_redetect_logic, workbench_ops
 from .batch_versions import BatchVersionStore as QmlBatchVersionStore
 from .block_format_bubble import (
     BubbleShape,
@@ -152,9 +150,6 @@ from .rich_text_edit import (
     plain_text_from_html,
     update_rich_text_for_edit,
 )
-from .settings_quickmenus import _CATALOG as _PIE_COMMAND_CATALOG
-from .settings_quickmenus import _display_name as _pie_menu_display_name
-from .settings_quickmenus import _normalize_menu as _normalize_pie_menu
 from .settings_shortcuts import _DEFAULT_SHORTCUTS, default_keys_for
 from .settings_typesetting import ensure_font_table
 from .tcy_html import auto_tcy_plain_text, auto_tcy_rich_text
@@ -237,13 +232,13 @@ _REPAIR_AREA_CONFIRM_RATIO = 0.25
 
 # Right-click canvas menu (legacy ui/context_menu_config.py order semantics).
 # `act_ocr_fix` / `act_retranslate` stay out of QML: fork does not implement
-# the AI-assist block actions.  normalize_breaks / reorder are fork commands
-# already present in pcfg.context_menu_order.
+# the AI-assist block actions.  reorder is a fork command already present in
+# pcfg.context_menu_order.
 _CONTEXT_MENU_DEFAULT_ORDER = [
     "copy", "paste", "delete", "delete_mask", "delete_recover",
     "copy_src", "paste_src",
     "---",
-    "apply_fontformat", "reset_angle", "squeeze", "auto_layout", "normalize_breaks",
+    "apply_fontformat", "reset_angle", "squeeze", "auto_layout",
     "---",
     "reorder",
     "---",
@@ -1854,19 +1849,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
     searchFocusChanged = Signal()
     searchResultFocusChanged = Signal()
     searchRollbackChanged = Signal()
-    paletteChanged = Signal()
-    colorSampleChanged = Signal()
-    alignModeChanged = Signal()
-    alignGuideChanged = Signal()
-    alignGhostsChanged = Signal()
-    alignBlockPicked = Signal(int)
-    alignPageRefreshed = Signal()
-    alignCancelRequested = Signal()
-    translationPrepChanged = Signal()
     globalStylesChanged = Signal()
     projectStylesChanged = Signal()
     workbenchChanged = Signal()
-    noTextChanged = Signal()
     pathReorderChanged = Signal()
     aboutInfoChanged = Signal()
     redetectStateChanged = Signal()
@@ -1876,8 +1861,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
     inpaintConfirmChanged = Signal()
     stylePresetsChanged = Signal()
     shortcutsChanged = Signal()
-    pieMenuChanged = Signal()
-    pieMenusChanged = Signal()
     bubbleEditChanged = Signal()
 
     def __init__(
@@ -2103,25 +2086,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._search_replace_version_seq: int | None = None
         self._search_replace_block_count = 0
         self._search_replace_page_count = 0
-        # Palette (project JSON fg_palette/fg_palette_seq) & sampling state.
-        self._fg_palette: list[dict] = []
-        self._fg_palette_seq = 0
-        self._palette_message = ""
-        self._color_sample_mode = False
-        self._color_sample_message = ""
-        # Whole-book alignment canvas mode (guide line + ghost previews).
-        self._align_mode = False
-        self._align_axis = "y"
-        self._align_target = 0.0
-        self._align_ghosts: list[list[float]] = []
-        # Translation preparation drafts (glossary + story context).
-        self._translation_prep_loaded = False
-        self._glossary_rows: list[dict] = []
-        self._glossary_path = ""
-        self._glossary_message = ""
-        self._prep_message = ""
-        self._story_synopsis = ""
-        self._story_page_summaries: dict[str, str] = {}
         # Global style library (template store only; never applied to blocks).
         self._global_styles: list[dict] = []
         self._global_styles_loaded = False
@@ -2138,9 +2102,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._workbench_merge_detail = ""
         self._workbench_simple_summary = ""
         self._workbench_simple_detail = ""
-        self._no_text_pairs: list[dict] = []
-        self._no_text_folder = ""
-        self._no_text_message = ""
         self._path_reorder_order: list[int] = []
         self._path_reorder_points: list[tuple[float, float]] = []
         self._path_reorder_message = ""
@@ -2170,22 +2131,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._display_lang = str(getattr(pcfg, "display_lang", "English"))
         self._recent = [str(p) for p in list(getattr(pcfg, "recent_proj_list", []) or [])]
 
-        # Dynamic shortcuts / quick-menu runtime state (QML main window).
+        # Dynamic shortcuts / bubble-edit key routing (QML main window).
         self._settings_controller = None
         self._window = None
-        self._canvas_item = None
         self._event_filter_installed = False
         self._inline_editing = False
-        self._pie_state = "hidden"
-        self._pie_token = 0
-        self._pie_menu_index = -1
-        self._pie_payload: dict = {}
-        self._pie_anchor_x = 0.0
-        self._pie_anchor_y = 0.0
-        self._pie_started = 0.0
-        self._pie_hold_key = -1
-        self._pie_hover_cmd = ""
-        self._pie_menus_revision = 0
         self._clipboard_blocks: list[BlockRecord] = []
         self._canvas_cursor_x = 0.0
         self._canvas_cursor_y = 0.0
@@ -2209,12 +2159,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def blocks_model(self) -> TextBlockModel:
         return self._blocks_model
 
-    # ── runtime hooks: dynamic shortcuts + quick menus ────────
+    # ── runtime hooks: dynamic shortcuts + bubble-edit keys ──
 
     def attach_window(self, window) -> None:
-        """Bind the QML main window for pie-menu cursor/focus routing."""
+        """Bind the QML main window for focus/key routing."""
         self._window = window
-        self._canvas_item = None
         app = QGuiApplication.instance()
         if app is not None and not self._event_filter_installed:
             app.installEventFilter(self)
@@ -2235,12 +2184,10 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     def _on_app_state_changed(self, state) -> None:
         if state != Qt.ApplicationState.ApplicationActive:
-            self.cancelPieMenu()
             self._reset_bubble_edit()
 
     def _on_window_active_changed(self) -> None:
         if self._window is not None and not self._window.isActive():
-            self.cancelPieMenu()
             self._reset_bubble_edit()
 
     # ── dynamic shortcuts ─────────────────────────────────────
@@ -2306,53 +2253,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.repaintRequested.emit()
         self.inlineEditingChanged.emit()
 
-    # ── quick menu (pie/ring) runtime ─────────────────────────
-
-    @Property(int, notify=pieMenusChanged)
-    def pieMenuRevision(self) -> int:
-        return self._pie_menus_revision
-
-    @Slot()
-    def refreshPieMenus(self) -> None:
-        self._pie_menus_revision += 1
-        self.pieMenusChanged.emit()
-
-    @Property(str, notify=pieMenuChanged)
-    def pieMenuState(self) -> str:
-        return self._pie_state
-
-    @Property("QVariantMap", notify=pieMenuChanged)
-    def pieMenuData(self):
-        if self._pie_state == "hidden" or not self._pie_payload:
-            return {"state": "hidden"}
-        data = dict(self._pie_payload)
-        data["state"] = self._pie_state
-        data["anchorX"] = float(self._pie_anchor_x)
-        data["anchorY"] = float(self._pie_anchor_y)
-        return data
-
-    @Slot(str)
-    def setPieMenuHover(self, cmd_id: str) -> None:
-        self._pie_hover_cmd = (
-            str(cmd_id or "") if self._pie_state != "hidden" else ""
-        )
-
-    @Slot()
-    def cancelPieMenu(self) -> None:
-        if self._pie_state == "hidden":
-            return
-        self._close_pie_menu()
-
-    @Slot(str, result=bool)
-    def activatePieCommand(self, cmd_id: str) -> bool:
-        cmd = str(cmd_id or "")
-        if self._pie_state != "pin" or not cmd:
-            return False
-        if not self._pie_command_in_payload(cmd) or not self._pie_command_enabled(cmd):
-            self._close_pie_menu()
-            return False
-        self._close_pie_menu()
-        return self._execute_pie_command(cmd)
+    # ── bubble edit key routing ───────────────────────────────
 
     @staticmethod
     def _event_key_value(key) -> int:
@@ -2360,98 +2261,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return int(getattr(key, "value", key))
         except Exception:
             return -1
-
-    @classmethod
-    def _event_key_sequence(cls, key, mods) -> str:
-        try:
-            key_value = cls._event_key_value(key)
-            mod_value = int(getattr(mods, "value", mods))
-            if key_value < 0:
-                return ""
-            return QKeySequence(key_value | mod_value).toString(
-                QKeySequence.SequenceFormat.PortableText
-            )
-        except Exception:
-            return ""
-
-    @staticmethod
-    def _effective_pie_menus() -> list[dict]:
-        raw = getattr(pcfg, "pie_menus", None) or []
-        if not isinstance(raw, list):
-            return []
-        return [_normalize_pie_menu(item) for item in raw]
-
-    def _pie_menu_for_event(self, key, mods):
-        seq = self._event_key_sequence(key, mods)
-        if not seq:
-            return -1, None
-        for index, menu in enumerate(self._effective_pie_menus()):
-            trigger = str(menu.get("trigger") or "")
-            if not trigger:
-                continue
-            try:
-                norm = QKeySequence(trigger).toString(
-                    QKeySequence.SequenceFormat.PortableText
-                )
-            except Exception:
-                norm = trigger
-            if norm == seq:
-                return index, menu
-        return -1, None
-
-    def _find_canvas_item(self):
-        if self._canvas_item is not None:
-            try:
-                self._canvas_item.objectName()
-                return self._canvas_item
-            except RuntimeError:
-                self._canvas_item = None
-        window = self._window
-        if window is None:
-            return None
-        try:
-            root = window.contentItem()
-        except Exception:
-            return None
-        if root is None:
-            return None
-        queue = [root]
-        index = 0
-        while index < len(queue):
-            item = queue[index]
-            index += 1
-            try:
-                name = item.objectName()
-            except Exception:
-                name = ""
-            if name == "canvasView":
-                self._canvas_item = item
-                return item
-            try:
-                queue.extend(item.childItems())
-            except Exception:
-                pass
-        return None
-
-    def _cursor_on_canvas(self) -> bool:
-        item = self._find_canvas_item()
-        if item is None:
-            return False
-        try:
-            if not item.isVisible():
-                return False
-            width = float(item.width())
-            height = float(item.height())
-            if width <= 0 or height <= 0:
-                return False
-            origin = item.mapToGlobal(QPointF(0.0, 0.0))
-        except Exception:
-            return False
-        cursor = QCursor.pos()
-        return (
-            origin.x() <= cursor.x() <= origin.x() + width
-            and origin.y() <= cursor.y() <= origin.y() + height
-        )
 
     def _watched_in_main(self, watched) -> bool:
         window = self._window
@@ -2498,13 +2307,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 return True
         return False
 
-    def _pie_trigger_ready(self) -> bool:
-        return (
-            self._text_edit_mode
-            and not self._paint_mode
-            and not self._inline_editing
-        )
-
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
         if self._window is None:
             return False
@@ -2515,192 +2317,12 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if event_type == QEvent.Type.ShortcutOverride:
             if self._bubble_handle_shortcut_override(watched, event):
                 return True
-            if self._pie_handle_shortcut_override(watched, event):
-                return True
         elif event_type == QEvent.Type.KeyPress:
             if self._bubble_handle_keypress(watched, event):
                 return True
-            if self._pie_handle_keypress(watched, event):
-                return True
-        elif event_type == QEvent.Type.KeyRelease:
-            if self._pie_handle_keyrelease(event):
-                return True
         return False
 
-    def _pie_handle_shortcut_override(self, watched, event) -> bool:
-        _index, menu = self._pie_menu_for_event(event.key(), event.modifiers())
-        if menu is None:
-            return False
-        if self._pie_state != "hidden":
-            event.accept()
-            return True
-        if not (self._pie_trigger_ready() and self._cursor_on_canvas()):
-            return False
-        if not self._watched_in_main(watched):
-            return False
-        key_value = self._event_key_value(event.key())
-        if (
-            self._focused_text_input(watched)
-            and key_value != self._event_key_value(Qt.Key.Key_Tab)
-        ):
-            return False
-        event.accept()
-        return True
-
-    def _pie_handle_keypress(self, watched, event) -> bool:
-        key_value = self._event_key_value(event.key())
-        if self._pie_state != "hidden":
-            if key_value == self._event_key_value(Qt.Key.Key_Escape):
-                self.cancelPieMenu()
-                event.accept()
-                return True
-            _index, menu = self._pie_menu_for_event(
-                event.key(), event.modifiers()
-            )
-            if menu is not None:
-                if not event.isAutoRepeat():
-                    self.cancelPieMenu()
-                event.accept()
-                return True
-            return False
-        if event.isAutoRepeat():
-            return False
-        menu_index, menu = self._pie_menu_for_event(
-            event.key(), event.modifiers()
-        )
-        if menu is None:
-            return False
-        if not self._pie_trigger_ready():
-            return False
-        if not self._watched_in_main(watched):
-            return False
-        if self._focused_text_input(watched):
-            # Text inputs: Tab stays inert (no focus jump / tab char); letter
-            # and combo triggers pass through so the user can type them.
-            if key_value == self._event_key_value(Qt.Key.Key_Tab):
-                event.accept()
-                return True
-            return False
-        if not self._cursor_on_canvas():
-            return False
-        self._start_pie_hold(menu_index, menu, key_value)
-        event.accept()
-        return True
-
-    def _pie_handle_keyrelease(self, event) -> bool:
-        if event.isAutoRepeat():
-            return False
-        if self._pie_state != "holding":
-            return False
-        key_value = self._event_key_value(event.key())
-        if self._pie_hold_key >= 0 and key_value != self._pie_hold_key:
-            return False
-        self._release_pie_hold(event.modifiers())
-        return True
-
-    def _start_pie_hold(self, menu_index: int, menu: dict, key_value: int) -> None:
-        if self._pie_state != "hidden":
-            self._close_pie_menu()
-        payload = self._build_pie_payload(menu)
-        self._pie_token += 1
-        payload["token"] = self._pie_token
-        self._pie_payload = payload
-        self._pie_state = "holding"
-        self._pie_menu_index = int(menu_index)
-        self._pie_started = time.monotonic()
-        self._pie_hold_key = int(key_value)
-        self._pie_hover_cmd = ""
-        self._update_pie_anchor()
-        self.pieMenuChanged.emit()
-
-    def _update_pie_anchor(self) -> None:
-        cursor = QCursor.pos()
-        if self._window is not None:
-            try:
-                local = self._window.mapFromGlobal(cursor)
-                if local is not None:
-                    self._pie_anchor_x = float(local.x())
-                    self._pie_anchor_y = float(local.y())
-                    return
-            except Exception:
-                pass
-        self._pie_anchor_x = float(cursor.x())
-        self._pie_anchor_y = float(cursor.y())
-
-    def _release_pie_hold(self, _modifiers=None) -> None:
-        if self._pie_state != "holding":
-            return
-        if (time.monotonic() - self._pie_started) < 0.25:
-            self._pie_state = "pin"
-            self.pieMenuChanged.emit()
-            return
-        self._commit_pie_hover()
-
-    def _commit_pie_hover(self) -> None:
-        cmd_id = self._pie_hover_cmd
-        if cmd_id and self._pie_command_enabled(cmd_id):
-            self._close_pie_menu()
-            self._execute_pie_command(cmd_id)
-        else:
-            self._close_pie_menu()
-
-    def _close_pie_menu(self) -> None:
-        self._pie_state = "hidden"
-        self._pie_hover_cmd = ""
-        self._pie_hold_key = -1
-        self._pie_payload = {}
-        self._pie_menu_index = -1
-        self.pieMenuChanged.emit()
-
-    def _pie_command_in_payload(self, cmd_id: str) -> bool:
-        for group in self._pie_payload.get("groups", []):
-            for item in group:
-                if item.get("cmdId") == cmd_id:
-                    return True
-        return False
-
-    def _pie_command_info(self, cmd_id: str) -> dict:
-        entry = _PIE_COMMAND_CATALOG.get(cmd_id)
-        if entry is not None:
-            source, context, _category, is_toggle = entry
-            label = QCoreApplication.translate(context, source)
-        else:
-            label = cmd_id
-            is_toggle = False
-        return {
-            "cmdId": cmd_id,
-            "label": label,
-            "isToggle": bool(is_toggle),
-            "checked": bool(self._pie_command_checked(cmd_id)) if is_toggle else False,
-            "enabled": bool(self._pie_command_enabled(cmd_id)),
-        }
-
-    def _build_pie_payload(self, menu: dict) -> dict:
-        layout = menu.get("layout", "ring")
-        groups_key = "panels" if layout == "list" else "slots"
-        raw_groups = menu.get(groups_key, [])
-        if not isinstance(raw_groups, list):
-            raw_groups = []
-        groups: list[list[dict]] = []
-        for group in raw_groups:
-            items = []
-            if isinstance(group, list):
-                for cmd_id in group:
-                    if isinstance(cmd_id, str) and cmd_id:
-                        items.append(self._pie_command_info(cmd_id))
-            groups.append(items)
-        title = _pie_menu_display_name(menu) or QCoreApplication.translate(
-            "PieMenu", "Actions"
-        )
-        return {
-            "title": title,
-            "layout": layout,
-            "sectors": int(menu.get("sectors", 8) or 8),
-            "direction": menu.get("direction", "right"),
-            "groups": groups,
-        }
-
-    def _pie_command_enabled(self, cmd_id: str) -> bool:
+    def _context_command_enabled(self, cmd_id: str) -> bool:
         if cmd_id in (
             "copy",
             "delete",
@@ -2723,10 +2345,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "merge",
         ):
             return len(self._selected) >= 2
-        if cmd_id in ("align", "behavior"):
-            # Submenu/legacy-only commands without a direct run_fn: legacy
-            # cmd_enabled returns False for these.
-            return False
         if cmd_id in (
             "translate",
             "ocr",
@@ -2735,41 +2353,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "inpaint",
         ):
             return bool(self._selected)
-        if cmd_id in ("normalize_breaks", "reorder"):
-            return True
-        if cmd_id == "undo":
-            return bool(self._undo_stack)
-        if cmd_id == "redo":
-            return bool(self._redo_stack)
-        if cmd_id in (
-            "fit_window",
-            "zoom_in",
-            "zoom_out",
-            "prev_page",
-            "next_page",
-            "snap_alignment",
-            "seq_badge",
-            "tag_badge",
-            "clip_overflow",
-            "overflow_mode",
-            "drag_decorations",
-        ):
-            return True
-        return False
-
-    def _pie_command_checked(self, cmd_id: str) -> bool:
-        if cmd_id == "snap_alignment":
-            return bool(getattr(pcfg, "snap_alignment", True))
-        if cmd_id == "seq_badge":
-            return bool(getattr(pcfg, "show_seq_badge", True))
-        if cmd_id == "tag_badge":
-            return bool(getattr(pcfg, "show_tag_badge", True))
-        if cmd_id == "clip_overflow":
-            return bool(getattr(pcfg, "clip_text_overflow", True))
-        if cmd_id == "overflow_mode":
-            return bool(self._overflow_mode)
-        if cmd_id == "drag_decorations":
-            return bool(getattr(pcfg, "show_decorations_during_drag", False))
         return False
 
     def _toggle_pcfg_flag(self, attr: str, default: bool = False) -> bool:
@@ -2782,10 +2365,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 pass
         return target
 
-    def _execute_pie_command(self, cmd_id: str) -> bool:
-        if not self._pie_command_enabled(cmd_id):
+    def _execute_context_command(self, cmd_id: str) -> bool:
+        if not self._context_command_enabled(cmd_id):
             return False
-        settings = self._settings_controller
         if cmd_id == "copy":
             self._copy_selected_blocks()
             return True
@@ -2828,72 +2410,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return True
         if cmd_id == "merge":
             self.mergeSelectedBlocks()
-            return True
-        if cmd_id == "undo":
-            self.undo()
-            return True
-        if cmd_id == "redo":
-            self.redo()
-            return True
-        if cmd_id == "fit_window":
-            self.requestFitToWindow()
-            return True
-        if cmd_id == "zoom_in":
-            self.requestZoomIn()
-            return True
-        if cmd_id == "zoom_out":
-            self.requestZoomOut()
-            return True
-        if cmd_id == "prev_page":
-            if self._pages:
-                self.selectPage((self._page_index - 1) % len(self._pages))
-            return True
-        if cmd_id == "next_page":
-            if self._pages:
-                self.selectPage((self._page_index + 1) % len(self._pages))
-            return True
-        if cmd_id == "snap_alignment":
-            self._toggle_pcfg_flag("snap_alignment", True)
-            return True
-        if cmd_id == "seq_badge":
-            if settings is not None and hasattr(settings, "setShowSeqBadge"):
-                settings.setShowSeqBadge(
-                    not bool(getattr(pcfg, "show_seq_badge", True))
-                )
-            else:
-                self._toggle_pcfg_flag("show_seq_badge", True)
-            return True
-        if cmd_id == "tag_badge":
-            if settings is not None and hasattr(settings, "setShowTagBadge"):
-                settings.setShowTagBadge(
-                    not bool(getattr(pcfg, "show_tag_badge", True))
-                )
-            else:
-                self._toggle_pcfg_flag("show_tag_badge", True)
-            return True
-        if cmd_id == "clip_overflow":
-            if settings is not None and hasattr(settings, "setClipTextOverflow"):
-                settings.setClipTextOverflow(
-                    not bool(getattr(pcfg, "clip_text_overflow", True))
-                )
-            else:
-                self._toggle_pcfg_flag("clip_text_overflow", True)
-            self.onClipTextOverflowChanged()
-            return True
-        if cmd_id == "overflow_mode":
-            self.setOverflowMode(not self._overflow_mode)
-            return True
-        if cmd_id == "drag_decorations":
-            if settings is not None and hasattr(
-                settings, "setShowDecorationsDuringDrag"
-            ):
-                settings.setShowDecorationsDuringDrag(
-                    not bool(
-                        getattr(pcfg, "show_decorations_during_drag", False)
-                    )
-                )
-            else:
-                self._toggle_pcfg_flag("show_decorations_during_drag", False)
             return True
         block_modes = {
             "translate": -1,
@@ -2966,7 +2482,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def contextMenuChecked(self, cmd_id: str) -> bool:
         if cmd_id == "behavior":
             return bool(getattr(pcfg, "snap_alignment", True))
-        return bool(self._pie_command_checked(str(cmd_id or "")))
+        return False
 
     @Slot(str, result=bool)
     def runContextMenuCommand(self, cmd_id: str) -> bool:
@@ -2976,9 +2492,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return True
         if cmd_id == "delete_recover":
             self.deleteSelectedBlocks(1)
-            return True
-        if cmd_id == "normalize_breaks":
-            self.triggerAction("normalize_breaks")
             return True
         if cmd_id == "reorder":
             self.triggerAction("path_reorder")
@@ -3004,9 +2517,9 @@ class MainWindowController(ProjectStylesMixin, QObject):
         }
         if cmd_id in block_modes:
             return self._start_block_task(block_modes[cmd_id])
-        return self._execute_pie_command(cmd_id)
+        return self._execute_context_command(cmd_id)
 
-    # ── selected-block pipeline tasks (context/pie menu) ───────
+    # ── selected-block pipeline tasks (context menu) ─────────
 
     @staticmethod
     def _block_task_label() -> str:
@@ -3515,23 +3028,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._search_replace_base_style = (
             0 if self._search_replace_mode == 1 and self._ensure_project_styles() else -1
         )
-        self._fg_palette, self._fg_palette_seq = (
-            workbench_extra.parse_palette_from_project(self._project_json)
-        )
-        self._palette_message = ""
-        self._color_sample_mode = False
-        self._color_sample_message = ""
-        self._align_mode = False
-        self._align_ghosts = []
-        self.alignModeChanged.emit()
-        self.alignGhostsChanged.emit()
-        self._translation_prep_loaded = False
-        self._glossary_rows = []
-        self._glossary_path = ""
-        self._glossary_message = ""
-        self._prep_message = ""
-        self._story_synopsis = ""
-        self._story_page_summaries = {}
         self._text_edit_session = None
         self._text_edit_timer.stop()
         self._undo_stack.clear()
@@ -3554,9 +3050,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._workbench_merge_detail = ""
         self._workbench_simple_summary = ""
         self._workbench_simple_detail = ""
-        self._no_text_pairs = []
-        self._no_text_folder = ""
-        self._no_text_message = ""
         self._path_reorder_order = []
         self._path_reorder_points = []
         self._path_reorder_message = ""
@@ -3582,12 +3075,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.maskChanged.emit()
         self.searchChanged.emit()
         self.searchRollbackChanged.emit()
-        self.paletteChanged.emit()
-        self.colorSampleChanged.emit()
-        self.translationPrepChanged.emit()
         self.projectStylesChanged.emit()
         self.workbenchChanged.emit()
-        self.noTextChanged.emit()
         self.pathReorderChanged.emit()
         self._select_page(current_index, force=True)
         return True
@@ -3713,9 +3202,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         current_name = self._current_page_name()
         if current_name:
             payload["current_img"] = current_name
-        workbench_extra.sync_palette_to_project(
-            payload, self._fg_palette, self._fg_palette_seq
-        )
         self.sync_project_styles_to_payload(payload)
         return payload
 
@@ -5253,11 +4739,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.selectedBlockCountChanged.emit()
         self.textPanelChanged.emit()
         self.maskChanged.emit()
-        if self._align_mode:
-            if self._align_ghosts:
-                self._align_ghosts = []
-                self.alignGhostsChanged.emit()
-            self.alignPageRefreshed.emit()
         if self._search_query and self._search_scope == "page":
             self._search_results = self._compute_search(self._search_query)
             self._search_current = -1
@@ -9991,8 +9472,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
             not self._text_edit_mode
             or self._paint_mode
             or self._redetect_mode
-            or self._align_mode
-            or self._color_sample_mode
             or self._inline_editing
             or self._inpaint_busy
         ):
@@ -14447,7 +13926,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self.bubbleEditChanged.emit()
         self.geometryCommitted.emit("resize")
 
-    # ── block-level edits (shortcuts / pie menu / context) ────
+    # ── block-level edits (shortcuts / context menu) ─────────
 
     @staticmethod
     def _block_plain_text(blk: BlockRecord) -> str:
@@ -14466,15 +13945,27 @@ class MainWindowController(ProjectStylesMixin, QObject):
 
     @staticmethod
     def _block_source_font_size(blk: BlockRecord) -> float | None:
+        # Bubble-contour fits need the line-box em estimate: Koharu's mask
+        # ink breadth is only ~0.8 em; box/legacy fits keep the glyph-mask
+        # estimate first. This mirrors agent_typeset._fit_font_size_cap.
         source = _as_source_font_size(getattr(blk, "_source_font_size", None))
-        if source is not None:
-            return source
         raw = getattr(blk, "_detected_font_size", None)
+        detected = None
         try:
             if raw is not None and float(raw) > 0:
-                return float(raw)
+                detected = float(raw)
         except (TypeError, ValueError):
             pass
+        if bool(getattr(blk, "bubble_layout", False)):
+            if detected is not None:
+                return detected
+            if source is not None:
+                return source
+        else:
+            if source is not None:
+                return source
+            if detected is not None:
+                return detected
         lines = getattr(blk, "lines", None)
         if not isinstance(lines, list) or len(lines) < 2:
             return None
@@ -14950,6 +14441,77 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._push_undo_command(command)
         self._after_blocks_edited(changed)
         return True
+
+    def _squeezed_rect(self, blk: BlockRecord) -> list[float]:
+        text = self._block_plain_text(blk)
+        lines = text.split("\n") or [""]
+        from PySide6.QtGui import QGuiApplication
+
+        needed_w = needed_h = None
+        if QGuiApplication.instance() is not None:
+            try:
+                from .block_text_renderer import (
+                    block_effect_padding,
+                    measure_block_layout,
+                )
+
+                measure = measure_block_layout(
+                    blk,
+                    QRectF(0.0, 0.0, 1e7, 1e7),
+                    max(4.0, float(blk.font_size)),
+                    flow_profile=None,
+                )
+                if measure.width > 0.0 and measure.height > 0.0:
+                    pad = max(0.0, float(block_effect_padding(blk)))
+                    needed_w = float(measure.width) + 2.0 * pad
+                    needed_h = float(measure.height) + 2.0 * pad
+            except Exception:
+                needed_w = needed_h = None
+        if needed_w is None or needed_h is None:
+            font = QFont(blk.font_family or "Microsoft YaHei UI")
+            font.setPixelSize(max(4, int(round(blk.font_size))))
+            font.setBold(blk.font_weight >= 600)
+            font.setItalic(bool(blk.italic))
+            if QGuiApplication.instance() is None:
+                fm = None
+                char_w = blk.font_size * 0.8
+                line_h = blk.font_size * 1.2
+            else:
+                fm = QFontMetricsF(font)
+                char_w = 0.0
+                line_h = 0.0
+            if blk.vertical:
+                col_w = max(1.0, blk.font_size * max(1.0, blk.line_spacing))
+                needed_w = max(1, len(lines)) * col_w
+                max_chars = max(1, max(len(line) for line in lines))
+                needed_h = (
+                    max_chars * blk.font_size * max(0.5, blk.letter_spacing)
+                )
+            elif fm is not None:
+                needed_w = max(
+                    1.0, max(fm.horizontalAdvance(line) for line in lines)
+                )
+                needed_h = (
+                    max(1, len(lines))
+                    * max(1.0, fm.height())
+                    * max(1.0, blk.line_spacing)
+                )
+            else:
+                needed_w = max(
+                    1.0, max(len(line) for line in lines) * char_w
+                )
+                needed_h = (
+                    max(1, len(lines)) * line_h * max(1.0, blk.line_spacing)
+                )
+            needed_w += 6.0
+            needed_h += 6.0
+        needed_w = float(max(8, int(math.ceil(needed_w))))
+        needed_h = float(max(8, int(math.ceil(needed_h))))
+        x1, y1, x2, y2 = blk.xyxy
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        nx1 = cx - needed_w / 2.0
+        ny1 = cy - needed_h / 2.0
+        return [nx1, ny1, nx1 + needed_w, ny1 + needed_h]
 
     def _squeeze_selected_blocks(self) -> bool:
         if not self._selected_blocks():
@@ -15866,547 +15428,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def appCommit(self) -> str:
         return self._load_app_info()[2]
 
-    # ── Normalize Breaks ──────────────────────────────────────
-
-    def _squeezed_rect(self, blk: BlockRecord) -> list[float]:
-        text = self._block_plain_text(blk)
-        lines = text.split("\n") or [""]
-        from PySide6.QtGui import QGuiApplication
-
-        needed_w = needed_h = None
-        if QGuiApplication.instance() is not None:
-            try:
-                from .block_text_renderer import (
-                    block_effect_padding,
-                    measure_block_layout,
-                )
-
-                measure = measure_block_layout(
-                    blk,
-                    QRectF(0.0, 0.0, 1e7, 1e7),
-                    max(4.0, float(blk.font_size)),
-                    flow_profile=None,
-                )
-                if measure.width > 0.0 and measure.height > 0.0:
-                    pad = max(0.0, float(block_effect_padding(blk)))
-                    needed_w = float(measure.width) + 2.0 * pad
-                    needed_h = float(measure.height) + 2.0 * pad
-            except Exception:
-                needed_w = needed_h = None
-        if needed_w is None or needed_h is None:
-            font = QFont(blk.font_family or "Microsoft YaHei UI")
-            font.setPixelSize(max(4, int(round(blk.font_size))))
-            font.setBold(blk.font_weight >= 600)
-            font.setItalic(bool(blk.italic))
-            if QGuiApplication.instance() is None:
-                fm = None
-                char_w = blk.font_size * 0.8
-                line_h = blk.font_size * 1.2
-            else:
-                fm = QFontMetricsF(font)
-                char_w = 0.0
-                line_h = 0.0
-            if blk.vertical:
-                col_w = max(1.0, blk.font_size * max(1.0, blk.line_spacing))
-                needed_w = max(1, len(lines)) * col_w
-                max_chars = max(1, max(len(line) for line in lines))
-                needed_h = (
-                    max_chars * blk.font_size * max(0.5, blk.letter_spacing)
-                )
-            elif fm is not None:
-                needed_w = max(
-                    1.0, max(fm.horizontalAdvance(line) for line in lines)
-                )
-                needed_h = (
-                    max(1, len(lines))
-                    * max(1.0, fm.height())
-                    * max(1.0, blk.line_spacing)
-                )
-            else:
-                needed_w = max(
-                    1.0, max(len(line) for line in lines) * char_w
-                )
-                needed_h = (
-                    max(1, len(lines)) * line_h * max(1.0, blk.line_spacing)
-                )
-            needed_w += 6.0
-            needed_h += 6.0
-        needed_w = float(max(8, int(math.ceil(needed_w))))
-        needed_h = float(max(8, int(math.ceil(needed_h))))
-        x1, y1, x2, y2 = blk.xyxy
-        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-        nx1 = cx - needed_w / 2.0
-        ny1 = cy - needed_h / 2.0
-        return [nx1, ny1, nx1 + needed_w, ny1 + needed_h]
-
-    @Slot(bool, "QVariantList", str, bool, result=str)
-    def applyNormalizeBreaks(
-        self,
-        all_pages: bool,
-        page_indices,
-        mode: str,
-        squeeze: bool,
-    ) -> str:
-        if not self._pages:
-            self._set_status(QCoreApplication.translate("MainWindow", "No pages in project"))
-            return ""
-        if all_pages:
-            indices = list(range(len(self._pages)))
-        else:
-            seen: set[int] = set()
-            indices = []
-            for raw in page_indices or []:
-                idx = _as_int(raw, -1)
-                if 0 <= idx < len(self._pages) and idx not in seen:
-                    seen.add(idx)
-                    indices.append(idx)
-        mode = "delete" if str(mode) == "delete" else "space"
-        processed = 0
-        skipped = 0
-        text_entries: list[tuple[str, int, dict, dict]] = []
-        geo_entries: list[tuple[str, int, list[float], list[float]]] = []
-        changed_blocks: list[BlockRecord] = []
-        for page_index in indices:
-            page = self._pages[page_index]
-            for blk in page.blocks:
-                if blk.vertical:
-                    skipped += 1
-                    continue
-                if not isinstance(blk.translation, str) or blk.translation == "":
-                    continue
-                new_text = normalize_softbreaks(blk.translation, mode)
-                if new_text == blk.translation:
-                    continue
-                before = _snapshot_block(blk)
-                before_xy = list(blk.xyxy)
-                blk.translation = new_text
-                blk.rich_text = ""
-                if squeeze:
-                    after_xy = self._squeezed_rect(blk)
-                    if any(abs(a - b) > 0.01 for a, b in zip(after_xy, before_xy)):
-                        blk.xyxy = after_xy
-                after = _snapshot_block(blk)
-                text_entries.append((page.name, blk.bid, before, after))
-                if list(blk.xyxy) != before_xy:
-                    geo_entries.append((page.name, blk.bid, before_xy, list(blk.xyxy)))
-                changed_blocks.append(blk)
-                processed += 1
-        if changed_blocks:
-            self._push_undo_command(
-                _TextCommand("text", text_entries, geometry=geo_entries)
-            )
-            self._after_blocks_edited(changed_blocks)
-        message = QCoreApplication.translate(
-            "MainWindow", "已整理 {} 块 / 跳过 {} 块（竖排）"
-        ).format(processed, skipped)
-        self._set_status(message)
-        return message
-
-    # ── Whole-book Alignment ──────────────────────────────────
-
-    @staticmethod
-    def _block_edge_value(rect: Sequence[float], axis: str, mode: str) -> float:
-        x1, y1, x2, y2 = (float(v) for v in list(rect)[:4])
-        w, h = x2 - x1, y2 - y1
-        if axis == "y":
-            return {"top": y1, "center": y1 + h / 2.0, "bottom": y2}.get(mode, y1)
-        return {"left": x1, "center": x1 + w / 2.0, "right": x2}.get(mode, x1)
-
-    def _smart_default_target(self, axis: str, mode: str, blocks) -> int:
-        return point_align_ops.smart_default_target(blocks, axis, mode)
-
-    @Slot(str, str, result=int)
-    def alignDefaultTarget(self, axis: str, mode: str) -> int:
-        axis = "x" if str(axis) == "x" else "y"
-        current = self.current_blocks()
-        return self._smart_default_target(axis, mode, current)
-
-    @Slot(result="QVariantMap")
-    def alignDialogSettings(self) -> dict:
-        """Persisted whole-book align choices (legacy ``pcfg.point_align_*``)."""
-        axis = str(getattr(pcfg, "point_align_axis", "y") or "y")
-        if axis not in ("x", "y"):
-            axis = "y"
-        edge_y = str(getattr(pcfg, "point_align_edge_y", "top") or "top")
-        if edge_y not in ("top", "center", "bottom"):
-            edge_y = "top"
-        edge_x = str(getattr(pcfg, "point_align_edge_x", "left") or "left")
-        if edge_x not in ("left", "center", "right"):
-            edge_x = "left"
-        return {
-            "axis": axis,
-            "edge": edge_y if axis == "y" else edge_x,
-            "edgeY": edge_y,
-            "edgeX": edge_x,
-            "allPages": bool(getattr(pcfg, "point_align_all_pages", True)),
-        }
-
-    def _persist_align_settings(self) -> None:
-        if not self._persist:
-            return
-        try:
-            save_config_now()
-        except Exception as exc:
-            self._error = str(exc)
-
-    @Slot(str)
-    def setAlignDialogAxis(self, axis: str) -> None:
-        value = "x" if str(axis) == "x" else "y"
-        if getattr(pcfg, "point_align_axis", "y") == value:
-            return
-        pcfg.point_align_axis = value
-        self._persist_align_settings()
-
-    @Slot(str, str)
-    def setAlignDialogEdge(self, axis: str, edge: str) -> None:
-        axis = "x" if str(axis) == "x" else "y"
-        if axis == "y":
-            valid = ("top", "center", "bottom")
-            if edge not in valid or getattr(pcfg, "point_align_edge_y", "top") == edge:
-                return
-            pcfg.point_align_edge_y = edge
-        else:
-            valid = ("left", "center", "right")
-            if edge not in valid or getattr(pcfg, "point_align_edge_x", "left") == edge:
-                return
-            pcfg.point_align_edge_x = edge
-        self._persist_align_settings()
-
-    @Slot(bool)
-    def setAlignDialogAllPages(self, enabled: bool) -> None:
-        value = bool(enabled)
-        if bool(getattr(pcfg, "point_align_all_pages", True)) == value:
-            return
-        pcfg.point_align_all_pages = value
-        self._persist_align_settings()
-
-    # ── Whole-book alignment canvas mode ──────────────────────
-
-    @Property(bool, notify=alignModeChanged)
-    def alignModeActive(self) -> bool:
-        return self._align_mode
-
-    @Property(str, notify=alignGuideChanged)
-    def alignAxis(self) -> str:
-        return self._align_axis
-
-    @Property(float, notify=alignGuideChanged)
-    def alignTarget(self) -> float:
-        return self._align_target
-
-    @Property("QVariantList", notify=alignGhostsChanged)
-    def alignGhosts(self) -> list[list[float]]:
-        return [list(rect) for rect in self._align_ghosts]
-
-    @Slot(str, float)
-    def enterAlignMode(self, axis: str, target: float) -> None:
-        axis = "x" if str(axis) == "x" else "y"
-        if self._color_sample_mode:
-            self.setColorSampleMode(False)
-        self._reset_bubble_edit()
-        self._align_mode = True
-        self._align_axis = axis
-        self._align_target = float(target)
-        self._align_ghosts = []
-        self.alignModeChanged.emit()
-        self.alignGuideChanged.emit()
-        self.alignGhostsChanged.emit()
-
-    @Slot()
-    def leaveAlignMode(self) -> None:
-        if not self._align_mode and not self._align_ghosts:
-            return
-        self._align_mode = False
-        self._align_ghosts = []
-        self.alignModeChanged.emit()
-        self.alignGhostsChanged.emit()
-
-    @Slot(str, float)
-    def setAlignGuide(self, axis: str, target: float) -> None:
-        if not self._align_mode:
-            return
-        axis = "x" if str(axis) == "x" else "y"
-        target = float(target)
-        if axis == self._align_axis and abs(target - self._align_target) < 1e-9:
-            return
-        self._align_axis = axis
-        self._align_target = target
-        self.alignGuideChanged.emit()
-
-    @Slot(float)
-    def updateAlignTarget(self, value: float) -> None:
-        if not self._align_mode:
-            return
-        target = float(int(round(float(value))))
-        if abs(target - self._align_target) < 1e-9:
-            return
-        self._align_target = target
-        self.alignGuideChanged.emit()
-
-    @Slot("QVariantList")
-    def setAlignGhosts(self, rects) -> None:
-        ghosts: list[list[float]] = []
-        for raw in rects or []:
-            try:
-                values = [float(v) for v in list(raw)[:4]]
-            except (TypeError, ValueError):
-                continue
-            if len(values) == 4:
-                ghosts.append(values)
-        self._align_ghosts = ghosts
-        self.alignGhostsChanged.emit()
-
-    @Slot(int)
-    def pickAlignBlock(self, bid: int) -> None:
-        if not self._align_mode:
-            return
-        if self._find_block(bid) is None:
-            return
-        self.alignBlockPicked.emit(int(bid))
-
-    @Slot(int, result=bool)
-    def alignBlockExists(self, bid: int) -> bool:
-        return self._find_block(bid) is not None
-
-    @Slot(int, str, str, result=float)
-    def alignBlockEdge(self, bid: int, axis: str, mode: str) -> float:
-        blk = self._find_block(bid)
-        if blk is None:
-            return 0.0
-        axis = "x" if str(axis) == "x" else "y"
-        modes = (
-            ("left", "center", "right")
-            if axis == "x"
-            else ("top", "center", "bottom")
-        )
-        if mode not in modes:
-            mode = modes[0]
-        return float(point_align_ops.block_edge_value_for_block(blk, axis, mode))
-
-    @Slot(str, str, float, result="QVariantList")
-    def alignGhostRects(self, axis: str, mode: str, target: float) -> list[list[float]]:
-        axis = "x" if str(axis) == "x" else "y"
-        modes = (
-            ("left", "center", "right")
-            if axis == "x"
-            else ("top", "center", "bottom")
-        )
-        if mode not in modes:
-            mode = modes[0]
-        return point_align_ops.ghost_rects(
-            self.current_blocks(), axis, mode, float(target)
-        )
-
-    @Slot()
-    def requestAlignCancel(self) -> None:
-        if self._align_mode:
-            self.alignCancelRequested.emit()
-
-    @Slot(bool, int, int, str, str, float, result=int)
-    def applyWholeBookAlign(
-        self,
-        all_pages: bool,
-        start_index: int,
-        end_index: int,
-        axis: str,
-        mode: str,
-        target: float,
-    ) -> int:
-        if not self._pages:
-            self._set_status(QCoreApplication.translate("MainWindow", "No pages in project"))
-            return 0
-        axis = "x" if str(axis) == "x" else "y"
-        valid_modes = (
-            ("left", "center", "right") if axis == "x" else ("top", "center", "bottom")
-        )
-        if mode not in valid_modes:
-            mode = valid_modes[0]
-        if all_pages:
-            page_indices = list(range(len(self._pages)))
-        else:
-            lo = max(0, min(len(self._pages) - 1, int(start_index)))
-            hi = max(0, min(len(self._pages) - 1, int(end_index)))
-            if lo > hi:
-                lo, hi = hi, lo
-            page_indices = list(range(lo, hi + 1))
-        target = float(target)
-        page_entries: list[tuple[str, list[tuple[int, list[float], list[float]]]]] = []
-        total = 0
-        for page_index in page_indices:
-            page = self._pages[page_index]
-            entries: list[tuple[int, list[float], list[float]]] = []
-            for blk in page.blocks:
-                if float(blk.angle or 0.0) != 0.0:
-                    continue
-                edge = self._block_edge_value(blk.xyxy, axis, mode)
-                delta = target - edge
-                if abs(delta) < 0.5:
-                    continue
-                before = list(blk.xyxy)
-                if axis == "y":
-                    after = [before[0], before[1] + delta, before[2], before[3] + delta]
-                else:
-                    after = [before[0] + delta, before[1], before[2] + delta, before[3]]
-                entries.append((blk.bid, before, after))
-            if entries:
-                page_entries.append((page.name, entries))
-                total += len(entries)
-        if not page_entries:
-            self._set_status(
-                QCoreApplication.translate("MainWindow", "No movable text blocks found")
-            )
-            return 0
-        command = _GeometryCommand(
-            "align",
-            page_entries[0][0],
-            page_entries[0][1],
-            other_pages=page_entries[1:],
-        )
-        self._push_undo_command(command)
-        self._apply_geometry_entries(command, use_before=False)
-        self._set_status(f"Aligned {total} block(s)")
-        return total
-
-    # ── Pair No-text Images ───────────────────────────────────
-
-    @staticmethod
-    def _image_signature(path: Path):
-        import numpy as np
-        from PIL import Image
-
-        with Image.open(path) as im:
-            width, height = im.size
-            gray = im.convert("L").resize((32, 32), Image.Resampling.BILINEAR)
-            arr = np.asarray(gray, dtype=np.float32) / 255.0
-            aspect = (float(width) / float(height)) if height else 1.0
-            return arr.reshape(-1), aspect
-
-    @Property("QVariantList", notify=noTextChanged)
-    def noTextPairs(self) -> list[dict]:
-        return list(self._no_text_pairs)
-
-    @Property(str, notify=noTextChanged)
-    def noTextFolder(self) -> str:
-        return self._no_text_folder
-
-    @Property(str, notify=noTextChanged)
-    def noTextMessage(self) -> str:
-        return self._no_text_message
-
-    @Slot(str, result=int)
-    def scanNoTextFolder(self, folder: str) -> int:
-        import numpy as np
-        from PIL import Image
-
-        path = Path(self._local_path(folder))
-        if not path.is_dir():
-            self._no_text_message = f"Folder not found: {path}"
-            self._no_text_pairs = []
-            self.noTextChanged.emit()
-            self._set_status(self._no_text_message)
-            return 0
-        names = _natsorted(
-            p.name for p in path.iterdir() if p.is_file() and p.suffix.lower() in _IMG_EXTS
-        )
-        candidates = [path / name for name in names]
-        self._no_text_folder = str(path)
-        page_sigs: list[tuple[int, object, object]] = []
-        for idx, page in enumerate(self._pages):
-            try:
-                if Path(page.original_path).is_file():
-                    page_sigs.append((idx, page, self._image_signature(Path(page.original_path))))
-            except Exception:
-                continue
-        cand_sigs: list[tuple[int, Path, object]] = []
-        for cidx, cand in enumerate(candidates):
-            try:
-                cand_sigs.append((cidx, cand, self._image_signature(cand)))
-            except Exception:
-                continue
-        scored = []
-        for pidx, page, (pvec, paspect) in page_sigs:
-            for cidx, cand, (cvec, caspect) in cand_sigs:
-                cost = float(np.mean(np.abs(pvec - cvec))) + 0.25 * abs(paspect - caspect)
-                scored.append((cost, pidx, cidx))
-        scored.sort(key=lambda item: (item[0], item[1], item[2]))
-        used_pages: set[int] = set()
-        used_cands: set[int] = set()
-        cand_by_idx = {cidx: cand for cidx, cand, _ in cand_sigs}
-        page_by_idx = {pidx: page for pidx, page, _ in page_sigs}
-        pairs: list[dict] = []
-        for cost, pidx, cidx in scored:
-            if pidx in used_pages or cidx in used_cands:
-                continue
-            used_pages.add(pidx)
-            used_cands.add(cidx)
-            page = page_by_idx[pidx]
-            cand = cand_by_idx[cidx]
-            similarity = max(0.0, min(1.0, 1.0 - cost))
-            pairs.append(
-                {
-                    "pairIndex": len(pairs),
-                    "pageIndex": pidx,
-                    "pageName": page.name,
-                    "candidatePath": str(cand),
-                    "candidateName": cand.name,
-                    "score": round(similarity, 4),
-                    "confidence": int(round(similarity * 100)),
-                }
-            )
-        pairs.sort(key=lambda item: item["pageIndex"])
-        for i, item in enumerate(pairs):
-            item["pairIndex"] = i
-        self._no_text_pairs = pairs
-        self._no_text_message = f"Found {len(pairs)} pair(s)"
-        self._set_status(self._no_text_message)
-        self.noTextChanged.emit()
-        return len(pairs)
-
-    @Slot("QVariantList", result=str)
-    def applyNoTextPairs(self, selected_indices) -> str:
-        if not self._directory:
-            self._no_text_message = "No project directory"
-            self._set_status(self._no_text_message)
-            self.noTextChanged.emit()
-            return self._no_text_message
-        indices: list[int] = []
-        for raw in selected_indices or []:
-            idx = _as_int(raw, -1)
-            if 0 <= idx < len(self._no_text_pairs) and idx not in indices:
-                indices.append(idx)
-        if not indices:
-            self._no_text_message = "No pairs selected"
-            self._set_status(self._no_text_message)
-            self.noTextChanged.emit()
-            return self._no_text_message
-        out_dir = Path(self._directory) / "notext"
-        copied = 0
-        errors = 0
-        name_counts: dict[str, int] = {}
-        for idx in indices:
-            item = self._no_text_pairs[idx]
-            src = Path(str(item.get("candidatePath") or ""))
-            if not src.is_file():
-                errors += 1
-                continue
-            base = Path(str(item.get("pageName") or "page")).stem
-            count = name_counts.get(base, 0) + 1
-            name_counts[base] = count
-            dest_name = f"{base}{src.suffix}" if count == 1 else f"{base}_{count}{src.suffix}"
-            try:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, out_dir / dest_name)
-                copied += 1
-            except Exception:
-                errors += 1
-        message = f"Paired {copied} image(s)" + (
-            f", {errors} failed" if errors else ""
-        )
-        self._no_text_message = message
-        self._set_status(message)
-        self.noTextChanged.emit()
-        return message
-
     # ── Path Reorder ──────────────────────────────────────────
 
     @Property("QVariantList", notify=blocksChanged)
@@ -16540,383 +15561,6 @@ class MainWindowController(ProjectStylesMixin, QObject):
         ).replace("{n}", str(len(order)))
         self._set_status(message)
         return True
-
-    # ── Workbench: palette / translation prep / global style library ──
-
-    def _palette_payload(self) -> list[dict]:
-        payload: list[dict] = []
-        for index, entry in enumerate(self._fg_palette):
-            rgb = workbench_extra.normalize_rgb(entry.get("rgb")) or [0, 0, 0]
-            role = str(entry.get("role") or "")
-            payload.append(
-                {
-                    "index": index,
-                    "rgb": rgb,
-                    "hex": workbench_extra.rgb_hex(rgb),
-                    "role": role,
-                    "displayRole": workbench_extra.speaker_display_name(role),
-                }
-            )
-        return payload
-
-    @Property("QVariantList", notify=paletteChanged)
-    def fgPalette(self) -> list[dict]:
-        return self._palette_payload()
-
-    @Property(str, notify=paletteChanged)
-    def paletteMessage(self) -> str:
-        return self._palette_message
-
-    @Property(bool, notify=colorSampleChanged)
-    def colorSampleMode(self) -> bool:
-        return self._color_sample_mode
-
-    @Property(str, notify=colorSampleChanged)
-    def colorSampleMessage(self) -> str:
-        return self._color_sample_message
-
-    def _commit_palette(self, message: str | None = None) -> None:
-        workbench_extra.sync_palette_to_project(
-            self._project_json, self._fg_palette, self._fg_palette_seq
-        )
-        if self._pages and self._directory:
-            self.save_project()
-        if message is not None:
-            self._palette_message = message
-            self._set_status(message)
-        self.paletteChanged.emit()
-
-    def _append_palette_rgb(self, rgb: list[int]) -> tuple[str, str | None]:
-        distance = workbench_extra.nearest_palette_distance(rgb, self._fg_palette)
-        if distance is not None and distance <= workbench_extra.PALETTE_DUP_DIST:
-            message = QCoreApplication.translate(
-                "FgPalettePage", "%1 is already in the palette"
-            ).replace("%1", workbench_extra.rgb_hex(rgb))
-            self._palette_message = message
-            self.paletteChanged.emit()
-            return message, None
-        self._fg_palette_seq += 1
-        role = workbench_extra.palette_seq_to_name(self._fg_palette_seq)
-        self._fg_palette.append({"rgb": list(rgb), "role": role})
-        message = (
-            workbench_extra.rgb_hex(rgb)
-            + " "
-            + QCoreApplication.translate(
-                "FgPalettePage", "added to palette as %1 (%2 colors)"
-            )
-            .replace("%1", workbench_extra.speaker_display_name(role))
-            .replace("%2", str(len(self._fg_palette)))
-        )
-        self._commit_palette(message)
-        return message, role
-
-    @Slot(str, result=str)
-    def addPaletteColorHex(self, hex_color: str) -> str:
-        rgb = workbench_extra.parse_hex_color(hex_color)
-        if rgb is None:
-            return ""
-        message, _role = self._append_palette_rgb(rgb)
-        return message
-
-    @Slot(QColor, result=str)
-    def addPaletteColor(self, color: QColor) -> str:
-        if color is None or not color.isValid():
-            return ""
-        rgb = [int(color.red()), int(color.green()), int(color.blue())]
-        message, _role = self._append_palette_rgb(rgb)
-        return message
-
-    @Slot(int, str, result=str)
-    def setPaletteRole(self, index: int, role: str) -> str:
-        idx = _as_int(index, -1)
-        if not (0 <= idx < len(self._fg_palette)):
-            return ""
-        value = workbench_extra.normalize_role_input(role)
-        if str(self._fg_palette[idx].get("role") or "") == value:
-            return value
-        self._fg_palette[idx]["role"] = value
-        self._commit_palette()
-        return value
-
-    @Slot(int, result=str)
-    def removePaletteColor(self, index: int) -> str:
-        idx = _as_int(index, -1)
-        if not (0 <= idx < len(self._fg_palette)):
-            return ""
-        entry = self._fg_palette.pop(idx)
-        rgb = workbench_extra.normalize_rgb(entry.get("rgb")) or [0, 0, 0]
-        role = str(entry.get("role") or "")
-        message = ""
-        if role:
-            target = rgb
-            used = 0
-            for page in self._pages:
-                for blk in page.blocks:
-                    if workbench_extra.normalize_rgb(blk.frgb) == target:
-                        used += 1
-            message = QCoreApplication.translate(
-                "FgPalettePage", "Removed %1; the color was used by %2 block(s)"
-            ).replace(
-                "%1", workbench_extra.speaker_display_name(role)
-            ).replace("%2", str(used))
-        self._commit_palette(message)
-        return message
-
-    @Slot()
-    def clearPalette(self) -> None:
-        if not self._fg_palette:
-            return
-        self._fg_palette.clear()
-        self._commit_palette("")
-
-    @Slot(bool)
-    def setColorSampleMode(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if enabled == self._color_sample_mode:
-            return
-        if enabled:
-            self._reset_bubble_edit()
-        self._color_sample_mode = enabled
-        self._color_sample_message = (
-            QCoreApplication.translate(
-                "GlossaryAgentPanel",
-                "Sampling colors — click a text glyph on the canvas (Esc to stop)",
-            )
-            if enabled
-            else ""
-        )
-        self.colorSampleChanged.emit()
-
-    @Slot()
-    def cancelColorSample(self) -> None:
-        self.setColorSampleMode(False)
-
-    @Slot(float, float, result=str)
-    def samplePaletteAt(self, page_x: float, page_y: float) -> str:
-        if not (0 <= self._page_index < len(self._pages)):
-            return ""
-        page = self._pages[self._page_index]
-        image = self.cached_page_image("orig", self._page_index)
-        if image is None or image.isNull():
-            reader = QImageReader(page.original_path)
-            reader.setAutoTransform(True)
-            image = reader.read()
-        if image is None or image.isNull():
-            message = QCoreApplication.translate(
-                "FgPalettePage", "Failed to load page image: %1"
-            ).replace("%1", page.name)
-            self._color_sample_message = message
-            self.colorSampleChanged.emit()
-            return message
-        x = int(round(float(page_x)))
-        y = int(round(float(page_y)))
-        if not (0 <= x < image.width() and 0 <= y < image.height()):
-            return ""
-        color = image.pixelColor(x, y)
-        rgb = [int(color.red()), int(color.green()), int(color.blue())]
-        message, _role = self._append_palette_rgb(rgb)
-        self._color_sample_message = message
-        self.colorSampleChanged.emit()
-        return message
-
-    # ── translation preparation (glossary + story) ─────────────
-
-    @Property(str, notify=translationPrepChanged)
-    def glossaryPath(self) -> str:
-        return self._glossary_path
-
-    @Property("QVariantList", notify=translationPrepChanged)
-    def glossaryRows(self) -> list[dict]:
-        return [dict(row) for row in self._glossary_rows]
-
-    @Property(str, notify=translationPrepChanged)
-    def glossaryMessage(self) -> str:
-        return self._glossary_message
-
-    @Property(str, notify=translationPrepChanged)
-    def prepMessage(self) -> str:
-        return self._prep_message
-
-    @Property(str, notify=translationPrepChanged)
-    def storySynopsis(self) -> str:
-        return self._story_synopsis
-
-    @Property("QVariantList", notify=translationPrepChanged)
-    def storyPageSummaries(self) -> list[dict]:
-        rows: list[dict] = []
-        seen: set[str] = set()
-        for page in self._pages:
-            seen.add(page.name)
-            rows.append(
-                {
-                    "pageName": page.name,
-                    "summary": str(self._story_page_summaries.get(page.name, "") or ""),
-                }
-            )
-        for page_name, summary in self._story_page_summaries.items():
-            if page_name in seen:
-                continue
-            rows.append({"pageName": page_name, "summary": str(summary or "")})
-        return rows
-
-    @Slot()
-    def loadTranslationPrep(self) -> None:
-        self._glossary_path = str(
-            getattr(pcfg.module, "llm_glossary_path", "") or ""
-        ).strip()
-        entries: list[dict] = []
-        glossary_message = ""
-        if self._glossary_path:
-            try:
-                entries = workbench_extra.load_glossary_rows(self._glossary_path)
-            except Exception as exc:
-                entries = []
-                glossary_message = QCoreApplication.translate(
-                    "GlossaryAgentWorker", "Failed to load glossary '%1': %2"
-                ).replace("%1", self._glossary_path).replace("%2", str(exc))
-        self._glossary_rows = [
-            {"src": row["src"], "dst": row["dst"], "info": row.get("info", "")}
-            for row in entries
-        ]
-        self._glossary_message = glossary_message
-        synopsis, summaries = workbench_extra.load_story_from_project(self._project_json)
-        self._story_synopsis = synopsis
-        self._story_page_summaries = {
-            page.name: summaries.get(page.name, "") for page in self._pages
-        }
-        for page_name, summary in summaries.items():
-            if page_name not in self._story_page_summaries:
-                self._story_page_summaries[page_name] = summary
-        self._translation_prep_loaded = True
-        self._prep_message = QCoreApplication.translate(
-            "GlossaryAgentWorker",
-            "Draft loaded: %1 glossary entries, %2 page summaries.",
-        ).replace("%1", str(len(self._glossary_rows))).replace(
-            "%2", str(sum(1 for v in summaries.values() if str(v).strip()))
-        )
-        if glossary_message:
-            self._prep_message = glossary_message
-        self.translationPrepChanged.emit()
-
-    @Slot(int, str, str, str)
-    def setGlossaryRow(self, index: int, src: str, dst: str, info: str) -> None:
-        idx = _as_int(index, -1)
-        if not (0 <= idx < len(self._glossary_rows)):
-            return
-        self._glossary_rows[idx] = {
-            "src": str(src or ""),
-            "dst": str(dst or ""),
-            "info": str(info or ""),
-        }
-
-    @Slot()
-    def addGlossaryRow(self) -> None:
-        self._glossary_rows.append({"src": "", "dst": "", "info": ""})
-        self.translationPrepChanged.emit()
-
-    @Slot(int)
-    def removeGlossaryRow(self, index: int) -> None:
-        idx = _as_int(index, -1)
-        if 0 <= idx < len(self._glossary_rows):
-            self._glossary_rows.pop(idx)
-            self.translationPrepChanged.emit()
-
-    @Slot(str)
-    def setStorySynopsis(self, text: str) -> None:
-        self._story_synopsis = str(text or "")
-
-    @Slot(str, str)
-    def setStoryPageSummary(self, page_name: str, summary: str) -> None:
-        name = str(page_name or "")
-        if not name:
-            return
-        self._story_page_summaries[name] = str(summary or "")
-
-    @Slot(result=int)
-    def prefillGlossaryFromFrequency(self) -> int:
-        pages = {page.name: page.blocks for page in self._pages}
-        candidates = workbench_extra.extract_frequency_rows(pages)
-        existing = {
-            str(row.get("src") or "").strip().casefold()
-            for row in self._glossary_rows
-            if str(row.get("src") or "").strip()
-        }
-        merged = 0
-        skipped = 0
-        for row in candidates:
-            key = row["src"].strip().casefold()
-            if not key or key in existing:
-                skipped += 1
-                continue
-            existing.add(key)
-            self._glossary_rows.append(
-                {"src": row["src"], "dst": row["dst"], "info": row.get("info", "")}
-            )
-            merged += 1
-        self._prep_message = QCoreApplication.translate(
-            "GlossaryAgentWorker", "Prefill: %1 rows merged, %2 skipped."
-        ).replace("%1", str(merged)).replace("%2", str(skipped))
-        self.translationPrepChanged.emit()
-        return merged
-
-    @Slot(result=str)
-    def applyTranslationPrep(self) -> str:
-        messages: list[str] = []
-        # ── glossary draft (external json/txt/tsv path) ──
-        invalid = False
-        rows: list[dict] = []
-        for row in self._glossary_rows:
-            source = str(row.get("src") or "").strip()
-            translation = str(row.get("dst") or "").strip()
-            note = str(row.get("info") or "").strip()
-            if not source and not translation:
-                continue
-            if not source or not translation:
-                invalid = True
-                continue
-            rows.append({"src": source, "dst": translation, "info": note})
-        if invalid:
-            messages.append(
-                "Glossary rows need both source and translation; incomplete rows were skipped."
-            )
-        if self._glossary_path:
-            try:
-                workbench_extra.save_glossary_rows(self._glossary_path, rows)
-                messages.append(
-                    QCoreApplication.translate(
-                        "GlossaryAgentWorker", "Glossary saved: %1"
-                    ).replace("%1", self._glossary_path)
-                )
-                self._glossary_rows = [dict(row) for row in rows]
-            except Exception as exc:
-                messages.append(
-                    QCoreApplication.translate(
-                        "GlossaryAgentWorker", "Failed to load glossary '%1': %2"
-                    ).replace("%1", self._glossary_path).replace("%2", str(exc))
-                )
-        else:
-            messages.append("No glossary path configured.")
-        # ── story draft (project memory + image_info page summaries) ──
-        page_names = [page.name for page in self._pages]
-        summary_count = workbench_extra.apply_story_to_project(
-            self._project_json,
-            page_names,
-            self._story_synopsis,
-            self._story_page_summaries,
-        )
-        if self._pages and self._directory:
-            self.save_project()
-        messages.append(
-            QCoreApplication.translate(
-                "GlossaryAgentWorker", "Story context applied to project (%1 pages)."
-            ).replace("%1", str(summary_count))
-        )
-        message = " ".join(part for part in messages if part)
-        self._prep_message = message
-        self._glossary_message = message
-        self.translationPrepChanged.emit()
-        self._set_status(message)
-        return message
 
     # ── global style library (template store; never applies to blocks) ──
 

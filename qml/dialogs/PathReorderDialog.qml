@@ -167,7 +167,7 @@ ApplicationWindow {
             }
             AppButton {
                 objectName: "pathReorderCancelButton"
-                text: qsTranslate("NormalizeBreaksDialog", "Cancel")
+                text: qsTranslate("ConfigPanel", "Cancel")
                 onClicked: window.close()
             }
         }

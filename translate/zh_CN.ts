@@ -3401,20 +3401,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Failed to save default layout: %1</source>
             <translation>保存默认布局失败：%1</translation>
         </message>
-        <message>
-            <source>Clear trigger key</source>
-            <translation>清除触发键</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/QuickMenusPage.qml" />
-            <source>Close Tab</source>
-            <translation>关闭页签</translation>
-        </message>
-        <message>
-            <location filename="../qml/pages/QuickMenusPage.qml" />
-            <source>Press shortcut</source>
-            <translation>按下快捷键</translation>
-        </message>
     </context>
     <context>
         <name>PageListView</name>
@@ -9946,6 +9932,29 @@ Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
         <message>
             <source>Missing Filter: {id}</source>
             <translation>缺少滤镜：{id}</translation>
+        </message>
+    </context>
+    <context>
+        <name>CanvasContextMenu</name>
+        <message>
+            <source>Edit</source>
+            <translation>编辑</translation>
+        </message>
+        <message>
+            <source>Layout</source>
+            <translation>排版</translation>
+        </message>
+        <message>
+            <source>Arrange</source>
+            <translation>排列</translation>
+        </message>
+        <message>
+            <source>Align</source>
+            <translation>对齐</translation>
+        </message>
+        <message>
+            <source>Pipeline</source>
+            <translation>管线</translation>
         </message>
     </context>
 </TS>

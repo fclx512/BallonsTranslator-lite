@@ -1,6 +1,42 @@
 {
     "_comment": "AI 审计登记表。机制见 scripts/check_audit.py。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
+        "qml/dialogs/TranslationPrepDialog.qml": {
+            "note": "2026-12-31：QML 主界面退役翻译资料（术语表/剧情）对话框；翻译前准备交由外部 Agent 对话完成，运行管线同步移除术语表选项。",
+            "allowed_mentions": []
+        },
+        "qml/dialogs/ColorPaletteDialog.qml": {
+            "note": "2026-12-31：QML 主界面退役取色与角色对话框及其调板入口；调板/取色属于 Agent 可对话替代的非必需 GUI。",
+            "allowed_mentions": []
+        },
+        "qml/dialogs/WholeBookAlignDialog.qml": {
+            "note": "2026-12-31：QML 主界面退役整书对齐对话框；页面顺序对齐按需由文件操作或 Agent 处理。",
+            "allowed_mentions": []
+        },
+        "qml/dialogs/NormalizeBreaksDialog.qml": {
+            "note": "2026-12-31：QML 主界面退役整理换行对话框与右键命令；文本整理交由外部 Agent 预处理。",
+            "allowed_mentions": []
+        },
+        "qml/dialogs/PairNoTextDialog.qml": {
+            "note": "2026-12-31：QML 主界面退役无字图配对对话框；图片配对不构成翻译主路径。",
+            "allowed_mentions": []
+        },
+        "ui_qml/point_align_ops.py": {
+            "note": "2026-12-31：随整书对齐对话框退役一并删除的页面点对齐操作辅助模块。",
+            "allowed_mentions": []
+        },
+        "qml/pages/QuickMenusPage.qml": {
+            "note": "2026-12-31：QML 主界面退役快捷菜单（环形/竖排）——设置页、运行覆盖层与快捷键状态机一并移除，画布交互统一走右键菜单；legacy 冻结界面仍保留 ui/pie_menu.py 与 ui/pie_menu_editor.py。",
+            "allowed_mentions": []
+        },
+        "qml/shell/PieMenuOverlay.qml": {
+            "note": "2026-12-31：QML 主界面退役快捷菜单，运行时环形/竖排覆盖层随设置页一并移除；legacy 冻结界面保留原实现。",
+            "allowed_mentions": []
+        },
+        "ui_qml/settings_quickmenus.py": {
+            "note": "2026-12-31：QML 主界面退役快捷菜单，Quick Menus 设置页控制器移除；快捷菜单配置字段与 legacy 编辑器留给 legacy 冻结界面。",
+            "allowed_mentions": []
+        },
         "docs/技术实现/智能体文档审计_报告_2026-12-04.md": {
             "note": "2026-12-20：一次性文档审计报告已过期（审计基线、daily_log 与上游参考均为历史），结论已落到 AGENTS.md 与 verify 门禁；删除。",
             "allowed_mentions": []

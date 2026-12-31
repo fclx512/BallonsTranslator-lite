@@ -34,7 +34,6 @@ from PySide6.QtCore import (
     QModelIndex,
     QObject,
     Property,
-    QUrl,
     Signal,
     Slot,
     Qt,
@@ -585,7 +584,6 @@ class RunPipelineController(QObject):
     moduleSelected = Signal(str, str)
     translateSourceChanged = Signal(str)
     translateTargetChanged = Signal(str)
-    materialsRequested = Signal()
     startRequested = Signal()
     cancelRequested = Signal()
     # Real execution feedback (from the pipeline worker subprocess).
@@ -635,7 +633,6 @@ class RunPipelineController(QObject):
         self._overwrite = False
         self._advanced_expanded = False
         self._render_after = bool(pcfg.module.render_after_pipeline)
-        self._glossary_enabled = bool(pcfg.module.llm_glossary_path)
         self._last_action = ""
         self._has_existing_blocks = bool(has_existing_blocks)
         self._preflight_visible = False
@@ -715,13 +712,6 @@ class RunPipelineController(QObject):
             [
                 _choice_row(QCoreApplication.translate("RunPipelineDialog", "plain"), "plain"),
                 _choice_row(QCoreApplication.translate("RunPipelineDialog", "context"), "context"),
-            ],
-            parent=self,
-        )
-        self._glossary_modes = ChoiceListModel(
-            [
-                _choice_row(QCoreApplication.translate("RunPipelineDialog", "Matching"), "matching"),
-                _choice_row(QCoreApplication.translate("RunPipelineDialog", "All"), "all"),
             ],
             parent=self,
         )
@@ -1094,10 +1084,6 @@ class RunPipelineController(QObject):
     def singleBlockModes(self):
         return self._single_block_modes
 
-    @Property("QVariant", notify=stateChanged)
-    def glossaryModes(self):
-        return self._glossary_modes
-
     @Property(bool, notify=stateChanged)
     def hasAdvancedOptions(self) -> bool:
         if self._task_mode == "render":
@@ -1142,30 +1128,9 @@ class RunPipelineController(QObject):
     def llmTranslateContext(self) -> bool:
         return bool(pcfg.module.llm_translate_context)
 
-    @Property(bool, notify=stateChanged)
-    def llmStoryContext(self) -> bool:
-        return bool(pcfg.module.llm_story_context)
-
     @Property(int, notify=stateChanged)
     def tokenBudget(self) -> int:
         return int(pcfg.module.llm_prior_context_token_budget)
-
-    @Property(bool, notify=stateChanged)
-    def glossaryEnabled(self) -> bool:
-        return self._glossary_enabled
-
-    @Property(str, notify=stateChanged)
-    def glossaryPath(self) -> str:
-        return str(pcfg.module.llm_glossary_path or "")
-
-    @Property(str, notify=stateChanged)
-    def glossaryFileName(self) -> str:
-        path = self.glossaryPath
-        return os.path.basename(path.replace("\\", "/")) if path else ""
-
-    @Property(int, notify=stateChanged)
-    def glossaryModeIndex(self) -> int:
-        return max(0, self._glossary_modes.index_of_value(pcfg.module.llm_glossary_mode))
 
     @Property(bool, notify=stateChanged)
     def renderAfterPipeline(self) -> bool:
@@ -1382,51 +1347,12 @@ class RunPipelineController(QObject):
         self._save()
         self.stateChanged.emit()
 
-    @Slot(bool)
-    def setLlmStoryContext(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if bool(pcfg.module.llm_story_context) == enabled:
-            return
-        pcfg.module.llm_story_context = enabled
-        self._save()
-        self.stateChanged.emit()
-
     @Slot(int)
     def setTokenBudget(self, value: int) -> None:
         value = max(512, min(int(value), 16384))
         if int(pcfg.module.llm_prior_context_token_budget) == value:
             return
         pcfg.module.llm_prior_context_token_budget = value
-        self._save()
-        self.stateChanged.emit()
-
-    @Slot(bool)
-    def setGlossaryEnabled(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if self._glossary_enabled == enabled:
-            return
-        self._glossary_enabled = enabled
-        self.stateChanged.emit()
-
-    @Slot(str)
-    def setGlossaryPath(self, path: str) -> None:
-        value = str(path or "")
-        if value.startswith("file:"):
-            local = QUrl(value).toLocalFile()
-            if local:
-                value = local
-        pcfg.module.llm_glossary_path = value
-        if value:
-            self._glossary_enabled = True
-        self._save()
-        self.stateChanged.emit()
-
-    @Slot(int)
-    def setGlossaryModeIndex(self, index: int) -> None:
-        value = self._glossary_modes.value_at(int(index))
-        if not value or value == str(pcfg.module.llm_glossary_mode):
-            return
-        pcfg.module.llm_glossary_mode = value
         self._save()
         self.stateChanged.emit()
 
@@ -1473,10 +1399,6 @@ class RunPipelineController(QObject):
         self._save()
         self.stateChanged.emit()
         self.translateTargetChanged.emit(value)
-
-    @Slot()
-    def requestMaterials(self) -> None:
-        self.materialsRequested.emit()
 
     # ── worker bridge (real subprocess or injected dry-run) ───
 
@@ -1785,7 +1707,6 @@ class RunPipelineController(QObject):
     def syncRuntimeOptions(self) -> None:
         """Re-read options changed in settings while keeping task/scope."""
         self._render_after = bool(pcfg.module.render_after_pipeline)
-        self._glossary_enabled = bool(pcfg.module.llm_glossary_path)
         self._apply_inpaint_class_attr(bool(pcfg.module.check_need_inpaint))
         for module_type in ("textdetector", "ocr", "translator", "inpainter"):
             current = str(getattr(pcfg.module, module_type) or "")

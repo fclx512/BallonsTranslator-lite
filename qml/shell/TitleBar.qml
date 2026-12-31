@@ -300,44 +300,12 @@ Rectangle {
             }
         }
         ShellMenuItem {
-            text: qsTranslate("TitleBar", "Translation materials…")
-            onTriggered: MainWindow.triggerAction("workbench_translation_prep")
+            text: qsTranslate("TitleBar", "Font Style Manager")
+            onTriggered: MainWindow.triggerAction("font_style_manager")
         }
         ShellMenuItem {
-            text: qsTranslate("TitleBar", "Colors and speakers…")
-            onTriggered: MainWindow.triggerAction("workbench_fg_palette")
-        }
-        MenuSeparator {
-            contentItem: Rectangle {
-                implicitHeight: 1
-                color: Theme.border
-            }
-        }
-        ShellMenu {
-            title: qsTranslate("TitleBar", "Text and styles")
-            ShellMenuItem {
-                text: qsTranslate("TitleBar", "Font Style Manager")
-                onTriggered: MainWindow.triggerAction("font_style_manager")
-            }
-            ShellMenuItem {
-                text: qsTranslate("TitleBar", "Whole-book Alignment")
-                onTriggered: MainWindow.triggerAction("whole_book_align")
-            }
-            ShellMenuItem {
-                text: qsTranslate("TitleBar", "Normalize Breaks…")
-                onTriggered: MainWindow.triggerAction("normalize_breaks")
-            }
-        }
-        ShellMenu {
-            title: qsTranslate("TitleBar", "Pages and images")
-            ShellMenuItem {
-                text: qsTranslate("TitleBar", "Path Reorder…")
-                onTriggered: MainWindow.triggerAction("path_reorder")
-            }
-            ShellMenuItem {
-                text: qsTranslate("TitleBar", "Pair No-text Images…")
-                onTriggered: MainWindow.triggerAction("pair_no_text")
-            }
+            text: qsTranslate("TitleBar", "Path Reorder…")
+            onTriggered: MainWindow.triggerAction("path_reorder")
         }
         MenuSeparator {
             contentItem: Rectangle {

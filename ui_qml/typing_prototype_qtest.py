@@ -256,7 +256,6 @@ def _click_item_mod(window, item, modifier, fx: float = 0.5, fy: float = 0.5):
 
 COMPLETENESS: list[tuple[str, str]] = [
     ("text color swatch", "textColorSwatch"),
-    ("palette button", "paletteButton"),
     ("font family picker", "fontFamilyPicker"),
     ("font weight combo", "fontWeightCombo"),
     ("font size drag label", "fontSizeDragLabel"),
@@ -3683,85 +3682,6 @@ def run_checks(ctx: TypingPrototypeContext, out_dir: Path, stderr_probe=None) ->
     controller.setShowSourceText(True)
     controller.setShowTranslationText(True)
     wait_ms(200)
-
-    # palette button opens the real fork palette dialog
-    _click_item(window, _find(window, "paletteButton"))
-    wait_ms(420)
-    palette_root = next(
-        (
-            root
-            for root in ctx.engine.rootObjects()
-            if root.objectName() == "colorPaletteWindow"
-        ),
-        None,
-    )
-    check(
-        "palette button opens the production colors/speakers dialog",
-        palette_root is not None
-        and bool(getattr(palette_root, "isVisible", lambda: False)())
-        and controller._last_action == "workbench_fg_palette",
-        f"root={palette_root is not None}",
-    )
-    if palette_root is not None:
-        controller.clearPalette()
-        wait_ms(180)
-        sample_button = find_item(palette_root, "paletteSampleButton")
-        if sample_button is not None:
-            sample_point = sample_button.mapToScene(
-                QPointF(
-                    float(sample_button.property("width")) * 0.5,
-                    float(sample_button.property("height")) * 0.5,
-                )
-            )
-            QTest.mouseClick(
-                palette_root,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                QPoint(round(sample_point.x()), round(sample_point.y())),
-            )
-            wait_ms(260)
-        check(
-            "palette dialog sample button enables canvas color sampling",
-            sample_button is not None
-            and controller.colorSampleMode is True
-            and _is_visible(_find(window, "colorSampleOverlay")),
-            f"mode={controller.colorSampleMode} button={sample_button is not None}",
-        )
-        stage = _find(window, "canvasStage")
-        stage_origin = stage.mapToScene(QPointF(0, 0))
-        zoom = float(stage.property("zoom"))
-        page_point = QPoint(
-            round(stage_origin.x() + float(stage.property("panX")) + 200 * zoom),
-            round(stage_origin.y() + float(stage.property("panY")) + 200 * zoom),
-        )
-        QTest.mouseClick(
-            window,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
-            page_point,
-        )
-        wait_ms(360)
-        check(
-            "palette canvas sampling picks a color from the prototype canvas",
-            len(controller.fgPalette) == 1
-            and len(controller.colorSampleMessage) > 0
-            and controller.colorSampleMode is True,
-            f"palette={len(controller.fgPalette)} message={controller.colorSampleMessage!r}",
-        )
-        if sample_button is not None:
-            QTest.mouseClick(
-                palette_root,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-                QPoint(round(sample_point.x()), round(sample_point.y())),
-            )
-            wait_ms(260)
-        check(
-            "sampling can be stopped from the palette dialog",
-            controller.colorSampleMode is False,
-        )
-        palette_root.close()
-        wait_ms(180)
 
     # ── 14. behavior: canvas auto-yield for the floating column ──────
     stage = _find(window, "canvasStage")

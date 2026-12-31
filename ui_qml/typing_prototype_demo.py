@@ -43,7 +43,6 @@ from .typing_prototype_controller import TypingPrototypeBridge  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 QML_DIR = ROOT / "qml"
 QML_ENTRY = QML_DIR / "typing_prototype" / "TypingWorkspace.qml"
-COLOR_PALETTE_QML = QML_DIR / "dialogs" / "ColorPaletteDialog.qml"
 DEFAULT_FIXTURE_DIR = ROOT / "tmp" / "typing_prototype_agent" / "workspace_sample"
 
 
@@ -162,27 +161,6 @@ def create_typing_prototype_context(
         if blocks:
             controller.selectBlockOnly(blocks[0].bid)
 
-    def _open_color_palette() -> None:
-        for root in engine.rootObjects():
-            if root.objectName() == "colorPaletteWindow":
-                if hasattr(root, "show"):
-                    root.show()
-                    root.raise_()
-                    root.requestActivate()
-                return
-        before = len(engine.rootObjects())
-        engine.load(QUrl.fromLocalFile(str(COLOR_PALETTE_QML)))
-        for root in engine.rootObjects()[before:]:
-            if root.objectName() == "colorPaletteWindow" and hasattr(root, "show"):
-                root.show()
-                root.raise_()
-                root.requestActivate()
-
-    def _on_action(action_id: str) -> None:
-        if action_id == "workbench_fg_palette":
-            _open_color_palette()
-
-    controller.actionRequested.connect(_on_action)
     return context
 
 

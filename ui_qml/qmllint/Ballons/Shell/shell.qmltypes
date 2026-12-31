@@ -10,9 +10,6 @@ Module {
         exports: ["Ballons.Shell/MainWindow 1.0"]
         Property { name: "shortcutMap"; type: "QVariantMap"; isReadonly: true; notify: "shortcutsChanged" }
         Property { name: "inlineEditing"; type: "bool"; isReadonly: true; notify: "inlineEditingChanged" }
-        Property { name: "pieMenuRevision"; type: "int"; isReadonly: true; notify: "pieMenusChanged" }
-        Property { name: "pieMenuState"; type: "QString"; isReadonly: true; notify: "pieMenuChanged" }
-        Property { name: "pieMenuData"; type: "QVariantMap"; isReadonly: true; notify: "pieMenuChanged" }
         Property { name: "stagedRectPreviewUrl"; type: "QString"; isReadonly: true; notify: "maskChanged" }
         Property { name: "stagedRectX"; type: "int"; isReadonly: true; notify: "maskChanged" }
         Property { name: "stagedRectY"; type: "int"; isReadonly: true; notify: "maskChanged" }
@@ -229,26 +226,9 @@ Module {
         Property { name: "appVersion"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
         Property { name: "appBranch"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
         Property { name: "appCommit"; type: "QString"; isReadonly: true; notify: "aboutInfoChanged" }
-        Property { name: "alignModeActive"; type: "bool"; isReadonly: true; notify: "alignModeChanged" }
-        Property { name: "alignAxis"; type: "QString"; isReadonly: true; notify: "alignGuideChanged" }
-        Property { name: "alignTarget"; type: "double"; isReadonly: true; notify: "alignGuideChanged" }
-        Property { name: "alignGhosts"; type: "QVariantList"; isReadonly: true; notify: "alignGhostsChanged" }
-        Property { name: "noTextPairs"; type: "QVariantList"; isReadonly: true; notify: "noTextChanged" }
-        Property { name: "noTextFolder"; type: "QString"; isReadonly: true; notify: "noTextChanged" }
-        Property { name: "noTextMessage"; type: "QString"; isReadonly: true; notify: "noTextChanged" }
         Property { name: "pathReorderBlocks"; type: "QVariantList"; isReadonly: true; notify: "blocksChanged" }
         Property { name: "pathReorderOrder"; type: "QVariantList"; isReadonly: true; notify: "pathReorderChanged" }
         Property { name: "pathReorderMessage"; type: "QString"; isReadonly: true; notify: "pathReorderChanged" }
-        Property { name: "fgPalette"; type: "QVariantList"; isReadonly: true; notify: "paletteChanged" }
-        Property { name: "paletteMessage"; type: "QString"; isReadonly: true; notify: "paletteChanged" }
-        Property { name: "colorSampleMode"; type: "bool"; isReadonly: true; notify: "colorSampleChanged" }
-        Property { name: "colorSampleMessage"; type: "QString"; isReadonly: true; notify: "colorSampleChanged" }
-        Property { name: "glossaryPath"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
-        Property { name: "glossaryRows"; type: "QVariantList"; isReadonly: true; notify: "translationPrepChanged" }
-        Property { name: "glossaryMessage"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
-        Property { name: "prepMessage"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
-        Property { name: "storySynopsis"; type: "QString"; isReadonly: true; notify: "translationPrepChanged" }
-        Property { name: "storyPageSummaries"; type: "QVariantList"; isReadonly: true; notify: "translationPrepChanged" }
         Property { name: "globalStyles"; type: "QVariantList"; isReadonly: true; notify: "globalStylesChanged" }
         Property { name: "globalStylesMessage"; type: "QString"; isReadonly: true; notify: "globalStylesChanged" }
         Property { name: "globalStylesPath"; type: "QString"; isReadonly: true; notify: "globalStylesChanged" }
@@ -309,19 +289,9 @@ Module {
         Signal { name: "searchFocusChanged" }
         Signal { name: "searchResultFocusChanged" }
         Signal { name: "searchRollbackChanged" }
-        Signal { name: "paletteChanged" }
-        Signal { name: "colorSampleChanged" }
-        Signal { name: "alignModeChanged" }
-        Signal { name: "alignGuideChanged" }
-        Signal { name: "alignGhostsChanged" }
-        Signal { name: "alignBlockPicked" }
-        Signal { name: "alignPageRefreshed" }
-        Signal { name: "alignCancelRequested" }
-        Signal { name: "translationPrepChanged" }
         Signal { name: "globalStylesChanged" }
         Signal { name: "projectStylesChanged" }
         Signal { name: "workbenchChanged" }
-        Signal { name: "noTextChanged" }
         Signal { name: "pathReorderChanged" }
         Signal { name: "aboutInfoChanged" }
         Signal { name: "redetectStateChanged" }
@@ -331,8 +301,6 @@ Module {
         Signal { name: "inpaintConfirmChanged" }
         Signal { name: "stylePresetsChanged" }
         Signal { name: "shortcutsChanged" }
-        Signal { name: "pieMenuChanged" }
-        Signal { name: "pieMenusChanged" }
         Signal { name: "bubbleEditChanged" }
         Method {
             name: "shortcutKeys"
@@ -344,17 +312,6 @@ Module {
         Method {
             name: "setInlineEditing"
             Parameter { name: "arg0"; type: "bool" }
-        }
-        Method { name: "refreshPieMenus" }
-        Method {
-            name: "setPieMenuHover"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method { name: "cancelPieMenu" }
-        Method {
-            name: "activatePieCommand"
-            type: "bool"
-            Parameter { name: "arg0"; type: "QString" }
         }
         Method {
             name: "contextMenuOrder"
@@ -751,25 +708,6 @@ Module {
         Method {
             name: "applyAutoTateChuYoko"
             type: "int"
-        }
-        Method {
-            name: "blockInlineEditData"
-            type: "QVariantMap"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "blockEditCells"
-            type: "QVariantList"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "setBlockEditPreview"
-            Parameter { name: "arg0"; type: "int" }
-            Parameter { name: "arg1"; type: "QString" }
-        }
-        Method {
-            name: "clearBlockEditPreview"
-            Parameter { name: "arg0"; type: "int" }
         }
         Method {
             name: "beginTextEdit"
@@ -1755,100 +1693,6 @@ Module {
             type: "QString"
             Parameter { name: "arg0"; type: "int" }
         }
-        Method {
-            name: "applyNormalizeBreaks"
-            type: "QString"
-            Parameter { name: "arg0"; type: "bool" }
-            Parameter { name: "arg1"; type: "QVariantList" }
-            Parameter { name: "arg2"; type: "QString" }
-            Parameter { name: "arg3"; type: "bool" }
-        }
-        Method {
-            name: "alignDefaultTarget"
-            type: "int"
-            Parameter { name: "arg0"; type: "QString" }
-            Parameter { name: "arg1"; type: "QString" }
-        }
-        Method {
-            name: "alignDialogSettings"
-            type: "QVariantMap"
-        }
-        Method {
-            name: "setAlignDialogAxis"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method {
-            name: "setAlignDialogEdge"
-            Parameter { name: "arg0"; type: "QString" }
-            Parameter { name: "arg1"; type: "QString" }
-        }
-        Method {
-            name: "setAlignDialogAllPages"
-            Parameter { name: "arg0"; type: "bool" }
-        }
-        Method {
-            name: "enterAlignMode"
-            Parameter { name: "arg0"; type: "QString" }
-            Parameter { name: "arg1"; type: "double" }
-        }
-        Method { name: "leaveAlignMode" }
-        Method {
-            name: "setAlignGuide"
-            Parameter { name: "arg0"; type: "QString" }
-            Parameter { name: "arg1"; type: "double" }
-        }
-        Method {
-            name: "updateAlignTarget"
-            Parameter { name: "arg0"; type: "double" }
-        }
-        Method {
-            name: "setAlignGhosts"
-            Parameter { name: "arg0"; type: "QVariantList" }
-        }
-        Method {
-            name: "pickAlignBlock"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "alignBlockExists"
-            type: "bool"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "alignBlockEdge"
-            type: "double"
-            Parameter { name: "arg0"; type: "int" }
-            Parameter { name: "arg1"; type: "QString" }
-            Parameter { name: "arg2"; type: "QString" }
-        }
-        Method {
-            name: "alignGhostRects"
-            type: "QVariantList"
-            Parameter { name: "arg0"; type: "QString" }
-            Parameter { name: "arg1"; type: "QString" }
-            Parameter { name: "arg2"; type: "double" }
-        }
-        Method { name: "requestAlignCancel" }
-        Method {
-            name: "applyWholeBookAlign"
-            type: "int"
-            Parameter { name: "arg0"; type: "bool" }
-            Parameter { name: "arg1"; type: "int" }
-            Parameter { name: "arg2"; type: "int" }
-            Parameter { name: "arg3"; type: "QString" }
-            Parameter { name: "arg4"; type: "QString" }
-            Parameter { name: "arg5"; type: "double" }
-        }
-        Method {
-            name: "scanNoTextFolder"
-            type: "int"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method {
-            name: "applyNoTextPairs"
-            type: "QString"
-            Parameter { name: "arg0"; type: "QVariantList" }
-        }
         Method { name: "beginPathReorderStroke" }
         Method {
             name: "extendPathReorderStroke"
@@ -1868,69 +1712,6 @@ Module {
         Method {
             name: "applyPathReorder"
             type: "bool"
-        }
-        Method {
-            name: "addPaletteColorHex"
-            type: "QString"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method {
-            name: "addPaletteColor"
-            type: "QString"
-            Parameter { name: "arg0"; type: "QColor" }
-        }
-        Method {
-            name: "setPaletteRole"
-            type: "QString"
-            Parameter { name: "arg0"; type: "int" }
-            Parameter { name: "arg1"; type: "QString" }
-        }
-        Method {
-            name: "removePaletteColor"
-            type: "QString"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method { name: "clearPalette" }
-        Method {
-            name: "setColorSampleMode"
-            Parameter { name: "arg0"; type: "bool" }
-        }
-        Method { name: "cancelColorSample" }
-        Method {
-            name: "samplePaletteAt"
-            type: "QString"
-            Parameter { name: "arg0"; type: "double" }
-            Parameter { name: "arg1"; type: "double" }
-        }
-        Method { name: "loadTranslationPrep" }
-        Method {
-            name: "setGlossaryRow"
-            Parameter { name: "arg0"; type: "int" }
-            Parameter { name: "arg1"; type: "QString" }
-            Parameter { name: "arg2"; type: "QString" }
-            Parameter { name: "arg3"; type: "QString" }
-        }
-        Method { name: "addGlossaryRow" }
-        Method {
-            name: "removeGlossaryRow"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "setStorySynopsis"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method {
-            name: "setStoryPageSummary"
-            Parameter { name: "arg0"; type: "QString" }
-            Parameter { name: "arg1"; type: "QString" }
-        }
-        Method {
-            name: "prefillGlossaryFromFrequency"
-            type: "int"
-        }
-        Method {
-            name: "applyTranslationPrep"
-            type: "QString"
         }
         Method { name: "reloadGlobalStyles" }
         Method {

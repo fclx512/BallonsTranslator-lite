@@ -509,7 +509,6 @@ Item {
                  && !(root.panel && root.panel.controlsPopupOpen)
                  && !root.inlineSectionEditing
                  && !MainWindow.inlineEditing
-                 && MainWindow.pieMenuState === "hidden"
         onActivated: root.closeLastSection()
     }
 

@@ -261,9 +261,6 @@ ApplicationWindow {
                             ShortcutsPage {
                                 visible: window.currentPage === "shortcuts"
                             }
-                            QuickMenusPage {
-                                visible: window.currentPage === "quick_menus"
-                            }
                         }
                     }
                 }

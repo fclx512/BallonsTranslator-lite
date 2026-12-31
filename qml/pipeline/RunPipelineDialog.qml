@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import Ballons.Theme 1.0
 import Ballons.Pipeline 1.0
 import "../components"
@@ -102,16 +101,6 @@ ApplicationWindow {
     Behavior on color {
         enabled: Theme.animationEnabled
         ColorAnimation { duration: Theme.motionNormal }
-    }
-
-    FileDialog {
-        id: glossaryDialog
-        title: qsTranslate("RunPipelineDialog", "Select Glossary File")
-        fileMode: FileDialog.OpenFile
-        nameFilters: [qsTranslate("RunPipelineDialog", "Glossary files (*.json *.txt *.tsv);;All files (*)")]
-        onAccepted: function() {
-            Pipeline.setGlossaryPath(selectedFile.toString())
-        }
     }
 
     ColumnLayout {
@@ -510,14 +499,6 @@ ApplicationWindow {
                             onClicked: Pipeline.setLlmTranslateContext(checked)
                         }
 
-                        AppCheckBox {
-                            objectName: "storyCheck"
-                            Layout.fillWidth: true
-                            text: qsTranslate("RunPipelineDialog", "Inject Story Context")
-                            checked: Pipeline.llmStoryContext
-                            onClicked: Pipeline.setLlmStoryContext(checked)
-                        }
-
                         Text {
                             objectName: "tokenBudgetLabel"
                             visible: Pipeline.llmTranslateContext
@@ -545,78 +526,8 @@ ApplicationWindow {
                             }
                         }
 
-                        AppCheckBox {
-                            objectName: "glossaryCheck"
-                            Layout.fillWidth: true
-                            text: qsTranslate("RunPipelineDialog", "Enforce Term Consistency (Glossary)")
-                            checked: Pipeline.glossaryEnabled
-                            onClicked: Pipeline.setGlossaryEnabled(checked)
-                        }
-
-                        ColumnLayout {
-                            objectName: "glossaryOptions"
-                            visible: Pipeline.glossaryEnabled
-                            Layout.fillWidth: true
-                            spacing: Theme.space2
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTranslate("RunPipelineDialog", "Glossary")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.textPrimary
-                                wrapMode: Text.WordWrap
-                            }
-
-                            Text {
-                                objectName: "glossaryStatus"
-                                Layout.fillWidth: true
-                                text: Pipeline.glossaryPath.length > 0
-                                      ? "✓ " + Pipeline.glossaryFileName
-                                      : "○"
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Pipeline.glossaryPath.length > 0
-                                       ? Theme.success : Theme.textDisabled
-                                wrapMode: Text.WrapAnywhere
-                            }
-
-                            AppButton {
-                                objectName: "glossaryBrowseButton"
-                                Layout.alignment: Qt.AlignLeft
-                                text: qsTranslate("RunPipelineDialog", "Browse...")
-                                onClicked: glossaryDialog.open()
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTranslate("RunPipelineDialog", "Mode")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeSmall
-                                color: Theme.textPrimary
-                                wrapMode: Text.WordWrap
-                            }
-
-                            PipelineComboBox {
-                                objectName: "glossaryModeCombo"
-                                Layout.preferredWidth: Theme.comboWidthShort
-                                Layout.alignment: Qt.AlignLeft
-                                model: Pipeline.glossaryModes
-                                currentIndex: Pipeline.glossaryModeIndex
-                                onActivated: function(index) {
-                                    Pipeline.setGlossaryModeIndex(index)
-                                }
-                            }
-                        }
                     }
 
-                    AppButton {
-                        objectName: "materialsButton"
-                        visible: Pipeline.taskMode === "translate"
-                        Layout.alignment: Qt.AlignLeft
-                        text: qsTranslate("PipelineRunDialog", "Manage translation materials…")
-                        onClicked: Pipeline.requestMaterials()
-                    }
                 }
             }
                     }

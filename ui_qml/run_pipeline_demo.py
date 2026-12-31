@@ -250,7 +250,6 @@ def run_screenshots(args: argparse.Namespace) -> int:
         ctx.controller.setTaskIndex(0)
         ctx.controller.setScope("all")
         ctx.controller.setAdvancedExpanded(False)
-        ctx.controller.setGlossaryEnabled(bool(pcfg.module.llm_glossary_path))
         _scroll_form(ctx, 0)
         saved.append(_capture(ctx, out_dir, f"{lang}-light"))
 
@@ -865,7 +864,6 @@ def run_smoke(args: argparse.Namespace) -> int:
         "module": [],
         "source": [],
         "target": [],
-        "materials": 0,
         "finished": [],
         "failed": [],
         "cancelled": 0,
@@ -878,7 +876,6 @@ def run_smoke(args: argparse.Namespace) -> int:
     controller.moduleSelected.connect(lambda module_type, name: signals["module"].append((module_type, name)))
     controller.translateSourceChanged.connect(lambda value: signals["source"].append(value))
     controller.translateTargetChanged.connect(lambda value: signals["target"].append(value))
-    controller.materialsRequested.connect(lambda: signals.__setitem__("materials", signals["materials"] + 1))
     controller.finished.connect(lambda summary: signals["finished"].append(summary))
     controller.failed.connect(lambda message: signals["failed"].append(message))
     controller.cancelled.connect(lambda: signals.__setitem__("cancelled", signals["cancelled"] + 1))
@@ -992,35 +989,18 @@ def run_smoke(args: argparse.Namespace) -> int:
         assert bool(_find(window, "advancedOptions").property("visible")) is False
         passed.append("More options expand/collapse + keep-existing-lines QTest")
 
-        # 6. Translate advanced options (language, context, token, glossary) + inpaint option.
+        # 6. Translate advanced options (language, context, token) + inpaint option.
         controller.setTaskIndex(1)
         _wait(100)
         _click(window, "moreOptionsButton")  # expand (was collapsed in step 5)
         assert controller.property("advancedExpanded") is True
         assert bool(_find(window, "translateOptions").property("visible")) is True
-        assert bool(_find(window, "materialsButton").property("visible")) is True
-
         old_history = bool(pcfg.module.llm_translate_context)
         _click(window, "historyCheck")
         assert bool(pcfg.module.llm_translate_context) is (not old_history)
         assert bool(_find(window, "tokenBudgetLabel").property("visible")) is (not old_history)
         _click(window, "historyCheck")
         assert bool(pcfg.module.llm_translate_context) is old_history
-
-        _click(window, "glossaryCheck")
-        assert controller.property("glossaryEnabled") is True
-        assert bool(_find(window, "glossaryOptions").property("visible")) is True
-        controller.setGlossaryPath("demo/glossary.json")
-        _wait(80)
-        assert pcfg.module.llm_glossary_path == "demo/glossary.json"
-        assert controller.property("glossaryEnabled") is True
-        assert controller.property("glossaryFileName") == "glossary.json"
-        assert str(_find(window, "glossaryStatus").property("text")).endswith("glossary.json")
-        _click(window, "glossaryCheck")
-        assert controller.property("glossaryEnabled") is False
-        assert bool(_find(window, "glossaryOptions").property("visible")) is False
-        _click(window, "materialsButton")
-        assert signals["materials"] == 1
 
         src_model = controller.property("sourceLanguages")
         english_index = src_model.index_of_value("English")
@@ -1039,9 +1019,6 @@ def run_smoke(args: argparse.Namespace) -> int:
         assert pcfg.module.single_blk_translate_mode == "context"
         controller.setTokenBudget(8192)
         assert int(pcfg.module.llm_prior_context_token_budget) == 8192
-        controller.setGlossaryModeIndex(1)
-        assert pcfg.module.llm_glossary_mode == "all"
-
         controller.setTaskIndex(2)
         _wait(100)
         assert bool(_find(window, "inpaintOptions").property("visible")) is True
@@ -1050,7 +1027,7 @@ def run_smoke(args: argparse.Namespace) -> int:
         assert bool(pcfg.module.check_need_inpaint) is (not old_skip)
         _click(window, "skipSimpleCheck")
         assert bool(pcfg.module.check_need_inpaint) is old_skip
-        passed.append("translate context/glossary/language/mode/token + inpaint option")
+        passed.append("translate context/language/token + inpaint option")
 
         # 7. Page range / scope behavior via QTest + controller slots.
         controller.setTaskIndex(0)

@@ -30,7 +30,6 @@ Module {
         Property { name: "sourceLanguages"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
         Property { name: "targetLanguages"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
         Property { name: "singleBlockModes"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "glossaryModes"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
         Property { name: "hasAdvancedOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "showDetectOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "showInpaintOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
@@ -40,12 +39,7 @@ Module {
         Property { name: "checkNeedInpaint"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "singleBlockModeIndex"; type: "int"; isReadonly: true; notify: "stateChanged" }
         Property { name: "llmTranslateContext"; type: "bool"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "llmStoryContext"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "tokenBudget"; type: "int"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "glossaryEnabled"; type: "bool"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "glossaryPath"; type: "QString"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "glossaryFileName"; type: "QString"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "glossaryModeIndex"; type: "int"; isReadonly: true; notify: "stateChanged" }
         Property { name: "renderAfterPipeline"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "overwriteExisting"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "sourceLanguage"; type: "QString"; isReadonly: true; notify: "stateChanged" }
@@ -89,7 +83,6 @@ Module {
             name: "translateTargetChanged"
             Parameter { name: "arg0"; type: "QString" }
         }
-        Signal { name: "materialsRequested" }
         Signal { name: "startRequested" }
         Signal { name: "cancelRequested" }
         Signal {
@@ -177,23 +170,7 @@ Module {
             Parameter { name: "arg0"; type: "bool" }
         }
         Method {
-            name: "setLlmStoryContext"
-            Parameter { name: "arg0"; type: "bool" }
-        }
-        Method {
             name: "setTokenBudget"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "setGlossaryEnabled"
-            Parameter { name: "arg0"; type: "bool" }
-        }
-        Method {
-            name: "setGlossaryPath"
-            Parameter { name: "arg0"; type: "QString" }
-        }
-        Method {
-            name: "setGlossaryModeIndex"
             Parameter { name: "arg0"; type: "int" }
         }
         Method {
@@ -216,7 +193,6 @@ Module {
             name: "setTargetLanguageIndex"
             Parameter { name: "arg0"; type: "int" }
         }
-        Method { name: "requestMaterials" }
         Method {
             name: "set_bridge"
             Parameter { name: "arg0"; type: "QObject" }

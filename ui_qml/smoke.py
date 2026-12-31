@@ -86,7 +86,6 @@ PAGES = (
     ("pipeline", "pipelinePage"),
     ("llm_profile", "llmProfilePage"),
     ("shortcuts", "shortcutsPage"),
-    ("quick_menus", "quickMenusPage"),
 )
 
 
@@ -1517,8 +1516,6 @@ def _section_app(ctx) -> str:
 
 
 def _section_typesetting(ctx) -> str:
-    import copy
-
     from utils.config import pcfg
     import utils.shared as shared_mod
     from ui_qml.settings_typesetting import FontExclusionController
@@ -1614,219 +1611,7 @@ def _section_typesetting(ctx) -> str:
         pcfg.excluded_fonts = old_excluded
         pcfg.simplified_font_map = old_simplified
 
-    # Quick Menus "Reset to Defaults" restores the built-in menu layout.
-    old_menus = copy.deepcopy(pcfg.pie_menus)
-    try:
-        ctx.quick_menus.setStyleIndex(1)
-        assert pcfg.pie_menus[0]["layout"] == "list"
-        ctx.quick_menus.resetDefaults()
-        assert pcfg.pie_menus and pcfg.pie_menus[0]["layout"] == "ring"
-    finally:
-        pcfg.pie_menus = old_menus
-        ctx.quick_menus._reload()
-
-    return "typesetting: presets, tcy host boundary, font exclusion, quick menu reset OK"
-
-
-def _section_quick_menus(ctx) -> str:
-    import copy
-
-    from ui_qml.settings_quickmenus import QuickMenusController, _normalize_menu
-    from utils.config import pcfg
-
-    qm = ctx.quick_menus
-    assert qm is not None
-    old_menus = copy.deepcopy(pcfg.pie_menus)
-    try:
-        qm.setCurrentIndex(0)
-        qm.setStyleIndex(0)
-        qm.setDirectionIndex(1)
-        old_trigger = pcfg.pie_menus[0].get("trigger")
-        assert pcfg.pie_menus[0]["slots"][4] == []
-
-        # Drop/slot API: add one command, reject duplicates, cap at 3.
-        qm.addCommand(4, 99, "delete_mask", -1, -1)
-        menu = pcfg.pie_menus[0]
-        assert menu["slots"][4] == ["delete_mask"]
-        assert menu["direction"] == "left" and menu["trigger"] == old_trigger
-        qm.addCommand(4, 99, "delete_mask", -1, -1)
-        menu = pcfg.pie_menus[0]
-        assert menu["slots"][4] == ["delete_mask"]
-        assert any(
-            row["cmdId"] == "delete_mask"
-            for row in qm._slot_model._rows[4]["commands"]
-        )
-        qm.addCommand(4, 99, "translate", -1, -1)
-        qm.addCommand(4, 99, "inpaint", -1, -1)
-        qm.addCommand(4, 99, "ocr", -1, -1)
-        menu = pcfg.pie_menus[0]
-        assert menu["slots"][4] == ["delete_mask", "translate", "inpaint"]
-
-        # Moving an existing slot card preserves order and frees the source.
-        qm.addCommand(7, 0, "delete_mask", 4, 0)
-        menu = pcfg.pie_menus[0]
-        assert menu["slots"][7] == ["delete_mask"]
-        assert menu["slots"][4] == ["translate", "inpaint"]
-        assert menu["direction"] == "left" and menu["trigger"] == old_trigger
-
-        # Reorder inside one slot, reject a move into a full slot, and remove
-        # via the drag-back path (same removeCommand slot as palette drops).
-        qm.addCommand(4, 1, "translate", 4, 0)
-        menu = pcfg.pie_menus[0]
-        assert menu["slots"][4] == ["inpaint", "translate"]
-        qm.addCommand(5, 99, "reset_angle", -1, -1)
-        assert pcfg.pie_menus[0]["slots"][5] == [
-            "drag_decorations",
-            "snap_alignment",
-            "reset_angle",
-        ]
-        qm.addCommand(5, 0, "inpaint", 4, 0)
-        menu = pcfg.pie_menus[0]
-        assert menu["slots"][4] == ["inpaint", "translate"]
-        assert len(menu["slots"][5]) == 3
-        qm.addCommand(6, 0, "reset_angle", -1, -1)
-        assert pcfg.pie_menus[0]["slots"][6] == []
-        qm.addCommand(6, 0, "translate", 4, 1)
-        assert pcfg.pie_menus[0]["slots"][6] == ["translate"]
-        assert pcfg.pie_menus[0]["slots"][4] == ["inpaint"]
-        qm.removeCommand(6, 0)
-        assert pcfg.pie_menus[0]["slots"][6] == []
-        qm.addCommand(4, 99, "translate", -1, -1)
-        assert pcfg.pie_menus[0]["slots"][4] == ["inpaint", "translate"]
-
-        # List layout is independent; pcfg shape reloads through a new controller.
-        qm.setStyleIndex(1)
-        qm.addCommand(0, 99, "translate", -1, -1)
-        assert "translate" in pcfg.pie_menus[0]["panels"][0]
-        clone = QuickMenusController(persist=False)
-        assert "translate" in clone._menus[0]["panels"][0]
-        assert "translate" in clone._menus[0]["slots"][4]
-
-        # List reorder/move guards and drag-back removal.
-        panels_before = [list(p) for p in pcfg.pie_menus[0]["panels"]]
-        assert panels_before[0] == ["copy", "copy_src", "translate"]
-        qm.addCommand(0, 0, "translate", 0, 2)
-        panels = pcfg.pie_menus[0]["panels"]
-        assert panels[0] == ["translate", "copy", "copy_src"]
-        qm.addCommand(0, 0, "paste", 1, 0)
-        panels = pcfg.pie_menus[0]["panels"]
-        assert panels[0] == ["translate", "copy", "copy_src"]
-        assert panels[1] == ["paste", "paste_src"]
-        qm.addCommand(1, 0, "copy", 0, 1)
-        panels = pcfg.pie_menus[0]["panels"]
-        assert panels[0] == ["translate", "copy_src"]
-        assert panels[1] == ["copy", "paste", "paste_src"]
-        qm.removeCommand(1, 0)
-        assert pcfg.pie_menus[0]["panels"][1] == ["paste", "paste_src"]
-
-        # Sector count change keeps trigger/direction and existing state.
-        qm.setDirectionIndex(0)
-        qm.setSectorsIndex(1)
-        assert len(pcfg.pie_menus[0]["slots"]) == 6
-        assert pcfg.pie_menus[0]["trigger"] == old_trigger
-    finally:
-        pcfg.pie_menus = old_menus
-        qm._menus = [_normalize_menu(m) for m in old_menus]
-        qm._current = 0
-        qm._reload()
-    return "quick menus: slot add/cap/reorder/move/remove, list panels, guards, persistence, state preserved OK"
-
-
-def _section_translation_prep(ctx) -> str:
-    import json
-    import tempfile
-    from pathlib import Path
-
-    from ui_qml import workbench_extra
-
-    with tempfile.TemporaryDirectory(prefix="btl_qml_smoke_prep_") as tmp:
-        root = Path(tmp)
-        path = root / "glossary.json"
-        rows = [
-            {"src": "你好", "dst": "Hello", "info": "greeting"},
-            {"src": "再见", "dst": "Bye", "info": ""},
-        ]
-        workbench_extra.save_glossary_rows(path, rows)
-        assert workbench_extra.load_glossary_rows(path) == rows
-        workbench_extra.save_glossary_rows(
-            path, rows + [{"src": "你好", "dst": "Hi", "info": "dup"}]
-        )
-        loaded = workbench_extra.load_glossary_rows(path)
-        assert len(loaded) == 2 and loaded[0]["dst"] == "Hello"
-
-        tsv = root / "g.tsv"
-        tsv.write_text("A\t甲\tnote\nB\t乙\n", encoding="utf-8")
-        assert workbench_extra.load_glossary_rows(tsv) == [
-            {"src": "A", "dst": "甲", "info": "note"},
-            {"src": "B", "dst": "乙", "info": ""},
-        ]
-        txt = root / "g.txt"
-        txt.write_text("A->甲 # note\n", encoding="utf-8")
-        assert workbench_extra.load_glossary_rows(txt) == [
-            {"src": "A", "dst": "甲", "info": "note"}
-        ]
-        bad = root / "bad.json"
-        bad.write_text("{", encoding="utf-8")
-        try:
-            workbench_extra.load_glossary_rows(bad)
-            raise AssertionError("invalid glossary JSON was accepted")
-        except workbench_extra.GlossaryFormatError:
-            pass
-
-        class _Blk:
-            def __init__(self, source, translation):
-                self.source_lines = [source]
-                self.translation = translation
-
-        freq = workbench_extra.extract_frequency_rows(
-            {
-                "p1": [_Blk("Hero", "英雄"), _Blk("Other", "其他")],
-                "p2": [_Blk("Hero", "英雄")],
-            }
-        )
-        assert freq == [{"src": "Hero", "dst": "英雄", "info": ""}]
-
-        project = {
-            "pages": {"p1.png": [], "p2.png": []},
-            "image_info": {"p1.png": {"width": 10}},
-            "keep": 1,
-        }
-        synopsis, summaries = workbench_extra.load_story_from_project(project)
-        assert synopsis == "" and summaries == {}
-        count = workbench_extra.apply_story_to_project(
-            project,
-            ["p1.png", "p2.png"],
-            "Story so far",
-            {"p1.png": "Page one", "p2.png": ""},
-        )
-        assert count == 1 and project["keep"] == 1
-        assert project["llm_compact_memory"]["text"] == "Story so far"
-        assert project["image_info"]["p1.png"]["llm_visual_summary"] == "Page one"
-        assert "llm_visual_summary" not in project["image_info"].get("p2.png", {})
-        synopsis, summaries = workbench_extra.load_story_from_project(project)
-        assert synopsis == "Story so far" and summaries == {"p1.png": "Page one"}
-        workbench_extra.apply_story_to_project(project, ["p1.png", "p2.png"], "", {})
-        assert "llm_compact_memory" not in project
-        assert "llm_visual_summary" not in project["image_info"]["p1.png"]
-        assert project["image_info"]["p1.png"]["width"] == 10
-
-        entries, seq = workbench_extra.parse_palette_from_project(
-            {"fg_palette": [[1, 2, 3], [4, 5, 6]]}
-        )
-        assert [e["role"] for e in entries] == ["A", "B"] and seq == 2
-        assert workbench_extra.speaker_display_name("A") == "Speaker A"
-        assert workbench_extra.normalize_role_input("Speaker B") == "B"
-        target = {}
-        workbench_extra.sync_palette_to_project(
-            target, [{"rgb": [1, 2, 3], "role": "Alice", "extra": 5}], 3
-        )
-        assert target["fg_palette"] == [
-            {"rgb": [1, 2, 3], "role": "Alice", "extra": 5}
-        ]
-        assert target["fg_palette_seq"] == 3
-        assert workbench_extra.parse_hex_color("#112233") == [17, 34, 51]
-        assert json.loads(json.dumps(target))["fg_palette_seq"] == 3
-    return "translation prep: glossary/story/palette read-write helpers OK"
+    return "typesetting: presets, tcy host boundary, font exclusion OK"
 
 
 
@@ -1882,8 +1667,7 @@ def main(argv: list[str] | None = None) -> int:
         and ctx.models is not None
         and ctx.pipeline is not None
         and ctx.llm is not None
-        and ctx.shortcuts is not None
-        and ctx.quick_menus is not None,
+        and ctx.shortcuts is not None,
         "one or more page controllers were not created",
     ):
         return 1
@@ -1959,15 +1743,6 @@ def main(argv: list[str] | None = None) -> int:
     pcfg.shortcuts = old_shortcuts
     ctx.shortcuts._rebuild()
 
-    old_menus = list(pcfg.pie_menus or [])
-    ctx.quick_menus.setStyleIndex(1)
-    assert pcfg.pie_menus[0]["layout"] == "list"
-    ctx.quick_menus.setStyleIndex(0)
-    ctx.quick_menus.setDirectionIndex(1)
-    assert pcfg.pie_menus[0]["direction"] == "left"
-    ctx.quick_menus.setDirectionIndex(0)
-    pcfg.pie_menus = old_menus
-
     # ── Settings actions: host boundaries & non-network state flows ──
     results = []
     for section in (
@@ -1976,8 +1751,6 @@ def main(argv: list[str] | None = None) -> int:
         _section_llm,
         _section_app,
         _section_typesetting,
-        _section_quick_menus,
-        _section_translation_prep,
     ):
         try:
             results.append(section(ctx))

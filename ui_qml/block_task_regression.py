@@ -1,4 +1,4 @@
-"""Selected-block pipeline regression (QML context/pie menu → worker → undo).
+"""Selected-block pipeline regression (QML context menu → worker → undo).
 
 Run from the repo root:
 

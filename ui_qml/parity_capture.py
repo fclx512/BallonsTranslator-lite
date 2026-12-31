@@ -130,13 +130,8 @@ def _setup_paint_tool(ctx, tool: str) -> None:
 SETTINGS_SIZE = (1000, 700)
 RUN_PIPELINE_SIZE = (480, 580)
 ABOUT_SIZE = (520, 320)
-NORMALIZE_BREAKS_SIZE = (460, 540)
-WHOLE_BOOK_ALIGN_SIZE = (500, 540)
 PATH_REORDER_SIZE = (720, 640)
-PAIR_NO_TEXT_SIZE = (640, 520)
 WORKBENCH_SIZE = (680, 580)
-COLOR_PALETTE_SIZE = (680, 580)
-TRANSLATION_PREP_SIZE = (680, 580)
 FONT_STYLE_SIZE = (900, 640)
 
 SETTINGS_PAGE_KEYS = {
@@ -149,7 +144,6 @@ SETTINGS_PAGE_KEYS = {
     "settings.app": "config_mgmt",
     "settings.workbench": "workbench_temp",
     "settings.shortcuts": "shortcuts",
-    "settings.quick_menus": "quick_menus",
 }
 
 SKIP_SCENES: dict[str, str] = {}
@@ -250,29 +244,14 @@ SCENES = {
     "menus.all": _setup_text_edit,
     "run_pipeline.main": _setup_run_pipeline_main,
     "dialogs.about": _setup_about,
-    "dialogs.normalize_breaks": lambda ctx: _setup_dialog(
-        ctx, "normalize_breaks", "normalizeBreaksWindow", NORMALIZE_BREAKS_SIZE
-    ),
-    "dialogs.whole_book_align": lambda ctx: _setup_dialog(
-        ctx, "whole_book_align", "wholeBookAlignWindow", WHOLE_BOOK_ALIGN_SIZE
-    ),
     "dialogs.path_reorder": lambda ctx: _setup_dialog(
         ctx, "path_reorder", "pathReorderWindow", PATH_REORDER_SIZE
-    ),
-    "dialogs.pair_no_text": lambda ctx: _setup_dialog(
-        ctx, "pair_no_text", "pairNoTextWindow", PAIR_NO_TEXT_SIZE
     ),
     "dialogs.workbench_merge": lambda ctx: _setup_dialog(
         ctx, "workbench_merge", "workbenchMergeWindow", WORKBENCH_SIZE
     ),
     "dialogs.workbench_simple_inpaint": lambda ctx: _setup_dialog(
         ctx, "workbench_simple_inpaint", "workbenchSimpleInpaintWindow", WORKBENCH_SIZE
-    ),
-    "dialogs.color_palette": lambda ctx: _setup_dialog(
-        ctx, "workbench_fg_palette", "colorPaletteWindow", COLOR_PALETTE_SIZE
-    ),
-    "dialogs.translation_prep": lambda ctx: _setup_dialog(
-        ctx, "workbench_translation_prep", "translationPrepWindow", TRANSLATION_PREP_SIZE
     ),
     "dialogs.font_style_manager": lambda ctx: _setup_dialog(
         ctx, "font_style_manager", "fontStyleManagerWindow", FONT_STYLE_SIZE

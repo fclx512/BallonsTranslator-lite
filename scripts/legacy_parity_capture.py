@@ -195,11 +195,7 @@ def _setup_paint_tool(win, tool: str) -> None:
 SETTINGS_SIZE = (1000, 700)
 RUN_PIPELINE_SIZE = (480, 580)
 ABOUT_SIZE = (520, 320)
-NORMALIZE_BREAKS_SIZE = (460, 540)
-WHOLE_BOOK_ALIGN_SIZE = (500, 540)
 WORKBENCH_SIZE = (680, 580)
-COLOR_PALETTE_SIZE = (560, 560)
-TRANSLATION_PREP_SIZE = (760, 640)
 FONT_STYLE_SIZE = (900, 640)
 
 # Scene id -> ConfigPanel nav section key (legacy and QML share these keys).
@@ -213,17 +209,12 @@ SETTINGS_PAGE_KEYS = {
     "settings.app": "config_mgmt",
     "settings.workbench": "workbench_temp",
     "settings.shortcuts": "shortcuts",
-    "settings.quick_menus": "quick_menus",
 }
 
 SKIP_SCENES = {
     "dialogs.path_reorder": (
         "legacy Path Reorder has no standalone dialog window; it is a canvas "
         "mode plus a modal QMessageBox after the stroke"
-    ),
-    "dialogs.pair_no_text": (
-        "legacy launches the external tools/无字图配对工具.py process from the "
-        "menu instead of an in-window dialog"
     ),
 }
 
@@ -312,30 +303,6 @@ def _setup_about(win):
     return _show_aux_window(dialog, ABOUT_SIZE)
 
 
-def _setup_normalize_breaks(win):
-    _ensure_project(win, win._parity_project)
-    try:
-        win.st_manager.updateTextBlkList()
-    except Exception:
-        pass
-    from ui.normalize_breaks_dialog import NormalizeBreaksDialog
-
-    dialog = NormalizeBreaksDialog(win.imgtrans_proj, win.st_manager, win)
-    win._parity_normalize_dialog = dialog
-    return _show_aux_window(dialog, NORMALIZE_BREAKS_SIZE)
-
-
-def _setup_whole_book_align(win):
-    _ensure_project(win, win._parity_project)
-    from ui.point_align_dialog import PointAlignDialog
-
-    dialog = PointAlignDialog(
-        win.imgtrans_proj, win.st_manager, win.canvas, win
-    )
-    win._parity_align_dialog = dialog
-    return _show_aux_window(dialog, WHOLE_BOOK_ALIGN_SIZE)
-
-
 def _setup_workbench_tool(win, task_id: str):
     _ensure_project(win, win._parity_project)
     dialog = win._workbench_tool_dialog
@@ -378,15 +345,9 @@ SCENES = {
     "menus.all": _setup_text_edit,
     "run_pipeline.main": _setup_run_pipeline_main,
     "dialogs.about": _setup_about,
-    "dialogs.normalize_breaks": _setup_normalize_breaks,
-    "dialogs.whole_book_align": _setup_whole_book_align,
     "dialogs.workbench_merge": lambda win: _setup_workbench_tool(win, "merge"),
     "dialogs.workbench_simple_inpaint": lambda win: _setup_workbench_tool(
         win, "simple_inpaint"
-    ),
-    "dialogs.color_palette": lambda win: _setup_workbench_tool(win, "fg_palette"),
-    "dialogs.translation_prep": lambda win: _setup_workbench_tool(
-        win, "translation_prep"
     ),
     "dialogs.font_style_manager": _setup_font_style_manager,
 }

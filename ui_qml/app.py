@@ -31,7 +31,6 @@ from .settings_llm import LlmProfileController
 from .settings_models import ModelsController
 from .settings_pipeline import PipelineController
 from .settings_project import ProjectController
-from .settings_quickmenus import QuickMenusController
 from .settings_shortcuts import ShortcutsController
 from .settings_typesetting import FontExclusionController, TypesettingController
 from .settings_workbench import WorkbenchController
@@ -60,7 +59,6 @@ class QmlAppContext:
     pipeline: PipelineController | None = None
     llm: LlmProfileController | None = None
     shortcuts: ShortcutsController | None = None
-    quick_menus: QuickMenusController | None = None
     translator: QTranslator | None = None
     warnings: list[str] = field(default_factory=list)
 
@@ -127,7 +125,6 @@ def create_qml_app(
     pipeline = PipelineController(persist=persist)
     llm = LlmProfileController(persist=persist)
     shortcuts = ShortcutsController(persist=persist)
-    quick_menus = QuickMenusController(persist=persist)
     llm.profilesChanged.connect(pipeline.refreshProfiles)
 
     if args.dark:
@@ -153,7 +150,6 @@ def create_qml_app(
         (PipelineController, "SettingsPipeline", pipeline),
         (LlmProfileController, "SettingsLlm", llm),
         (ShortcutsController, "SettingsShortcuts", shortcuts),
-        (QuickMenusController, "SettingsQuickMenus", quick_menus),
     ):
         qmlRegisterSingletonInstance(cls, "Ballons.Backend", 1, 0, name, obj)
 
@@ -184,7 +180,6 @@ def create_qml_app(
         pipeline=pipeline,
         llm=llm,
         shortcuts=shortcuts,
-        quick_menus=quick_menus,
         translator=translator,
         warnings=warnings,
     )

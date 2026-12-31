@@ -8,7 +8,6 @@ import Ballons.Theme 1.0
 import Ballons.Backend 1.0
 import Ballons.Pipeline 1.0
 import Ballons.Shell 1.0
-import "../shell/components"
 
 // Canvas POC: large image via QQuickImageProvider (loaded on a worker thread,
 // cached in Python), native Image texture scaling for zoom/pan, and a
@@ -75,14 +74,13 @@ Rectangle {
         return null
     }
     readonly property bool projectiveEditActive: MainWindow.textEditMode
-        && !root.redetectMode && !root.gridEditActive && !root.alignModeActive
+        && !root.redetectMode && !root.gridEditActive
         && MainWindow.selectedBlockCount === 1
         && root.projectiveTransformIndex >= 0
         && root.projectiveTransform !== null
-    readonly property bool alignModeActive: MainWindow.alignModeActive
     readonly property bool bubbleEditActive: MainWindow.textEditMode && !root.paintMode
-        && !root.redetectMode && !root.alignModeActive && !root.gridEditActive
-        && !MainWindow.colorSampleMode && root.inlineEditBlockId < 0
+        && !root.redetectMode && !root.gridEditActive
+        && root.inlineEditBlockId < 0
         && MainWindow.selectedBlockCount === 1
         && MainWindow.selectedBubbleLayout
         && MainWindow.selectedBubbleShapeData !== null
@@ -104,14 +102,8 @@ Rectangle {
     property real bubbleMenuPageY: 0.0
     property var rotationStemFreeze: null
     property bool contextMenuPressHandled: false
-    readonly property string alignAxis: MainWindow.alignAxis
-    readonly property real alignTarget: MainWindow.alignTarget
-    readonly property var alignGhosts: MainWindow.alignGhosts
-    readonly property real alignGrabPx: 10.0
     readonly property bool textCanvasGesture: MainWindow.textEditMode
-        && !root.paintMode && !root.alignModeActive
-        && !root.redetectMode && !MainWindow.colorSampleMode
-    property bool alignDragging: false
+        && !root.paintMode && !root.redetectMode
 
     property bool redetectDragActive: false
     property real redetectStartX: 0.0
@@ -877,60 +869,6 @@ Rectangle {
         z: 3
     }
 
-    // Whole-book align overlay: ghost previews below the draggable guide line.
-    Item {
-        id: alignOverlay
-        objectName: "alignOverlay"
-        anchors.fill: parent
-        visible: root.alignModeActive
-        z: 6
-
-        Repeater {
-            model: root.alignModeActive ? root.alignGhosts : []
-
-            delegate: Rectangle {
-                required property var modelData
-                x: root.panX + Number(modelData[0]) * root.zoom
-                y: root.panY + Number(modelData[1]) * root.zoom
-                width: Number(modelData[2]) * root.zoom
-                height: Number(modelData[3]) * root.zoom
-                color: Theme.withAlpha(Theme.accent, 0.18)
-                border.width: Theme.spaceHalf * 0.5
-                border.color: Theme.withAlpha(Theme.accent, 0.55)
-            }
-        }
-
-        Shape {
-            id: alignGuide
-            objectName: "alignGuide"
-            anchors.fill: parent
-            visible: root.alignModeActive && root.pageWidth > 0 && root.pageHeight > 0
-            z: 1
-
-            ShapePath {
-                strokeColor: Theme.accent
-                strokeWidth: Theme.spaceHalf * 0.5
-                strokeStyle: ShapePath.DashLine
-                dashPattern: [4.0, 2.0]
-                fillColor: "transparent"
-                startX: root.alignAxis === "y"
-                        ? 0
-                        : root.panX + root.alignTarget * root.zoom
-                startY: root.alignAxis === "y"
-                        ? root.panY + root.alignTarget * root.zoom
-                        : 0
-                PathLine {
-                    x: root.alignAxis === "y"
-                       ? root.width
-                       : root.panX + root.alignTarget * root.zoom
-                    y: root.alignAxis === "y"
-                       ? root.panY + root.alignTarget * root.zoom
-                       : root.height
-                }
-            }
-        }
-    }
-
     readonly property bool rubberMoved: {
         if (!root.rubberBandActive)
             return false
@@ -1083,7 +1021,7 @@ Rectangle {
                      ? Qt.ClosedHandCursor
                    : (root.projectiveEditActive && root.projectiveHoverAxis !== "")
                      ? Qt.OpenHandCursor
-                   : (root.alignModeActive || root.drawingActive || root.redetectMode)
+                   : (root.drawingActive || root.redetectMode)
                      ? Qt.CrossCursor
                    : (root.textCanvasGesture && !root.pointerOnBlock
                       && !root.draggingBlock && !root.rubberBandActive
@@ -1338,29 +1276,6 @@ Rectangle {
             }
             if (root.inlineEditBlockId >= 0)
                 root.endInlineEdit()
-            if (root.alignModeActive) {
-                if (mouse.button === Qt.LeftButton && root.pageWidth > 0) {
-                    const alignX = (mouse.x - root.panX) / root.zoom
-                    const alignY = (mouse.y - root.panY) / root.zoom
-                    if (root.alignHitGuide(alignX, alignY)) {
-                        root.alignDragging = true
-                        mouse.accepted = true
-                        return
-                    }
-                    const picked = MainWindow.hitTestBlock(alignX, alignY)
-                    if (picked >= 0) {
-                        MainWindow.pickAlignBlock(picked)
-                        mouse.accepted = true
-                        return
-                    }
-                    const value = Math.round(
-                        root.alignAxis === "y" ? alignY : alignX)
-                    MainWindow.updateAlignTarget(value)
-                    root.alignDragging = true
-                }
-                mouse.accepted = true
-                return
-            }
             if (mouse.button === Qt.MiddleButton) {
                 root.panning = true
                 root.pressX = mouse.x
@@ -1382,13 +1297,6 @@ Rectangle {
                 root.createEndX = startPoint[0]
                 root.createEndY = startPoint[1]
                 root.contextMenuPressHandled = true
-                mouse.accepted = true
-                return
-            }
-            if (mouse.button === Qt.LeftButton && MainWindow.colorSampleMode) {
-                const sampleX = (mouse.x - root.panX) / root.zoom
-                const sampleY = (mouse.y - root.panY) / root.zoom
-                MainWindow.samplePaletteAt(sampleX, sampleY)
                 mouse.accepted = true
                 return
             }
@@ -1658,7 +1566,7 @@ Rectangle {
                 return
             }
             if (mouse.buttons === Qt.NoButton) {
-                if (root.drawingActive || root.alignModeActive)
+                if (root.drawingActive)
                     root.hoverHandle = -1
                 else
                     root.hoverHandle = root.handleAt(mouse.x, mouse.y)
@@ -1666,15 +1574,6 @@ Rectangle {
                     ? root.projectiveRingAt(mouse.x, mouse.y) : ""
                 if (hoverAxis !== root.projectiveHoverAxis)
                     root.projectiveHoverAxis = hoverAxis
-            }
-            if (root.alignModeActive) {
-                if (root.alignDragging && (mouse.buttons & Qt.LeftButton)) {
-                    const alignX = (mouse.x - root.panX) / root.zoom
-                    const alignY = (mouse.y - root.panY) / root.zoom
-                    MainWindow.updateAlignTarget(Math.round(
-                        root.alignAxis === "y" ? alignY : alignX))
-                }
-                return
             }
             if (root.pageWidth > 0 && MainWindow.textEditMode && !root.paintMode) {
                 MainWindow.setCanvasCursorPos(
@@ -1890,11 +1789,6 @@ Rectangle {
         }
 
         onReleased: function(mouse) {
-            if (root.alignModeActive) {
-                if (mouse.button === Qt.LeftButton)
-                    root.alignDragging = false
-                return
-            }
             if (root.projectiveRingDragging && root.projectiveModalActive) {
                 root.finishProjectiveModal(mouse.button === Qt.LeftButton)
                 return
@@ -1971,7 +1865,7 @@ Rectangle {
             }
             if (mouse.button === Qt.RightButton) {
                 if (!root.contextMenuPressHandled && !root.paintMode
-                        && !root.redetectMode && !root.alignModeActive
+                        && !root.redetectMode
                         && !Pipeline.isRunning
                         && MainWindow.textEditMode && root.pageWidth > 0) {
                     root.openCanvasContextMenu(mouse.x, mouse.y)
@@ -2021,8 +1915,7 @@ Rectangle {
         onDoubleClicked: function(mouse) {
             if (mouse.button !== Qt.LeftButton)
                 return
-            if (root.alignModeActive || root.paintMode || root.redetectMode
-                    || !MainWindow.textEditMode)
+            if (root.paintMode || root.redetectMode || !MainWindow.textEditMode)
                 return
             const px = (mouse.x - root.panX) / root.zoom
             const py = (mouse.y - root.panY) / root.zoom
@@ -2077,7 +1970,6 @@ Rectangle {
         root.adjustingBrush = false
         root.pressBlockId = -1
         root.clearMaskPreview()
-        root.alignDragging = false
     }
 
     function rightBoxSelectEligible(mouseX, mouseY) {
@@ -2090,15 +1982,6 @@ Rectangle {
         if (root.handleAt(mouseX, mouseY) >= 0)
             return false
         return true
-    }
-
-    function alignHitGuide(pageX, pageY) {
-        if (!root.alignModeActive || root.pageWidth <= 0)
-            return false
-        const tolerance = root.alignGrabPx / Math.max(0.0001, root.zoom)
-        if (root.alignAxis === "y")
-            return Math.abs(pageY - root.alignTarget) <= tolerance
-        return Math.abs(pageX - root.alignTarget) <= tolerance
     }
 
     // Debounced resize relayout: the preview outline follows the pointer
@@ -2549,7 +2432,7 @@ Rectangle {
         objectName: "bubbleEditOverlay"
         anchors.fill: parent
         z: 7
-        visible: root.bubbleEditActive && bubbleEditOverlay.edit !== null
+        visible: root.bubbleEditActive && !!bubbleEditOverlay.edit
 
         readonly property var edit: root.bubbleEditData
 
@@ -2914,7 +2797,7 @@ Rectangle {
             readonly property real baseY: stem && stem.length >= 4 ? stem[1] : 0.0
             readonly property real tipX: stem && stem.length >= 4 ? stem[2] : 0.0
             readonly property real tipY: stem && stem.length >= 4 ? stem[3] : 0.0
-            visible: bubbleEditOverlay.edit !== null
+            visible: !!bubbleEditOverlay.edit
                      && bubbleEditOverlay.edit.rotationBase !== undefined
                      && stem !== null && stem.length >= 4
 
@@ -2998,7 +2881,7 @@ Rectangle {
         Rectangle {
             id: bubbleAngleLabel
             objectName: "bubbleAngleLabel"
-            visible: bubbleEditOverlay.edit !== null && bubbleEditOverlay.edit.rotating
+            visible: !!bubbleEditOverlay.edit && bubbleEditOverlay.edit.rotating
             readonly property real tipX: bubbleRotationGroup.tipX
             readonly property real tipY: bubbleRotationGroup.tipY
             x: Math.max(0, Math.min(root.width - width,
@@ -3025,111 +2908,12 @@ Rectangle {
         }
     }
 
-    // Right-click canvas menu (legacy ui/context_menu_config.py). Items are
-    // created fresh from pcfg.context_menu_order on each open because
-    // Menu.removeItem() drops the declarative item's ownership.
-    ShellMenu {
+    // Right-click canvas menu: category cards near the cursor (see CanvasContextMenu.qml).
+    CanvasContextMenu {
         id: canvasContextMenu
         objectName: "canvasContextMenu"
-    }
-
-    property var ctxDynamicItems: []
-    property var ctxDynamicMenus: []
-
-    Component {
-        id: ctxActionItemComponent
-        ShellMenuItem {
-            property string cmdId: ""
-            property bool needSelection: false
-            property bool needMulti: false
-            property bool needIdle: false
-            enabled: (!needSelection || MainWindow.selectedBlockCount > 0)
-                     && (!needMulti || MainWindow.selectedBlockCount >= 2)
-                     && (!needIdle || !Pipeline.isRunning)
-            onTriggered: MainWindow.runContextMenuCommand(cmdId)
-        }
-    }
-
-    Component {
-        id: ctxCheckItemComponent
-        ShellMenuItem {
-            property string cmdId: "behavior"
-            checkable: true
-            checked: MainWindow.contextMenuChecked("behavior")
-            onTriggered: MainWindow.runContextMenuCommand(cmdId)
-        }
-    }
-
-    Component {
-        id: ctxSeparatorComponent
-        MenuSeparator {
-            contentItem: Rectangle {
-                implicitHeight: 1
-                color: Theme.border
-            }
-        }
-    }
-
-    Component {
-        id: ctxAlignMenuComponent
-        ShellMenu {
-            objectName: "canvasCtx_align"
-            title: qsTranslate("Canvas", "Align")
-            enabled: MainWindow.selectedBlockCount >= 2
-            ShellMenuItem {
-                objectName: "canvasCtx_align_left"
-                text: qsTranslate("Canvas", "Align Left Edges")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("align_left")
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_align_right"
-                text: qsTranslate("Canvas", "Align Right Edges")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("align_right")
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_align_top"
-                text: qsTranslate("Canvas", "Align Top Edges")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("align_top")
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_align_bottom"
-                text: qsTranslate("Canvas", "Align Bottom Edges")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("align_bottom")
-            }
-            MenuSeparator {
-                contentItem: Rectangle { implicitHeight: 1; color: Theme.border }
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_align_hcenter"
-                text: qsTranslate("Canvas", "Align Horizontal Centers")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("align_hcenter")
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_align_vcenter"
-                text: qsTranslate("Canvas", "Align Vertical Centers")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("align_vcenter")
-            }
-            MenuSeparator {
-                contentItem: Rectangle { implicitHeight: 1; color: Theme.border }
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_dist_h"
-                text: qsTranslate("Canvas", "Distribute Horizontally")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("dist_h")
-            }
-            ShellMenuItem {
-                objectName: "canvasCtx_dist_v"
-                text: qsTranslate("Canvas", "Distribute Vertically")
-                enabled: MainWindow.selectedBlockCount >= 2
-                onTriggered: MainWindow.runContextMenuCommand("dist_v")
-            }
+        onCommandTriggered: function(cmdId) {
+            MainWindow.runContextMenuCommand(cmdId)
         }
     }
 
@@ -3140,28 +2924,30 @@ Rectangle {
         MenuItem {
             objectName: "bubbleMenuAdd"
             text: qsTranslate("BubbleShapeControl", "Add anchor")
-            enabled: root.bubbleEditData !== null && root.bubbleEditData.canAddAnchor
+            enabled: !!root.bubbleEditData && root.bubbleEditData.canAddAnchor
             onTriggered: MainWindow.bubbleEditInsertAt(
                 root.bubbleMenuPageX, root.bubbleMenuPageY)
         }
         MenuItem {
             objectName: "bubbleMenuDelete"
             text: qsTranslate("BubbleShapeControl", "Delete selected anchors")
-            enabled: root.bubbleEditData !== null
+            enabled: !!root.bubbleEditData
                      && root.bubbleEditData.canDeleteSelected
             onTriggered: MainWindow.bubbleEditDeleteSelected()
         }
         MenuItem {
             objectName: "bubbleMenuSmooth"
             text: qsTranslate("BubbleShapeControl", "Make smooth")
-            enabled: root.bubbleEditData !== null
+            enabled: !!root.bubbleEditData
+                     && !!root.bubbleEditData.selected
                      && root.bubbleEditData.selected.length > 0
             onTriggered: MainWindow.bubbleEditConvertSelected(true)
         }
         MenuItem {
             objectName: "bubbleMenuCorner"
             text: qsTranslate("BubbleShapeControl", "Make corner")
-            enabled: root.bubbleEditData !== null
+            enabled: !!root.bubbleEditData
+                     && !!root.bubbleEditData.selected
                      && root.bubbleEditData.selected.length > 0
             onTriggered: MainWindow.bubbleEditConvertSelected(false)
         }
@@ -4310,10 +4096,6 @@ Rectangle {
             text: qsTranslate("Canvas", "Auto layout"),
             needSelection: true
         }
-        case "normalize_breaks": return {
-            objectName: "canvasCtx_normalize_breaks",
-            text: qsTranslate("TitleBar", "Normalize Breaks…")
-        }
         case "reorder": return {
             objectName: "canvasCtx_reorder",
             text: qsTranslate("TitleBar", "Path Reorder…")
@@ -4352,81 +4134,106 @@ Rectangle {
         return null
     }
 
-    function destroyDynamicContextMenu() {
-        for (var i = 0; i < root.ctxDynamicItems.length; ++i) {
-            const old = root.ctxDynamicItems[i]
-            if (old) {
-                try { canvasContextMenu.removeItem(old) } catch (e) {}
-                try { old.destroy() } catch (e) {}
-            }
-        }
-        root.ctxDynamicItems = []
-        for (var j = 0; j < root.ctxDynamicMenus.length; ++j) {
-            const oldMenu = root.ctxDynamicMenus[j]
-            if (oldMenu) {
-                try { canvasContextMenu.removeMenu(oldMenu) } catch (e) {}
-                try { oldMenu.destroy() } catch (e) {}
-            }
-        }
-        root.ctxDynamicMenus = []
+    function contextMenuCategory(cmdId) {
+        if (["copy", "paste", "delete", "delete_mask", "delete_recover",
+             "copy_src", "paste_src"].indexOf(cmdId) >= 0)
+            return "edit"
+        if (["apply_fontformat", "reset_angle", "squeeze", "auto_layout"].indexOf(cmdId) >= 0)
+            return "layout"
+        if (["reorder", "merge", "behavior"].indexOf(cmdId) >= 0)
+            return "arrange"
+        if (["translate", "ocr", "ocr_translate", "ocr_translate_inpaint",
+             "inpaint"].indexOf(cmdId) >= 0)
+            return "pipeline"
+        return ""
     }
 
-    function openCanvasContextMenu(screenX, screenY) {
-        root.destroyDynamicContextMenu()
+    function contextMenuAlignItems(enabled) {
+        return [
+            { cmdId: "align_left", label: qsTranslate("Canvas", "Align Left Edges"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "align_right", label: qsTranslate("Canvas", "Align Right Edges"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "align_top", label: qsTranslate("Canvas", "Align Top Edges"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "align_bottom", label: qsTranslate("Canvas", "Align Bottom Edges"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "align_hcenter", label: qsTranslate("Canvas", "Align Horizontal Centers"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "align_vcenter", label: qsTranslate("Canvas", "Align Vertical Centers"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "dist_h", label: qsTranslate("Canvas", "Distribute Horizontally"), shortcut: "", enabled: enabled, checkable: false, checked: false },
+            { cmdId: "dist_v", label: qsTranslate("Canvas", "Distribute Vertically"), shortcut: "", enabled: enabled, checkable: false, checked: false }
+        ]
+    }
+
+    function contextMenuGroups() {
         const order = MainWindow.contextMenuOrder()
-        for (var i = 0; i < order.length; ++i) {
+        const buckets = { edit: [], layout: [], arrange: [], align: [], pipeline: [] }
+        const selected = MainWindow.selectedBlockCount
+        let hasAlign = false
+        for (let i = 0; i < order.length; ++i) {
             const id = String(order[i])
-            if (id === "---") {
-                const sep = ctxSeparatorComponent.createObject(canvasContextMenu.contentItem)
-                if (sep) {
-                    canvasContextMenu.insertItem(canvasContextMenu.count, sep)
-                    root.ctxDynamicItems.push(sep)
-                }
+            if (id === "---")
                 continue
-            }
             if (id === "align") {
-                const alignMenu = ctxAlignMenuComponent.createObject(
-                    canvasContextMenu.contentItem
-                )
-                if (alignMenu) {
-                    canvasContextMenu.insertMenu(canvasContextMenu.count, alignMenu)
-                    root.ctxDynamicMenus.push(alignMenu)
-                }
+                hasAlign = true
                 continue
             }
             if (id === "behavior") {
-                const behavior = ctxCheckItemComponent.createObject(
-                    canvasContextMenu.contentItem, {
-                        cmdId: id,
-                        objectName: "canvasCtx_behavior"
-                    }
-                )
-                if (behavior) {
-                    canvasContextMenu.insertItem(canvasContextMenu.count, behavior)
-                    root.ctxDynamicItems.push(behavior)
-                }
+                buckets.align.push({
+                    cmdId: "behavior",
+                    label: qsTranslate("Canvas", "Snap Alignment"),
+                    shortcut: "",
+                    enabled: true,
+                    checkable: true,
+                    checked: MainWindow.contextMenuChecked("behavior")
+                })
                 continue
             }
             const spec = root.contextMenuSpec(id)
             if (!spec)
                 continue
-            const item = ctxActionItemComponent.createObject(
-                canvasContextMenu.contentItem, {
-                    cmdId: id,
-                    objectName: spec.objectName,
-                    text: spec.text,
-                    shortcut: spec.shortcut || "",
-                    needSelection: Boolean(spec.needSelection),
-                    needMulti: Boolean(spec.needMulti),
-                    needIdle: Boolean(spec.needIdle)
-                }
-            )
-            if (item) {
-                canvasContextMenu.insertItem(canvasContextMenu.count, item)
-                root.ctxDynamicItems.push(item)
-            }
+            const category = root.contextMenuCategory(id)
+            if (!category)
+                continue
+            const enabled = (!spec.needSelection || selected > 0)
+                && (!spec.needMulti || selected >= 2)
+                && (!spec.needIdle || !Pipeline.isRunning)
+            buckets[category].push({
+                cmdId: id,
+                label: spec.text,
+                shortcut: spec.shortcut || "",
+                enabled: enabled,
+                checkable: false,
+                checked: false
+            })
         }
-        canvasContextMenu.popup(root, screenX, screenY)
+        if (hasAlign) {
+            const items = root.contextMenuAlignItems(selected >= 2)
+            for (let j = 0; j < items.length; ++j)
+                buckets.align.push(items[j])
+        }
+        const titles = {
+            edit: qsTranslate("CanvasContextMenu", "Edit"),
+            layout: qsTranslate("CanvasContextMenu", "Layout"),
+            arrange: qsTranslate("CanvasContextMenu", "Arrange"),
+            align: qsTranslate("CanvasContextMenu", "Align"),
+            pipeline: qsTranslate("CanvasContextMenu", "Pipeline")
+        }
+        const groups = []
+        const keys = ["edit", "layout", "arrange", "align", "pipeline"]
+        for (let k = 0; k < keys.length; ++k) {
+            const key = keys[k]
+            if (buckets[key].length > 0)
+                groups.push({ key: key, title: titles[key], items: buckets[key] })
+        }
+        return groups
+    }
+
+    function openCanvasContextMenu(screenX, screenY) {
+        const groups = root.contextMenuGroups()
+        const win = root.Window.window
+        const overlay = Overlay.overlay
+        if (groups.length === 0 || win === null || overlay === null)
+            return
+        const p = root.mapToItem(overlay, screenX, screenY)
+        canvasContextMenu.groups = groups
+        canvasContextMenu.openNear(p.x, p.y, overlay.width, overlay.height)
     }
 
     function gridScreenPosition(normPoint) {
@@ -5335,23 +5142,6 @@ Rectangle {
         function onPaintModeChanged() {
             if (MainWindow.paintMode)
                 root.endInlineEdit()
-        }
-        function onAlignModeChanged() {
-            if (MainWindow.alignModeActive) {
-                root.alignDragging = false
-                root.panning = false
-                root.draggingBlock = false
-                root.rubberBandActive = false
-                root.redetectDragActive = false
-                root.resizingBlock = false
-                root.resizePreviewActive = false
-                root.pressBlockId = -1
-                root.clearMaskPreview()
-                if (root.inlineEditBlockId >= 0)
-                    root.endInlineEdit()
-            } else {
-                root.alignDragging = false
-            }
         }
     }
 }

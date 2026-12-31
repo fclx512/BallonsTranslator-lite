@@ -830,21 +830,6 @@ Item {
             }
         }
 
-        MouseArea {
-            id: colorSampleOverlay
-            objectName: "colorSampleOverlay"
-            anchors.fill: parent
-            visible: MainWindow.colorSampleMode
-            enabled: MainWindow.colorSampleMode
-            acceptedButtons: Qt.LeftButton
-            z: 30
-            cursorShape: Qt.CrossCursor
-            onClicked: function(mouse) {
-                var pageX = (mouse.x - root.panX) / Math.max(0.0001, root.zoom)
-                var pageY = (mouse.y - root.panY) / Math.max(0.0001, root.zoom)
-                MainWindow.samplePaletteAt(pageX, pageY)
-            }
-        }
     }
 
     RowLayout {

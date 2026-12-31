@@ -363,10 +363,6 @@ ApplicationWindow {
     }
 
     function handleEscape() {
-        if (MainWindow.colorSampleMode) {
-            MainWindow.cancelColorSample()
-            return
-        }
         if (Prototype.isAdjusting) {
             Prototype.cancelAdjust()
             return

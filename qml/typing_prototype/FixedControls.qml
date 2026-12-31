@@ -349,36 +349,6 @@ Item {
                 ToolTip.delay: 450
             }
 
-            Item {
-                id: paletteButton
-                objectName: "paletteButton"
-                Layout.preferredWidth: Theme.space6
-                Layout.preferredHeight: Theme.controlHeightSm
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.radiusSm
-                    color: paletteMouse.containsMouse ? Theme.bgHover : Theme.bgInput
-                }
-                Text {
-                    anchors.centerIn: parent
-                    text: "…"
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeBody
-                    color: Theme.textPrimary
-                }
-                MouseArea {
-                    id: paletteMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MainWindow.triggerAction("workbench_fg_palette")
-                }
-                ToolTip.visible: paletteMouse.containsMouse
-                ToolTip.text: qsTranslate("FontFormatPanel", "Colors and speakers…")
-                ToolTip.delay: 450
-            }
-
             FontFamilyPicker {
                 id: fontPicker
                 objectName: "fontFamilyPicker"

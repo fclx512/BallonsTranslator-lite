@@ -23,7 +23,6 @@ from ui_qml.settings_llm import LlmProfileController  # noqa: E402
 from ui_qml.settings_models import ModelsController  # noqa: E402
 from ui_qml.settings_pipeline import PipelineController  # noqa: E402
 from ui_qml.settings_project import ProjectController  # noqa: E402
-from ui_qml.settings_quickmenus import QuickMenusController  # noqa: E402
 from ui_qml.settings_shortcuts import ShortcutsController  # noqa: E402
 from ui_qml.settings_typesetting import (  # noqa: E402
     FontExclusionController,
@@ -159,7 +158,6 @@ def generate() -> str:
         ("ui_qml/settings_pipeline.py", "PipelineController", "SettingsPipeline", PipelineController(persist=False)),
         ("ui_qml/settings_llm.py", "LlmProfileController", "SettingsLlm", LlmProfileController(persist=False)),
         ("ui_qml/settings_shortcuts.py", "ShortcutsController", "SettingsShortcuts", ShortcutsController(persist=False)),
-        ("ui_qml/settings_quickmenus.py", "QuickMenusController", "SettingsQuickMenus", QuickMenusController(persist=False)),
     ]
 
     lines = [
