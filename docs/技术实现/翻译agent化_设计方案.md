@@ -61,6 +61,7 @@ AgentTranslator(以翻译器身份注册进 utils/registries.py::TRANSLATORS,复
 ### 4.1 每轮请求
 
 - 消息结构:`system`(契约 + profile system_prompt + 自动注入的历史/术语)→ `user`(任务:本页块 id→原文)→ 之后每轮 `assistant.tool_calls` / `tool`(结果)交替;
+- system 契约与任务消息均要求译文按漫画排版输出语义换行并遵循源文行结构: 原文已有换行时尽量保持相同行数/断点位置；竖排气泡/列用 `\n` 分列（CJK 列通常 2–6 字、标点随前文），横排旁白/前情提要/资料卡使用整行宽度、仅在真实段落或句末断行，不把一条源行拆成多条短行，禁止用空格伪造断行；引号统一用全角日文角括号 `「」`/`『』`（不要输入半角 `｢｣`；竖排旋转与半角压缩由渲染器按项目开关处理），避免中文弯引号与 ASCII 双引号；译文适配气泡空间，原文简短时避免堆砌填充、重复主语或解释性直译，在不损原意、语气和关键信息的前提下优先自然简洁表达；`LLM_Agent_Translator` 与 `LLM_API_Translator` 两条路径共用该要求;
 - `tools` = §5 工具集,`tool_choice = "auto"`;
 - 采样参数(temperature/top_p/reasoning_effort 等)沿用 profile;多 key 轮换 / RPM 限流 / delay / 连接重试机制沿用 `modules/translators/trans_llm_api.py::LLM_API_Translator`。
 
