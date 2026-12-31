@@ -12,6 +12,9 @@ truncates or garbles text, so this detector uses a two-stage design:
    ``TextBlock`` per proposal, so the existing line-level OCR / translation
    pipeline keeps working unchanged.
 
+The cleanup mask keeps Koharu's text / onomatopoeia instance masks; the line
+boxes only drive OCR, so their rectangular outlines never become the mask.
+
 Bubble masks are traced into an editable ``BubbleShape`` and stored on the
 block (``bubble_shape`` / ``bubble_layout``). Automatic text fitting inside
 that shape is deliberately out of scope for this round; only the data is kept.
@@ -590,7 +593,9 @@ class KoharuDetector(TextDetectorBase):
         proj: Optional[ProjImgTrans] = None,
     ) -> Tuple[np.ndarray, List[TextBlock]]:
         height, width = img.shape[:2]
-        proposals = self._build_proposals(output, (height, width))
+        proposals, cleanup_masks = self._build_proposals(
+            output, (height, width)
+        )
 
         blocks = []
         for proposal in proposals:
@@ -602,7 +607,7 @@ class KoharuDetector(TextDetectorBase):
             if block is not None:
                 blocks.append(block)
 
-        mask = self._mask_from_blocks(blocks, (height, width))
+        mask = self._mask_from_instances(cleanup_masks, (height, width))
         blocks = sort_regions(blocks)
         palette = getattr(proj, "fg_palette", None) if proj is not None else None
         self.extract_colors(img, blocks, palette=palette)
@@ -612,8 +617,12 @@ class KoharuDetector(TextDetectorBase):
 
     def _build_proposals(
         self, output: Dict[str, object], image_shape: Tuple[int, int]
-    ) -> List[Dict[str, object]]:
-        """Select query/class pairs, then turn them into crop proposals."""
+    ) -> Tuple[List[Dict[str, object]], List[object]]:
+        """Select query/class pairs, then turn them into crop proposals.
+
+        Returns the proposals and the native instance masks of the accepted
+        text / SFX detections, used to build the cleanup mask.
+        """
         import torch
 
         height, width = image_shape
@@ -639,7 +648,7 @@ class KoharuDetector(TextDetectorBase):
             scores > thresholds[labels]
         ]
         if not len(pairs):
-            return []
+            return [], []
         # Even a 256 x 256 box overflows a half-precision area calculation.
         boxes = output["pred_boxes"][0, pairs[:, 0]].float()
         centers, half_sizes = boxes[:, :2], boxes[:, 2:] / 2
@@ -657,13 +666,14 @@ class KoharuDetector(TextDetectorBase):
             boxes[invalid] = 0
         kept = _suppress_duplicates(queries, labels, boxes, image_shape)
         if not len(kept):
-            return []
+            return [], []
         labels, boxes, queries = labels[kept], boxes[kept], queries[kept]
         pred_masks = output["pred_masks"][0]
         mask_queries = torch.as_tensor(queries, device=pred_masks.device)
-        native_masks = (
-            pred_masks.index_select(0, mask_queries).cpu().numpy() > 0
+        selected_masks = (
+            pred_masks.index_select(0, mask_queries).detach().cpu().float()
         )
+        native_masks = selected_masks.numpy() > 0
         native_h, native_w = native_masks.shape[1], native_masks.shape[2]
         mask_scale = np.array(
             [native_w / width, native_h / height], dtype=np.float64
@@ -678,6 +688,7 @@ class KoharuDetector(TextDetectorBase):
             i: [] for i in bubbles
         }
         proposals: List[Dict[str, object]] = []
+        cleanup_masks: List[object] = []
 
         for index, (label, box) in enumerate(zip(labels, boxes)):
             if label == 2:
@@ -685,6 +696,7 @@ class KoharuDetector(TextDetectorBase):
             bbox = self._clip_bbox(box, width, height)
             if bbox is None:
                 continue
+            cleanup_masks.append(selected_masks[index])
 
             member = native_masks[index]
             # Association only looks at the part of the text mask inside its
@@ -806,7 +818,7 @@ class KoharuDetector(TextDetectorBase):
                     "source_font_size": source_size,
                 }
             )
-        return proposals
+        return proposals, cleanup_masks
 
     @staticmethod
     def _containing_bubble(
@@ -1040,14 +1052,27 @@ class KoharuDetector(TextDetectorBase):
                 source_size = breadth / scale
         return angle, vertical, source_size
 
-    def _mask_from_blocks(
-        self, blocks: List[TextBlock], image_shape: Tuple[int, int]
+    def _mask_from_instances(
+        self, instances: List[object], image_shape: Tuple[int, int]
     ) -> np.ndarray:
+        """Project Koharu's text / SFX instance masks onto the page.
+
+        The line detector only supplies rectangular boxes for OCR; filling
+        those boxes would erase the segmentation shape, so the cleanup mask
+        keeps the model's own instance contours.
+        """
+        import torch.nn.functional as F
+
         height, width = image_shape
         mask = np.zeros((height, width), np.uint8)
-        for block in blocks:
-            for line in np.asarray(block.lines, dtype=np.int32):
-                cv2.fillPoly(mask, [line.reshape(-1, 2)], 255)
+        for instance in instances:
+            projected = F.interpolate(
+                instance[None, None].float(),
+                (height, width),
+                mode="bilinear",
+                align_corners=False,
+            )[0, 0]
+            mask[projected.numpy() > 0] = 255
         ksize = int(self.get_param_value("mask dilate size"))
         if ksize > 0:
             element = cv2.getStructuringElement(

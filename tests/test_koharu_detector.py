@@ -168,6 +168,49 @@ class TestKoharuHybrid(unittest.TestCase):
         self.assertEqual(block.label, "text")
         self.assertAlmostEqual(block._source_font_size, 40.0, delta=1.0)
 
+    def test_cleanup_mask_follows_instance_mask_instead_of_line_boxes(self):
+        text_mask = np.zeros((100, 120), bool)
+        text_mask[30:42, 30:45] = text_mask[30:42, 60:78] = True
+        text_mask[55:70, 45:70] = True
+        # Lines span one rectangle covering the whole region, including the
+        # gaps between glyphs and the empty border of the region box.
+        rectangle = [[5, 5], [75, 5], [75, 65], [5, 65]]
+        stub = _StubLineDetector(lambda crop: [_line_block(rectangle)])
+
+        mask, blocks = self._run(
+            [(0, 0.9)],
+            [[0.5, 0.5, 0.5, 0.4]],
+            np.stack([text_mask]),
+            stub,
+        )
+
+        self.assertEqual(len(blocks), 1)
+        np.testing.assert_array_equal(mask > 0, text_mask)
+        self.assertEqual(int(mask[31, 50]), 0)
+        self.assertEqual(int(mask[50, 55]), 0)
+
+    def test_bubble_cleanup_mask_uses_text_mask_not_bubble_mask(self):
+        text_mask = np.zeros((100, 120), bool)
+        text_mask[38:42, 40:60] = text_mask[50:54, 40:60] = True
+        bubble_mask = np.zeros_like(text_mask)
+        bubble_mask[25:75, 30:90] = True
+        rectangle = [[2, 2], [72, 2], [72, 58], [2, 58]]
+        stub = _StubLineDetector(lambda crop: [_line_block(rectangle)])
+
+        with mock.patch.object(
+            self.detector, "_trace_bubble", return_value=object()
+        ):
+            mask, blocks = self._run(
+                [(0, 0.9), (2, 0.99)],
+                [[0.5, 0.5, 0.25, 0.2], [0.5, 0.5, 0.5, 0.5]],
+                np.stack([text_mask, bubble_mask]),
+                stub,
+            )
+
+        self.assertEqual(len(blocks), 1)
+        np.testing.assert_array_equal(mask > 0, text_mask)
+        self.assertEqual(int(mask[30, 35]), 0)
+
     def test_line_detector_none_falls_back_to_the_region_block(self):
         text_mask = np.zeros((100, 120), bool)
         text_mask[30:70, 30:90] = True
@@ -314,7 +357,7 @@ class TestKoharuHybrid(unittest.TestCase):
         self.img = np.zeros((100, 180, 3), np.uint8)
 
         stub = _StubLineDetector(_one_line)
-        _, blocks = self._run(
+        mask, blocks = self._run(
             [(0, 0.9), (0, 0.9), (2, 0.99)],
             [
                 [0.25, 0.5, 0.12, 0.2],
@@ -325,6 +368,7 @@ class TestKoharuHybrid(unittest.TestCase):
             stub,
         )
 
+        np.testing.assert_array_equal(mask > 0, left_mask | right_mask)
         self.assertEqual(len(blocks), 2)
         self.assertEqual(len(stub.crop_shapes), 2)
         self.assertTrue(all(block.bubble_layout for block in blocks))
