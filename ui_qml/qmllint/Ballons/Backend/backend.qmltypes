@@ -36,6 +36,19 @@ Module {
         Property { name: "danger"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "success"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "warning"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "successSoft"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "successInk"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "warningSoft"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "warningInk"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "dangerSoft"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "dangerInk"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "infoSoft"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "infoInk"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "bgRaised"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "overlayScrim"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "shadowSoft"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "shadowStrong"; type: "QColor"; isReadonly: true; notify: "changed" }
+        Property { name: "iconHover"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "iconActive"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "iconNormal"; type: "QColor"; isReadonly: true; notify: "changed" }
         Property { name: "sliderHandle"; type: "QColor"; isReadonly: true; notify: "changed" }
@@ -56,18 +69,27 @@ Module {
         Property { name: "radiusSm"; type: "int"; isReadonly: true }
         Property { name: "radiusMd"; type: "int"; isReadonly: true }
         Property { name: "radiusLg"; type: "int"; isReadonly: true }
+        Property { name: "radiusXl"; type: "int"; isReadonly: true }
+        Property { name: "focusRingWidth"; type: "int"; isReadonly: true }
         Property { name: "controlHeight"; type: "int"; isReadonly: true }
         Property { name: "controlHeightSm"; type: "int"; isReadonly: true }
         Property { name: "navItemHeight"; type: "int"; isReadonly: true }
         Property { name: "configLabelWidth"; type: "int"; isReadonly: true }
         Property { name: "iconSizeSm"; type: "int"; isReadonly: true }
         Property { name: "iconSize"; type: "int"; isReadonly: true }
+        Property { name: "iconSizeLg"; type: "int"; isReadonly: true }
         Property { name: "checkboxSize"; type: "int"; isReadonly: true }
         Property { name: "sidebarWidth"; type: "int"; isReadonly: true }
         Property { name: "fontSizePageTitle"; type: "int"; isReadonly: true }
         Property { name: "fontSizeCardTitle"; type: "int"; isReadonly: true }
         Property { name: "fontSizeBody"; type: "int"; isReadonly: true }
         Property { name: "fontSizeSmall"; type: "int"; isReadonly: true }
+        Property { name: "fontSizeMicro"; type: "int"; isReadonly: true }
+        Property { name: "fontSizeSubheading"; type: "int"; isReadonly: true }
+        Property { name: "fontSizeLeading"; type: "int"; isReadonly: true }
+        Property { name: "panelWidthPageList"; type: "int"; isReadonly: true }
+        Property { name: "panelWidthSearch"; type: "int"; isReadonly: true }
+        Property { name: "panelWidthRight"; type: "int"; isReadonly: true }
         Property { name: "fontFamily"; type: "QString"; isReadonly: true }
         Property { name: "comboWidthShort"; type: "int"; isReadonly: true }
         Property { name: "comboWidthMedium"; type: "int"; isReadonly: true }
@@ -100,6 +122,7 @@ Module {
         Property { name: "showSeqBadge"; type: "bool"; isReadonly: true; notify: "showSeqBadgeChanged" }
         Property { name: "showTagBadge"; type: "bool"; isReadonly: true; notify: "showTagBadgeChanged" }
         Property { name: "clipTextOverflow"; type: "bool"; isReadonly: true; notify: "clipTextOverflowChanged" }
+        Property { name: "contextMenuHoverApply"; type: "bool"; isReadonly: true; notify: "contextMenuHoverApplyChanged" }
         Property { name: "showDecorationsDuringDrag"; type: "bool"; isReadonly: true; notify: "showDecorationsDuringDragChanged" }
         Property { name: "redetectDetectorsModel"; type: "QVariant"; isReadonly: true }
         Property { name: "redetectDevicesModel"; type: "QVariant"; isReadonly: true }
@@ -118,6 +141,7 @@ Module {
         Signal { name: "showSeqBadgeChanged" }
         Signal { name: "showTagBadgeChanged" }
         Signal { name: "clipTextOverflowChanged" }
+        Signal { name: "contextMenuHoverApplyChanged" }
         Signal { name: "showDecorationsDuringDragChanged" }
         Signal { name: "undoStepsLimitChanged" }
         Signal { name: "redetectDetectorChanged" }
@@ -156,6 +180,10 @@ Module {
         }
         Method {
             name: "setClipTextOverflow"
+            Parameter { name: "arg0"; type: "bool" }
+        }
+        Method {
+            name: "setContextMenuHoverApply"
             Parameter { name: "arg0"; type: "bool" }
         }
         Method {

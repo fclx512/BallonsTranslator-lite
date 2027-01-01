@@ -50,7 +50,7 @@ DEFAULT_ORDER: List[str] = [
     "---",
     QCoreApplication.translate("Canvas", "translate"), "ocr", "ocr_translate", "ocr_translate_inpaint", "inpaint",
     "---",
-    "act_ocr_fix", "act_retranslate",
+    "act_ocr_fix",
 ]
 
 SEPARATOR_SENTINEL = "---"

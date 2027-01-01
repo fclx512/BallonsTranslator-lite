@@ -5,6 +5,7 @@ import QtQuick.Window
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
 import Ballons.Pipeline 1.0
+import "components"
 import "shell"
 import "canvas"
 
@@ -32,11 +33,11 @@ ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint
 
     readonly property int edgeResizeThickness: Theme.space1
-    // Legacy MainWindow.PAGE_LIST_WIDTH / SEARCH_WIDTH and right panel 360px;
-    // local constants until Theme gains panel tokens.
-    readonly property int pageListWidth: Theme.space10 * 6 + Theme.space2
-    readonly property int searchPanelWidth: Theme.space10 * 7 + Theme.space5
-    readonly property int rightPanelWidth: Theme.space10 * 9
+    // Panel widths come from the shared design tokens (legacy MainWindow
+    // PAGE_LIST_WIDTH / SEARCH_WIDTH and right panel 360px).
+    readonly property int pageListWidth: Theme.panelWidthPageList
+    readonly property int searchPanelWidth: Theme.panelWidthSearch
+    readonly property int rightPanelWidth: Theme.panelWidthRight
     readonly property var shortcutMap: MainWindow.shortcutMap
     function isEditableFocusItem(item) {
         return item !== null
@@ -201,6 +202,169 @@ ApplicationWindow {
             sectionOverlay.closeSection(key)
     }
 
+    function closeReviewOverlay() {
+        if (typeof reviewTranslateOverlay !== "undefined"
+                && reviewTranslateOverlay.visible)
+            reviewTranslateOverlay.requestClose()
+        else if (MainWindow.sentenceTranslateVisible)
+            MainWindow.closeSentenceTranslate()
+    }
+
+    function statusToneFor(message) {
+        var text = String(message || "").toLowerCase()
+        if (text.indexOf("fail") >= 0 || text.indexOf("error") >= 0
+                || text.indexOf("invalid") >= 0 || text.indexOf("unsupported") >= 0
+                || text.indexOf("cannot") >= 0 || text.indexOf("错误") >= 0
+                || text.indexOf("失败") >= 0)
+            return "danger"
+        if (text.indexOf("no project") >= 0 || text.indexOf("no save") >= 0
+                || text.indexOf("no export") >= 0 || text.indexOf("no target") >= 0
+                || text.indexOf("select") >= 0 || text.indexOf("missing") >= 0)
+            return "warning"
+        return "neutral"
+    }
+
+    // ── command palette (Ctrl+K) ─────────────────────────────
+    function paletteKey(actionId) {
+        var keys = window.shortcutMap[actionId]
+        return (keys && keys.length > 0) ? String(keys[0]) : ""
+    }
+    function paletteEntry(id, title, group, keys, enabled) {
+        return {
+            "id": id,
+            "title": title,
+            "group": group,
+            "keys": keys || "",
+            "enabled": enabled !== false
+        }
+    }
+    function commandPaletteEntries() {
+        var canEdit = !Pipeline.isRunning && !MainWindow.inpaintBusy
+                && !MainWindow.inpaintConfirmPending
+        var notEditing = canEdit && !window.editingText
+        var entries = []
+        function add(id, title, group, keys, enabled) {
+            entries.push(window.paletteEntry(id, title, group, keys, enabled))
+        }
+        var navGroup = qsTranslate("CommandPalette", "Navigate")
+        add("prev_page", qsTranslate("_ShortcutRow", "Page Up"), navGroup, window.paletteKey("prev_page"), MainWindow.pageCount > 1)
+        add("next_page", qsTranslate("_ShortcutRow", "Page Down"), navGroup, window.paletteKey("next_page"), MainWindow.pageCount > 1)
+        add("page_search", qsTranslate("_ShortcutRow", "Page Search"), navGroup, window.paletteKey("page_search"), canEdit)
+        add("global_search", qsTranslate("_ShortcutRow", "Global Search"), navGroup, window.paletteKey("global_search"), canEdit)
+        add("toggle_page_list", qsTranslate("CommandPalette", "Toggle Page List"), navGroup, "", canEdit)
+        add("toggle_search_panel", qsTranslate("CommandPalette", "Toggle Search Panel"), navGroup, "", canEdit)
+
+        var editGroup = qsTranslate("CommandPalette", "Edit")
+        add("undo", qsTranslate("_ShortcutRow", "Undo"), editGroup, window.paletteKey("undo"), MainWindow.canUndo && notEditing)
+        add("redo", qsTranslate("_ShortcutRow", "Redo"), editGroup, window.paletteKey("redo"), MainWindow.canRedo && notEditing)
+        add("save_project", qsTranslate("CommandPalette", "Save Project"), editGroup, "Ctrl+S", canEdit)
+        add("select_all", qsTranslate("_ShortcutRow", "Select All"), editGroup, window.paletteKey("select_all"), MainWindow.textEditMode && notEditing)
+        add("merge_blks", qsTranslate("_ShortcutRow", "Merge Text Blocks"), editGroup, window.paletteKey("merge_blks"), MainWindow.textEditMode && notEditing)
+        add("delete_blks", qsTranslate("_ShortcutRow", "Delete"), editGroup, window.paletteKey("delete_blks"), notEditing)
+        add("textedit_mode", qsTranslate("_ShortcutRow", "Text Editor"), editGroup, window.paletteKey("textedit_mode"), notEditing)
+        add("drawboard_mode", qsTranslate("_ShortcutRow", "Draw Board"), editGroup, window.paletteKey("drawboard_mode"), notEditing)
+        add("textblock_mode", qsTranslate("_ShortcutRow", "Text Block"), editGroup, window.paletteKey("textblock_mode"), MainWindow.textEditMode && notEditing)
+        add("italic", qsTranslate("_ShortcutRow", "Italic"), editGroup, window.paletteKey("italic"), MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning)
+        add("strike", qsTranslate("_ShortcutRow", "Strike-through"), editGroup, window.paletteKey("strike"), MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning)
+        add("underline", qsTranslate("_ShortcutRow", "Underline"), editGroup, window.paletteKey("underline"), MainWindow.selectedBlockCount > 0 && !Pipeline.isRunning)
+
+        var toolsGroup = qsTranslate("CommandPalette", "Tools")
+        add("hand_tool", qsTranslate("_ShortcutRow", "Hand Tool"), toolsGroup, window.paletteKey("hand_tool"), MainWindow.paintMode && notEditing)
+        add("rect_tool", qsTranslate("_ShortcutRow", "Rect Tool"), toolsGroup, window.paletteKey("rect_tool"), MainWindow.paintMode && notEditing)
+        add("inpaint_tool", qsTranslate("_ShortcutRow", "Inpaint Tool"), toolsGroup, window.paletteKey("inpaint_tool"), MainWindow.paintMode && notEditing)
+        add("ai_tool", qsTranslate("_ShortcutRow", "AI Inpaint"), toolsGroup, window.paletteKey("ai_tool"), MainWindow.paintMode && notEditing)
+        add("quick_symbol", qsTranslate("_ShortcutRow", "Soft Keyboard"), toolsGroup, window.paletteKey("quick_symbol"), canEdit)
+        add("path_reorder", qsTranslate("_ShortcutRow", "Path Reorder"), toolsGroup, window.paletteKey("path_reorder"), canEdit)
+
+        var viewGroup = qsTranslate("CommandPalette", "View")
+        add("zoom_in", qsTranslate("_ShortcutRow", "Zoom In"), viewGroup, window.paletteKey("zoom_in"), canEdit)
+        add("zoom_out", qsTranslate("_ShortcutRow", "Zoom Out"), viewGroup, window.paletteKey("zoom_out"), canEdit)
+        add("fit_window", qsTranslate("CommandPalette", "Fit to Window"), viewGroup, "Ctrl+0", canEdit)
+        add("toggle_original_opacity", qsTranslate("_ShortcutRow", "Toggle Original Compare"), viewGroup, window.paletteKey("toggle_original_opacity"), canEdit)
+
+        var panelsGroup = qsTranslate("CommandPalette", "Panels")
+        add("section:effects", qsTranslate("FontFormatPanel", "Text Effect"), panelsGroup, "", canEdit)
+        add("section:transform", qsTranslate("FontFormatPanel", "Text Transform"), panelsGroup, "", canEdit)
+        add("section:bubble", qsTranslate("FontFormatPanel", "Bubble"), panelsGroup, "", canEdit)
+        add("section:emphasis", qsTranslate("FontFormatPanel", "Emphasis Marks"), panelsGroup, "", canEdit)
+        add("section:advanced", qsTranslate("FontFormatPanel", "Advanced Text Format"), panelsGroup, "", canEdit)
+        add("section:history", qsTranslate("FontFormatPanel", "History"), panelsGroup, "", canEdit)
+
+        var windowGroup = qsTranslate("CommandPalette", "Window")
+        add("open_settings", qsTranslate("CommandPalette", "Open Settings"), windowGroup, "", true)
+        add("run_pipeline", qsTranslate("CommandPalette", "Run Pipeline"), windowGroup, "", true)
+        add("font_style_manager", qsTranslate("CommandPalette", "Font Style Manager"), windowGroup, "", canEdit)
+        add("workbench_merge", qsTranslate("CommandPalette", "Workbench: Merge Text Blocks"), windowGroup, "", canEdit)
+        add("workbench_simple_inpaint", qsTranslate("CommandPalette", "Workbench: Simple Background Fill"), windowGroup, "", canEdit)
+        add("about", qsTranslate("CommandPalette", "About"), windowGroup, "", true)
+        return entries
+    }
+    function openCommandPalette() {
+        if (Pipeline.isRunning || MainWindow.inpaintBusy || MainWindow.inpaintConfirmPending)
+            return
+        commandPalette.entries = window.commandPaletteEntries()
+        commandPalette.open()
+    }
+    function runPaletteCommand(id) {
+        if (id === "prev_page") {
+            window.navigatePrev(false)
+        } else if (id === "next_page") {
+            window.navigateNext(false)
+        } else if (id === "toggle_page_list") {
+            MainWindow.togglePageList()
+        } else if (id === "toggle_search_panel") {
+            MainWindow.toggleSearchPanel()
+        } else if (id === "zoom_in") {
+            MainWindow.requestZoomIn()
+        } else if (id === "zoom_out") {
+            MainWindow.requestZoomOut()
+        } else if (id === "fit_window") {
+            MainWindow.requestFitToWindow()
+        } else if (id === "open_settings") {
+            MainWindow.toggleConfigPanel()
+        } else if (id === "run_pipeline") {
+            MainWindow.triggerAction("run")
+        } else if (id === "select_all") {
+            MainWindow.selectAllBlocks()
+        } else if (id === "merge_blks") {
+            MainWindow.mergeSelectedBlocks()
+        } else if (id === "delete_blks") {
+            MainWindow.deleteSelectedBlocks(1)
+        } else if (id === "textedit_mode") {
+            MainWindow.setTextEditMode(!MainWindow.textEditMode)
+        } else if (id === "drawboard_mode") {
+            MainWindow.setPaintMode(!MainWindow.paintMode)
+        } else if (id === "textblock_mode") {
+            MainWindow.setTextBlockMode(!MainWindow.textBlockMode)
+        } else if (id === "italic") {
+            MainWindow.setSelectedItalic(!MainWindow.selectedItalic)
+        } else if (id === "strike") {
+            MainWindow.setSelectedStrikeout(!MainWindow.selectedStrikeout)
+        } else if (id === "underline") {
+            MainWindow.setSelectedUnderline(!MainWindow.selectedUnderline)
+        } else if (id === "hand_tool") {
+            MainWindow.setDrawingTool("hand")
+        } else if (id === "rect_tool") {
+            MainWindow.setDrawingTool("rect")
+        } else if (id === "inpaint_tool") {
+            MainWindow.setDrawingTool("inpaint")
+        } else if (id === "ai_tool") {
+            MainWindow.setDrawingTool("ai")
+        } else if (id === "quick_symbol") {
+            MainWindow.setSoftKeyboardEnabled(!MainWindow.softKeyboardEnabled)
+        } else if (id.indexOf("section:") === 0) {
+            var key = id.substring(8)
+            if (sectionOverlay) {
+                if (sectionOverlay.isSectionOpen(key))
+                    sectionOverlay.closeSection(key)
+                else
+                    sectionOverlay.openSection(key)
+            }
+        } else {
+            MainWindow.triggerAction(id)
+        }
+    }
+
     Item {
         id: contentRoot
         anchors.fill: parent
@@ -345,6 +509,15 @@ ApplicationWindow {
             }
         }
 
+        // Translate Page floating column: inside the canvas area, below the
+        // right edit panel layer (z=72) so it never covers the edit panel.
+        ReviewTranslateOverlay {
+            id: reviewTranslateOverlay
+            anchors.fill: parent
+            canvasItem: canvasView
+            panelItem: rightPanel
+        }
+
         // Pipeline run scrim/progress card over the shell content below the
         // title bar; title-bar close/minimize stay clickable while running.
         RunProgressOverlay {
@@ -353,56 +526,19 @@ ApplicationWindow {
             z: 80
         }
 
-        // Transient status/error banner (redetect/Photoshop prompts etc.).
-        Rectangle {
-            id: statusToast
-            objectName: "statusToast"
-            property bool active: false
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Theme.space8 + Theme.space2
-            width: Math.min(statusToastText.implicitWidth + 2 * Theme.space3, parent.width - 2 * Theme.space4)
-            height: statusToastText.implicitHeight + 2 * Theme.space1
-            radius: Theme.radiusMd
-            color: Theme.bgCard
-            border.width: 1
-            border.color: Theme.border
-            opacity: statusToast.active && MainWindow.statusMessage.length > 0 ? 0.96 : 0.0
-            visible: opacity > 0.01
+        // Transient status/error toasts (redetect/Photoshop prompts etc.).
+        ToastHost {
+            id: statusToastHost
+            anchors.fill: parent
             z: 75
+        }
 
-            Behavior on opacity {
-                enabled: Theme.animationEnabled
-                NumberAnimation { duration: Theme.motionFast }
-            }
-
-            Text {
-                id: statusToastText
-                anchors.centerIn: parent
-                width: Math.min(implicitWidth, statusToast.width - 2 * Theme.space3)
-                text: MainWindow.statusMessage
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.textPrimary
-                elide: Text.ElideRight
-                wrapMode: Text.NoWrap
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Timer {
-                id: statusToastTimer
-                interval: 5000
-                repeat: false
-                onTriggered: statusToast.active = false
-            }
-
-            Connections {
-                target: MainWindow
-                function onStatusChanged() {
-                    statusToast.active = MainWindow.statusMessage.length > 0
-                    if (statusToast.active)
-                        statusToastTimer.restart()
-                }
+        Connections {
+            target: MainWindow
+            function onStatusChanged() {
+                var message = String(MainWindow.statusMessage || "")
+                if (message.length > 0)
+                    statusToastHost.show(message, window.statusToneFor(message), "", 5000)
             }
         }
 
@@ -760,12 +896,30 @@ ApplicationWindow {
                  && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.triggerAction("path_reorder")
     }
+    Shortcut {
+        sequence: "Esc"
+        enabled: MainWindow.sentenceTranslateVisible || MainWindow.pageTranslateVisible
+        onActivated: window.closeReviewOverlay()
+    }
+
     // QML-only convenience (legacy exposes fit-to-window via the pie menu).
     Shortcut {
         sequence: "Ctrl+0"
         enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
                  && !MainWindow.inpaintConfirmPending
         onActivated: MainWindow.requestFitToWindow()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: !Pipeline.isRunning && !MainWindow.inpaintBusy
+                 && !MainWindow.inpaintConfirmPending
+        onActivated: window.openCommandPalette()
+    }
+
+    CommandPalette {
+        id: commandPalette
+        onCommandActivated: function(id) { window.runPaletteCommand(id) }
     }
 
     DropArea {

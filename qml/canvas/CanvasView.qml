@@ -955,10 +955,10 @@ Rectangle {
         visible: opacity > 0.0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 16
+        anchors.bottomMargin: Theme.space4
         height: zoomToastText.implicitHeight + 14
         width: zoomToastText.implicitWidth + 36
-        radius: 8
+        radius: Theme.radiusLg
         color: "#be141414"
         opacity: active ? 1.0 : 0.0
         z: 70
@@ -976,7 +976,7 @@ Rectangle {
             anchors.centerIn: parent
             text: Math.round(root.zoom * 100) + "%"
             font.family: Theme.fontFamily
-            font.pixelSize: 15
+            font.pixelSize: Theme.fontSizeSubheading
             color: "#ffffff"
         }
     }
@@ -4105,10 +4105,15 @@ Rectangle {
             text: qsTranslate("Canvas", "Merge"),
             needMulti: true
         }
-        case "translate": return {
-            objectName: "canvasCtx_translate",
-            text: qsTranslate("Canvas", "translate"),
-            needSelection: true, needIdle: true
+        case "translate_sentence": return {
+            objectName: "canvasCtx_translate_sentence",
+            text: qsTranslate("Canvas", "Translate Sentence"),
+            needSelection: true
+        }
+        case "translate_page": return {
+            objectName: "canvasCtx_translate_page",
+            text: qsTranslate("Canvas", "Translate Page"),
+            needSelection: true
         }
         case "ocr": return {
             objectName: "canvasCtx_ocr",
@@ -4142,8 +4147,8 @@ Rectangle {
             return "layout"
         if (["reorder", "merge", "behavior"].indexOf(cmdId) >= 0)
             return "arrange"
-        if (["translate", "ocr", "ocr_translate", "ocr_translate_inpaint",
-             "inpaint"].indexOf(cmdId) >= 0)
+        if (["translate_sentence", "translate_page", "ocr", "ocr_translate",
+             "ocr_translate_inpaint", "inpaint"].indexOf(cmdId) >= 0)
             return "pipeline"
         return ""
     }
@@ -4191,9 +4196,13 @@ Rectangle {
             const category = root.contextMenuCategory(id)
             if (!category)
                 continue
-            const enabled = (!spec.needSelection || selected > 0)
+            let enabled = (!spec.needSelection || selected > 0)
                 && (!spec.needMulti || selected >= 2)
                 && (!spec.needIdle || !Pipeline.isRunning)
+            if (id === "translate_sentence")
+                enabled = MainWindow.translateSentenceEnabled
+            else if (id === "translate_page")
+                enabled = MainWindow.translatePageEnabled
             buckets[category].push({
                 cmdId: id,
                 label: spec.text,
@@ -4232,8 +4241,13 @@ Rectangle {
         if (groups.length === 0 || win === null || overlay === null)
             return
         const p = root.mapToItem(overlay, screenX, screenY)
+        const keys = []
+        for (let i = 0; i < groups.length; ++i)
+            keys.push(String(groups[i].key || ""))
+        const defaultKey = MainWindow.contextMenuDefaultGroup(keys)
         canvasContextMenu.groups = groups
-        canvasContextMenu.openNear(p.x, p.y, overlay.width, overlay.height)
+        canvasContextMenu.openNear(
+            p.x, p.y, overlay.width, overlay.height, defaultKey)
     }
 
     function gridScreenPosition(normPoint) {

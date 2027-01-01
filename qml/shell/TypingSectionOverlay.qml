@@ -509,6 +509,8 @@ Item {
                  && !(root.panel && root.panel.controlsPopupOpen)
                  && !root.inlineSectionEditing
                  && !MainWindow.inlineEditing
+                 && !MainWindow.sentenceTranslateVisible
+                 && !MainWindow.pageTranslateVisible
         onActivated: root.closeLastSection()
     }
 

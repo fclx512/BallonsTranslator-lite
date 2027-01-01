@@ -24,7 +24,7 @@ ColumnLayout {
                 objectName: "animationCombo"
                 Layout.preferredWidth: Theme.comboWidthShort
                 implicitHeight: 34
-                font.pixelSize: 14
+                font.pixelSize: Theme.fontSizeSubheading
                 model: [
                     qsTranslate("ConfigPanel", "Auto (match display)"),
                     "60 FPS",
@@ -115,6 +115,18 @@ ColumnLayout {
         }
 
         SettingRow {
+            label: ""
+            note: qsTranslate("ConfigPanel", "<p>When checked, keeping the pointer on an enabled canvas context-menu item for <b>1 second</b> applies it without clicking. A progress line shows the remaining time; leaving the item cancels it. Off by default to avoid accidental triggers.</p>")
+
+            AppCheckBox {
+                objectName: "contextMenuHoverApplyCheck"
+                text: qsTranslate("ConfigPanel", "Apply context menu item after 1s hover")
+                checked: Settings.contextMenuHoverApply
+                onClicked: Settings.setContextMenuHoverApply(checked)
+            }
+        }
+
+        SettingRow {
             label: qsTranslate("ConfigPanel", "Undo Steps Limit")
             note: qsTranslate("ConfigPanel", "<p>Maximum number of undo steps kept per page. <b>0</b> means unlimited. Applies to both the text and drawing histories; the oldest steps are dropped first once the limit is reached. Changing the limit applies right away if the history is empty, otherwise after the next page switch.</p>")
 
@@ -123,7 +135,7 @@ ColumnLayout {
                 minimum: 0
                 maximum: 500
                 implicitHeight: 42
-                font.pixelSize: 15
+                font.pixelSize: Theme.fontSizeSubheading
                 fieldValue: Settings.undoStepsLimit
                 onValueEdited: function(newValue) {
                     Settings.setUndoStepsLimit(newValue)
@@ -139,7 +151,7 @@ ColumnLayout {
                 objectName: "redetectDetectorCombo"
                 Layout.preferredWidth: Theme.comboWidthShort
                 implicitHeight: 34
-                font.pixelSize: 14
+                font.pixelSize: Theme.fontSizeSubheading
                 model: Settings.redetectDetectorsModel
                 currentIndex: Settings.redetectDetector
                 onActivated: function(index) {
@@ -156,7 +168,7 @@ ColumnLayout {
                 objectName: "redetectDeviceCombo"
                 Layout.preferredWidth: Theme.comboWidthShort
                 implicitHeight: 34
-                font.pixelSize: 14
+                font.pixelSize: Theme.fontSizeSubheading
                 model: Settings.redetectDevicesModel
                 currentIndex: Settings.redetectDevice
                 onActivated: function(index) {
@@ -181,7 +193,7 @@ ColumnLayout {
                 minimum: 0
                 maximum: 99
                 implicitHeight: 42
-                font.pixelSize: 15
+                font.pixelSize: Theme.fontSizeSubheading
                 fieldValue: Settings.originalTransparencyPreset
                 onValueEdited: function(newValue) {
                     Settings.setOriginalTransparencyPreset(newValue)

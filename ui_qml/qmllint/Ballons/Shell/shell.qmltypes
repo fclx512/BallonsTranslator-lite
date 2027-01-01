@@ -10,6 +10,22 @@ Module {
         exports: ["Ballons.Shell/MainWindow 1.0"]
         Property { name: "shortcutMap"; type: "QVariantMap"; isReadonly: true; notify: "shortcutsChanged" }
         Property { name: "inlineEditing"; type: "bool"; isReadonly: true; notify: "inlineEditingChanged" }
+        Property { name: "reviewTranslateBusy"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "translateSentenceEnabled"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "translatePageEnabled"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "sentenceTranslateVisible"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "sentenceTranslateBlockId"; type: "int"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "sentenceTranslateBusy"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "sentenceTranslateError"; type: "QString"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "sentenceTranslateCandidates"; type: "QVariantList"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslateVisible"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslateBusy"; type: "bool"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslatePageName"; type: "QString"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslatePageNumber"; type: "int"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslateError"; type: "QString"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslateRows"; type: "QVariantList"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslateProgressText"; type: "QString"; isReadonly: true; notify: "reviewTranslateChanged" }
+        Property { name: "pageTranslatePendingCount"; type: "int"; isReadonly: true; notify: "reviewTranslateChanged" }
         Property { name: "stagedRectPreviewUrl"; type: "QString"; isReadonly: true; notify: "maskChanged" }
         Property { name: "stagedRectX"; type: "int"; isReadonly: true; notify: "maskChanged" }
         Property { name: "stagedRectY"; type: "int"; isReadonly: true; notify: "maskChanged" }
@@ -302,6 +318,7 @@ Module {
         Signal { name: "stylePresetsChanged" }
         Signal { name: "shortcutsChanged" }
         Signal { name: "bubbleEditChanged" }
+        Signal { name: "reviewTranslateChanged" }
         Method {
             name: "shortcutKeys"
             type: "QVariantList"
@@ -323,8 +340,59 @@ Module {
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
+            name: "contextMenuDefaultGroup"
+            type: "QString"
+            Parameter { name: "arg0"; type: "QVariantList" }
+        }
+        Method {
             name: "runContextMenuCommand"
             type: "bool"
+            Parameter { name: "arg0"; type: "QString" }
+        }
+        Method {
+            name: "startTranslateSentence"
+            type: "bool"
+        }
+        Method {
+            name: "retryTranslateSentence"
+            type: "bool"
+        }
+        Method { name: "closeSentenceTranslate" }
+        Method {
+            name: "applySentenceCandidate"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "startTranslatePage"
+            type: "bool"
+        }
+        Method { name: "cancelTranslatePage" }
+        Method {
+            name: "retryTranslatePageRow"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+        }
+        Method {
+            name: "selectPageCandidate"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "int" }
+        }
+        Method {
+            name: "applyPageCandidates"
+            type: "bool"
+        }
+        Method { name: "closeTranslatePage" }
+        Method {
+            name: "_on_review_translate_batch"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Method {
+            name: "_on_review_translate_finished"
+            Parameter { name: "arg0"; type: "PyObject" }
+        }
+        Method {
+            name: "_on_review_translate_log"
             Parameter { name: "arg0"; type: "QString" }
         }
         Method {
@@ -1260,6 +1328,30 @@ Module {
             Parameter { name: "arg1"; type: "double" }
         }
         Method { name: "clearMagicWandPreview" }
+        Method {
+            name: "colorPalette"
+            type: "QVariantList"
+        }
+        Method {
+            name: "storeColorPaletteEntry"
+            type: "bool"
+            Parameter { name: "arg0"; type: "int" }
+            Parameter { name: "arg1"; type: "QString" }
+        }
+        Method {
+            name: "beginScreenColorPick"
+            type: "QVariantMap"
+        }
+        Method {
+            name: "sampleScreenColor"
+            type: "QColor"
+            Parameter { name: "arg0"; type: "double" }
+            Parameter { name: "arg1"; type: "double" }
+        }
+        Method {
+            name: "copyText"
+            Parameter { name: "arg0"; type: "QString" }
+        }
         Method {
             name: "setPenColor"
             Parameter { name: "arg0"; type: "QString" }

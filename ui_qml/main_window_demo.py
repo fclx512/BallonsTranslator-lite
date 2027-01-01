@@ -4473,12 +4473,16 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 else ""
             )
             trans_after_click = controller.selectedTranslationText
+            window.requestActivate()
+            _wait(80)
             _QTest.keyClick(window, Qt.Key.Key_T)
             force_frame(window)
             _wait(120)
+            trans_after_key = controller.selectedTranslationText
+            mode_after_key = bool(controller.textEditMode)
             canvas_shortcut_ok = (
-                not controller.textEditMode
-                and controller.selectedTranslationText == trans_after_click
+                not mode_after_key
+                and trans_after_key == trans_after_click
             )
             controller.setTextEditMode(True)
             controller.selectBlockOnly(edit_block.bid)
@@ -4495,7 +4499,8 @@ def run_smoke(ctx: MainWindowContext) -> int:
             editor_focus_detail = (
                 f"trans_focus={focus_trans} guarded={shortcuts_guarded} "
                 f"page_kept={page_kept} canvas_focus={focus_canvas} "
-                f"shortcut={canvas_shortcut_ok}"
+                f"shortcut={canvas_shortcut_ok} mode_after={mode_after_key} "
+                f"trans={trans_before_click!r}->{trans_after_click!r}->{trans_after_key!r}"
             )
         check(
             "editing guards shortcuts and canvas click restores canvas focus",
@@ -6804,6 +6809,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
         )
 
         controller.selectBlockOnly(1)
+        adv_b1.bubble = None
+        adv_b1.bubble_shape = None
+        adv_b1.bubble_layout = False
+        controller._after_blocks_edited([adv_b1])
         adv_clear_effects()
         adv_clear_transforms()
         adv_set_translation("縦書きテスト")
@@ -7884,7 +7893,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
             controller.setSelectedTranslationText(original_text + " [dyn]")
             _wait(80)
             shortcuts.clearAction("undo")
-            _wait(80)
+            force_frame(window)
+            _wait(100)
+            window.requestActivate()
+            _wait(40)
             _QTest2.keyClick(
                 window,
                 Qt.Key.Key_Z,
@@ -7902,7 +7914,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
                     ).value
                 ),
             )
-            _wait(80)
+            force_frame(window)
+            _wait(120)
+            window.requestActivate()
+            _wait(40)
             _QTest2.keyClick(
                 window,
                 Qt.Key.Key_U,
@@ -8089,10 +8104,11 @@ def run_smoke(ctx: MainWindowContext) -> int:
             and controller._context_command_enabled("paste")
             and controller._context_command_enabled("copy_src")
             and controller._context_command_enabled("paste_src")
+            and not controller._context_command_enabled("translate_sentence")
+            and controller._context_command_enabled("translate_page")
             and all(
                 not controller._context_command_enabled(cid)
                 for cid in (
-                    "translate",
                     "ocr",
                     "ocr_translate",
                     "ocr_translate_inpaint",
@@ -8285,7 +8301,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 bool(order)
                 and order[0] == "merge"
                 and "copy" in order
-                and "translate" in order
+                and "translate_sentence" in order
+                and "translate_page" in order
+                and "translate" not in order
                 and "auto_layout" in order
                 and "act_ocr_fix" not in order
                 and order[-1] != "---"
@@ -8474,9 +8492,9 @@ def run_smoke(ctx: MainWindowContext) -> int:
             list(auto_blk.xyxy),
         )
         check(
-            "context-menu auto_layout centers and fits bubble block with undo",
+            "context-menu auto_layout preserves horizontal alignment and fits bubble block with undo",
             auto_ran
-            and auto_after[0] == 1
+            and auto_after[0] == 0
             and 9.0 <= auto_after[1] < 40.0
             and all(abs(auto_after[2][i] - [120.0, 120.0, 320.0, 280.0][i]) < 1e-6 for i in range(4))
             and auto_undo[0] == 0
@@ -8558,7 +8576,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
             _raw_auto_block((160, 20, 120, 80), "AB", source=20),
             _raw_auto_block((300, 20, 120, 80), "AB", source=20),
             _raw_auto_block((20, 120, 460, 280), "Hi", source=40),
-            _raw_auto_block((520, 140, 150, 100), "WWWWWW", source=40),
+            _raw_auto_block((520, 140, 110, 100), "WWWWWW", source=40),
             _raw_auto_block(
                 (520, 280, 200, 120), "Alpha", source=20, group=shared_group
             ),
@@ -8584,6 +8602,10 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 shape=False,
             ),
         ]
+        # Block 0 exercises vertical contour centering (alignment=1) while the
+        # horizontal blocks below verify that box/contour fits preserve the
+        # authored horizontal alignment.
+        auto_blocks_payload[0]["fontformat"]["vertical"] = True
         auto_payload = {
             "directory": str(auto_proj),
             "current_img": "p1.png",
@@ -8708,7 +8730,7 @@ def run_smoke(ctx: MainWindowContext) -> int:
                 and float(roomy_blk.font_size) <= 40.0 + 1e-6
                 and abs(float(tight_blk.font_size) - ordinary_sizes[0]) <= 0.6
                 and skipped_untouched
-                and int(rect_blk.alignment) == 1
+                and int(rect_blk.alignment) == 0
                 and 9.0 <= float(rect_blk.font_size) <= 26.0 + 1e-6
                 and rect_measure.fits
                 and all(

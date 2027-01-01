@@ -3,10 +3,18 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
+import "../shell/components"
 import "."
 
 Item {
     id: root
+
+    // Right-click on the source/translation editors opens this text-editing
+    // menu (Undo/Redo/Cut/Copy/Paste/Delete/Quick Insert).  The TextAreas
+    // swallow the press themselves so Qt's default menu never appears too.
+    EditorContextMenu {
+        id: textEditContextMenu
+    }
 
     property var hostWindow: null
     property int selectionStart: 0
@@ -30,6 +38,26 @@ Item {
 
     readonly property bool showSource: MainWindow.showSourceText
     readonly property bool showTranslation: MainWindow.showTranslationText
+
+    readonly property int rowSpacing: Theme.space2
+    readonly property int dragPilePeek: 18
+    readonly property real dragDimAlpha: 0.15
+    readonly property real grabScale: 1.05
+    readonly property real scalePress: 0.97
+    readonly property int scaleInMs: 160
+    readonly property int grabDipMs: 17
+    readonly property int scaleOutMs: 110
+    readonly property int chaseMs: 90
+    readonly property int settleMs: 140
+    readonly property int retargetDeadzone: 2
+    readonly property int staggerMs: 14
+    readonly property int autoScrollEdge: 30
+    readonly property real autoScrollRamp: 0.3
+    readonly property real autoScrollMinStop: 0.5
+    readonly property int dragStartDistance: 10
+    readonly property Item dragOverlay: Overlay.overlay
+            ? Overlay.overlay
+            : (root.Window.window ? root.Window.window.contentItem : root)
 
     implicitHeight: Theme.space10 * 6
 
@@ -105,8 +133,7 @@ Item {
             if (!MainWindow.showTranslationText)
                 MainWindow.setShowTranslationText(true)
         }
-        blockListView.positionViewAtIndex(row, ListView.Contain)
-        blockListView.forceLayout()
+        blockListView.ensureRowVisible(row)
         var editorName = root.pendingFocusField === "source"
                 ? "sourceTextEditor" : "translationTextEditor"
         var editor = root.findEditor(
@@ -321,6 +348,7 @@ Item {
         id: toggle
         property string label: ""
         property bool active: false
+        property bool available: true
         signal clicked()
 
         readonly property real preferredWidth: labelText.implicitWidth + Theme.space4
@@ -328,7 +356,9 @@ Item {
         width: preferredWidth
         height: Theme.controlHeightSm
         radius: Theme.radiusSm
-        color: toggle.active ? Theme.accent
+        opacity: toggle.available ? 1.0 : 0.45
+        color: !toggle.available ? "transparent"
+             : toggle.active ? Theme.accent
              : toggleMouse.containsMouse ? Theme.accentSelected : "transparent"
 
         Text {
@@ -338,15 +368,55 @@ Item {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSizeSmall
             font.weight: toggle.active ? Font.DemiBold : Font.Normal
-            color: toggle.active ? Theme.inverseText : Theme.textPrimary
+            color: !toggle.available ? Theme.textDisabled
+                 : toggle.active ? Theme.inverseText : Theme.textPrimary
         }
 
         MouseArea {
             id: toggleMouse
             anchors.fill: parent
             hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
+            enabled: toggle.available
+            cursorShape: toggle.available ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: toggle.clicked()
+        }
+    }
+
+    component TextActionButton: Rectangle {
+        id: button
+        property string label: ""
+        property bool primary: false
+        property bool available: true
+        signal clicked()
+
+        width: buttonLabel.implicitWidth + Theme.space3
+        height: Theme.controlHeightSm
+        radius: Theme.radiusSm
+        opacity: button.available ? 1.0 : 0.45
+        color: !button.available ? "transparent"
+             : button.primary
+               ? (buttonMouse.containsMouse ? Theme.withAlpha(Theme.accent, 0.88) : Theme.accent)
+               : (buttonMouse.containsMouse ? Theme.bgHover : Theme.bgButton)
+        border.width: button.primary ? 0 : 1
+        border.color: Theme.border
+
+        Text {
+            id: buttonLabel
+            anchors.centerIn: parent
+            text: button.label
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSizeSmall
+            font.weight: button.primary ? Font.DemiBold : Font.Normal
+            color: button.primary ? Theme.inverseText : Theme.textPrimary
+        }
+
+        MouseArea {
+            id: buttonMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: button.available
+            cursorShape: button.available ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: button.clicked()
         }
     }
 
@@ -409,394 +479,1222 @@ Item {
         }
     }
 
-    ListView {
+    // Translate Sentence / Translate Page used to live in a permanent row
+    // here; they are occasional actions and are reached from the canvas
+    // context menu (translate_sentence / translate_page) instead.
+    Flickable {
         id: blockListView
         objectName: "blockListView"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
-        anchors.topMargin: Theme.space2
+        anchors.topMargin: Theme.space1
         anchors.bottom: parent.bottom
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        interactive: !blockListView.reordering
+        flickableDirection: Flickable.VerticalFlick
+        contentWidth: width
+        contentHeight: contentRoot.height
+        interactive: !blockListView.reordering && !blockListView.settling
+
         property bool reordering: false
+        property bool settling: false
+        property bool dragPending: false
+        property bool reflowQueued: false
         property int dropRow: -1
-        model: Blocks
-        spacing: Theme.space2
+        property int dragPressBlockId: -1
+        property real dragPressVpX: 0
+        property real dragPressVpY: 0
+        property real dragCursorVpY: 0
+        property var dragCards: []
+        property var restCards: []
+        property var dragAllCards: []
+        property var dragOriginalOrder: []
+        property var dragOffsets: []
+        property var restTargets: ({})
+        property var pendingFinalYById: ({})
+        property var pendingStartYById: ({})
+        property var pendingScaleById: ({})
+        property var pendingRankById: ({})
+        property int pendingSettleDuration: 0
+        property int gapSlot: 0
+        property real baseY: 0
+        property real gapHeight: 0
+        property real cardWidth: 0
+        property real pileGrabDy: 0
+        property real autoSpeed: 0
+        property real autoTarget: 0
+        property real scrollAcc: 0
 
-        delegate: Rectangle {
-            id: blockCard
-            required property int index
-            required property int blockId
-            required property int order
-            required property string sourceText
-            required property string translationText
-            required property bool selected
+        readonly property int count: blockRepeater.count
 
-            readonly property real editorStackHeight: {
-                var h = 0
-                if (root.showSource)
-                    h += sourceArea.height
-                if (root.showTranslation)
-                    h += (root.showSource ? Theme.space1 : 0)
-                         + translationArea.height
-                return h
+        function allCards() {
+            const out = []
+            for (let i = 0; i < blockRepeater.count; ++i) {
+                const card = blockRepeater.itemAt(i)
+                if (card)
+                    out.push(card)
+            }
+            return out
+        }
+
+        function onCardCreated(card) {
+            if (!card)
+                return
+            const id = String(card.blockId)
+            if (blockListView.pendingStartYById[id] !== undefined) {
+                card.stopYAnim()
+                card.x = 0
+                card.y = blockListView.pendingStartYById[id]
+                const sc = blockListView.pendingScaleById[id]
+                card.scale = sc !== undefined ? sc : 1.0
+            } else if (blockListView.pendingFinalYById[id] !== undefined) {
+                card.stopYAnim()
+                card.x = 0
+                card.y = blockListView.pendingFinalYById[id]
+            }
+            blockListView.requestReflow()
+        }
+
+        function requestReflow() {
+            if (blockListView.reordering || blockListView.settling || blockListView.reflowQueued)
+                return
+            blockListView.reflowQueued = true
+            Qt.callLater(blockListView.runQueuedReflow)
+        }
+
+        function runQueuedReflow() {
+            blockListView.reflowQueued = false
+            blockListView.reflowRows()
+        }
+
+        function reflowRows() {
+            if (blockListView.reordering || blockListView.settling)
+                return
+            let y = 0
+            const n = blockRepeater.count
+            for (let i = 0; i < n; ++i) {
+                const card = blockRepeater.itemAt(i)
+                if (!card)
+                    continue
+                card.stopYAnim()
+                card.x = 0
+                card.y = y
+                if (card.scale !== 1.0 && card.parent === contentRoot)
+                    card.scale = 1.0
+                y += card.height + root.rowSpacing
+            }
+            contentRoot.height = n > 0 ? Math.max(0, y - root.rowSpacing) : 0
+        }
+
+        function ensureRowVisible(row) {
+            const card = blockRepeater.itemAt(row)
+            if (!card)
+                return
+            const top = card.y
+            const bottom = card.y + card.height
+            const maxY = Math.max(0, contentHeight - height)
+            if (top < contentY) {
+                contentY = Math.max(0, Math.min(maxY, top))
+            } else if (bottom > contentY + height) {
+                contentY = Math.max(0, Math.min(maxY, bottom - height))
+            }
+        }
+
+        function positionViewAtIndex(row, mode) {
+            blockListView.ensureRowVisible(row)
+        }
+
+        function forceLayout() {
+        }
+
+        function dragPointerPressed(card, mouseArea, mouse) {
+            if (blockListView.settling || blockListView.reordering)
+                return
+            const ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+            const shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+            if (!card.selected) {
+                if (shift)
+                    MainWindow.selectBlockRange(card.blockId, ctrl)
+                else
+                    MainWindow.clickBlock(card.blockId, ctrl)
+            }
+            const p = mouseArea.mapToItem(blockListView, mouse.x, mouse.y)
+            blockListView.dragPending = true
+            blockListView.dragPressBlockId = card.blockId
+            blockListView.dragPressVpX = p.x
+            blockListView.dragPressVpY = p.y
+        }
+
+        function dragPointerMoved(mouseArea, mouse) {
+            if (blockListView.settling)
+                return
+            const p = mouseArea.mapToItem(blockListView, mouse.x, mouse.y)
+            if (blockListView.reordering) {
+                blockListView.dragCursorVpY = p.y
+                blockListView.updateDragFrame()
+                return
+            }
+            if (!blockListView.dragPending)
+                return
+            const dx = p.x - blockListView.dragPressVpX
+            const dy = p.y - blockListView.dragPressVpY
+            if (dx * dx + dy * dy < root.dragStartDistance * root.dragStartDistance)
+                return
+            if (blockListView.beginRowsDrag(p.y)) {
+                blockListView.dragCursorVpY = p.y
+                blockListView.updateDragFrame()
+            }
+        }
+
+        function dragPointerReleased() {
+            if (blockListView.reordering) {
+                blockListView.finishDrag()
+                return
+            }
+            blockListView.dragPending = false
+        }
+
+        function beginRowsDrag(cursorVpY) {
+            const cards = blockListView.allCards()
+            const n = cards.length
+            const drags = []
+            const rest = []
+            for (let i = 0; i < n; ++i) {
+                if (cards[i].selected)
+                    drags.push(cards[i])
+                else
+                    rest.push(cards[i])
+            }
+            if (n < 2 || drags.length === 0 || drags.length === n) {
+                blockListView.dragPending = false
+                return false
+            }
+            const overlay = root.dragOverlay
+            if (!overlay) {
+                blockListView.dragPending = false
+                return false
+            }
+            blockListView.reordering = true
+            blockListView.dragPending = false
+            blockListView.settling = false
+            MainWindow.setHoveredBlock(-1)
+            blockListView.dragCards = drags
+            blockListView.restCards = rest
+            blockListView.dragAllCards = cards
+            blockListView.dragOriginalOrder = cards.map(function(c) { return c.blockId })
+            const offsets = []
+            let gapHeight = 0
+            for (let i = 0; i < drags.length; ++i) {
+                offsets.push(i * root.dragPilePeek)
+                gapHeight = Math.max(gapHeight, offsets[i] + drags[i].height)
+            }
+            blockListView.dragOffsets = offsets
+            blockListView.gapHeight = gapHeight
+            blockListView.cardWidth = blockListView.width - 2
+            blockListView.baseY = 0
+            blockListView.pileGrabDy = -(drags[0].height / 2)
+            blockListView.dragCursorVpY = cursorVpY
+            blockListView.gapSlot = Math.min(drags[0].index, rest.length)
+            blockListView.restTargets = ({})
+
+            const yContent = cursorVpY + blockListView.contentY
+            const pileTop = yContent + blockListView.pileGrabDy
+            const viewTop = blockListView.mapToItem(overlay, 0, 0)
+            for (let i = 0; i < drags.length; ++i) {
+                const card = drags[i]
+                const oldContentY = card.y
+                const currentOverlayX = viewTop.x + card.x
+                const currentOverlayY = viewTop.y + oldContentY - blockListView.contentY
+                card.stopYAnim()
+                card.startGrabScale()
+                card.parent = overlay
+                card.x = currentOverlayX
+                card.y = currentOverlayY
+                card.z = 1000 + i
+                const targetY = viewTop.y + blockListView.dragCursorVpY
+                        + blockListView.pileGrabDy + offsets[i]
+                card.moveToY(targetY, true, root.chaseMs + i * root.staggerMs)
             }
 
-            objectName: "textCard_" + blockCard.blockId
-            width: blockListView.width - 2
-            height: Math.max(
-                Theme.controlHeightSm,
-                editorStackHeight + 2 * Theme.spaceHalf
-            )
-            radius: Theme.radiusMd
-            color: blockCard.selected
-                   || cardMouse.containsMouse
-                   || MainWindow.hoveredBlockId === blockCard.blockId
-                   ? Theme.accentSelected : Theme.bgRecessed
+            const arr = blockListView.computeArrangement()
+            blockListView.restTargets = arr.targets
+            dragGapFrame.x = 0
+            dragGapFrame.width = blockListView.cardWidth
+            dragGapFrame.height = blockListView.gapHeight
+            dragGapFrame.y = arr.gapTop
+            dragGapFrame.requestPaint()
+            for (let i = 0; i < rest.length; ++i) {
+                const card = rest[i]
+                card.moveToY(arr.targets[String(card.blockId)], true, root.settleMs)
+            }
+            blockListView.autoSpeed = 0
+            blockListView.autoTarget = 0
+            blockListView.scrollAcc = 0
+            return true
+        }
 
-            HoverHandler {
-                onHoveredChanged: {
-                    if (hovered)
-                        MainWindow.setHoveredBlock(blockCard.blockId)
-                    else if (MainWindow.hoveredBlockId === blockCard.blockId)
-                        MainWindow.setHoveredBlock(-1)
+        function computeArrangement() {
+            const targets = ({})
+            let y = blockListView.baseY
+            let gapTop = blockListView.baseY
+            let placed = false
+            const rest = blockListView.restCards
+            for (let i = 0; i < rest.length; ++i) {
+                if (i === blockListView.gapSlot) {
+                    gapTop = y
+                    y += blockListView.gapHeight + root.rowSpacing
+                    placed = true
+                }
+                const card = rest[i]
+                targets[String(card.blockId)] = y
+                y += card.height + root.rowSpacing
+            }
+            if (!placed)
+                gapTop = y
+            return { targets: targets, gapTop: gapTop }
+        }
+
+        function applyArrangement(animate) {
+            const arr = blockListView.computeArrangement()
+            blockListView.restTargets = arr.targets
+            for (let i = 0; i < blockListView.restCards.length; ++i) {
+                const card = blockListView.restCards[i]
+                card.moveToY(arr.targets[String(card.blockId)], animate, root.settleMs)
+            }
+            dragGapFrame.moveToY(arr.gapTop, animate, root.settleMs)
+        }
+
+        function updateGap(yCursor) {
+            while (true) {
+                if (blockListView.gapSlot > 0) {
+                    const above = blockListView.restCards[blockListView.gapSlot - 1]
+                    const mid = blockListView.restTargets[String(above.blockId)]
+                            + above.height / 2
+                    if (yCursor <= mid) {
+                        blockListView.gapSlot -= 1
+                        blockListView.applyArrangement(true)
+                        continue
+                    }
+                }
+                if (blockListView.gapSlot < blockListView.restCards.length) {
+                    const below = blockListView.restCards[blockListView.gapSlot]
+                    const mid = blockListView.restTargets[String(below.blockId)]
+                            + below.height / 2
+                    if (yCursor > mid) {
+                        blockListView.gapSlot += 1
+                        blockListView.applyArrangement(true)
+                        continue
+                    }
+                }
+                break
+            }
+        }
+
+        function updateDragFrame() {
+            if (!blockListView.reordering)
+                return
+            const overlay = root.dragOverlay
+            if (!overlay)
+                return
+            const viewTop = blockListView.mapToItem(overlay, 0, 0)
+            const yContent = blockListView.dragCursorVpY + blockListView.contentY
+            for (let i = 0; i < blockListView.dragCards.length; ++i) {
+                const card = blockListView.dragCards[i]
+                const ty = viewTop.y + blockListView.dragCursorVpY
+                        + blockListView.pileGrabDy + blockListView.dragOffsets[i]
+                card.moveToY(ty, true, root.chaseMs, root.retargetDeadzone)
+            }
+            blockListView.updateGap(yContent)
+            const vpH = blockListView.height
+            const edge = root.autoScrollEdge
+            if (blockListView.dragCursorVpY < edge) {
+                blockListView.autoTarget =
+                        -Math.max(3.0, (edge - blockListView.dragCursorVpY) * 0.25)
+            } else if (blockListView.dragCursorVpY > vpH - edge) {
+                blockListView.autoTarget = Math.max(
+                    3.0, (blockListView.dragCursorVpY - (vpH - edge)) * 0.25)
+            } else {
+                blockListView.autoTarget = 0.0
+            }
+            if (blockListView.autoTarget !== 0 && !autoScrollTimer.running)
+                autoScrollTimer.start()
+        }
+
+        function autoScrollTick() {
+            if (!blockListView.reordering) {
+                blockListView.stopAutoScroll()
+                return
+            }
+            const ramp = blockListView.autoTarget !== 0 ? root.autoScrollRamp : 0.55
+            blockListView.autoSpeed +=
+                    (blockListView.autoTarget - blockListView.autoSpeed) * ramp
+            if (blockListView.autoTarget === 0
+                    && Math.abs(blockListView.autoSpeed) < root.autoScrollMinStop) {
+                blockListView.stopAutoScroll()
+                return
+            }
+            blockListView.scrollAcc += blockListView.autoSpeed
+            const step = Math.trunc(blockListView.scrollAcc)
+            if (step !== 0) {
+                blockListView.scrollAcc -= step
+                const maxY = Math.max(0, blockListView.contentHeight - blockListView.height)
+                blockListView.contentY = Math.max(
+                    0, Math.min(maxY, blockListView.contentY + step))
+            }
+            blockListView.updateDragFrame()
+        }
+
+        function stopAutoScroll() {
+            autoScrollTimer.stop()
+            blockListView.autoSpeed = 0
+            blockListView.autoTarget = 0
+            blockListView.scrollAcc = 0
+        }
+
+        function teardownDrag(releaseScale) {
+            blockListView.stopAutoScroll()
+            const drags = blockListView.dragCards
+            const overlay = root.dragOverlay
+            for (let i = 0; i < drags.length; ++i) {
+                const card = drags[i]
+                card.stopYAnim()
+                let contentY = card.y
+                if (overlay && card.parent === overlay) {
+                    const mapped = contentRoot.mapFromItem(overlay, card.x, card.y)
+                    contentY = mapped.y
+                }
+                card.parent = contentRoot
+                card.x = 0
+                card.y = contentY
+                card.z = 0
+                if (releaseScale)
+                    card.startReleaseScale()
+            }
+            blockListView.reordering = false
+            blockListView.dragPending = false
+            blockListView.dropRow = -1
+        }
+
+        function finishDrag() {
+            if (!blockListView.reordering) {
+                blockListView.dragPending = false
+                return
+            }
+            const drags = blockListView.dragCards.slice()
+            const rest = blockListView.restCards.slice()
+            const all = blockListView.dragAllCards.slice()
+            const slot = blockListView.gapSlot
+            const n = blockListView.count
+            const targetRow = slot < rest.length ? rest[slot].index : n
+            const newOrder = rest.slice(0, slot).concat(drags, rest.slice(slot))
+            const newIds = newOrder.map(function(c) { return c.blockId })
+            const changed = newIds.join(",") !== blockListView.dragOriginalOrder.join(",")
+            const scaleById = ({})
+            for (let i = 0; i < drags.length; ++i)
+                scaleById[String(drags[i].blockId)] = drags[i].scale
+            blockListView.settling = true
+            blockListView.teardownDrag(false)
+            const startYById = ({})
+            for (let i = 0; i < all.length; ++i) {
+                all[i].stopYAnim()
+                startYById[String(all[i].blockId)] = all[i].y
+            }
+            const finalY = ({})
+            let y = 0
+            for (let i = 0; i < newOrder.length; ++i) {
+                const card = newOrder[i]
+                finalY[String(card.blockId)] = y
+                y += card.height + root.rowSpacing
+            }
+            const total = newOrder.length > 0 ? Math.max(0, y - root.rowSpacing) : 0
+            contentRoot.height = total
+            const rankById = ({})
+            let maxStagger = 0
+            for (let i = 0; i < drags.length; ++i) {
+                rankById[String(drags[i].blockId)] = i
+                maxStagger = Math.max(maxStagger, i * root.staggerMs)
+            }
+            blockListView.pendingStartYById = startYById
+            blockListView.pendingFinalYById = finalY
+            blockListView.pendingScaleById = scaleById
+            blockListView.pendingRankById = rankById
+            blockListView.pendingSettleDuration = root.settleMs + maxStagger + 20
+            blockListView.dragCards = []
+            blockListView.restCards = []
+            blockListView.dragAllCards = []
+            blockListView.dragOffsets = []
+            if (changed) {
+                // Commit immediately so undo/history stay in sync; the rebuilt
+                // delegates start from the snapshot and settle with animation.
+                MainWindow.reorderSelectedBlocksBefore(targetRow)
+                Qt.callLater(blockListView.beginDeferredSettle)
+            } else {
+                for (let i = 0; i < all.length; ++i) {
+                    const card = all[i]
+                    const id = String(card.blockId)
+                    const r = rankById[id]
+                    const duration = root.settleMs + (r === undefined ? 0 : r * root.staggerMs)
+                    card.moveToY(finalY[id], true, duration)
+                }
+                for (let i = 0; i < drags.length; ++i)
+                    drags[i].startReleaseScale()
+                dragSettleTimer.interval = blockListView.pendingSettleDuration
+                dragSettleTimer.restart()
+            }
+        }
+
+        function beginDeferredSettle() {
+            if (!blockListView.settling)
+                return
+            const cards = blockListView.allCards()
+            const finalY = blockListView.pendingFinalYById
+            const startY = blockListView.pendingStartYById
+            const rankById = blockListView.pendingRankById
+            const scaleById = blockListView.pendingScaleById
+            let maxDuration = root.settleMs
+            for (let i = 0; i < cards.length; ++i) {
+                const card = cards[i]
+                const id = String(card.blockId)
+                const target = finalY[id]
+                if (target === undefined)
+                    continue
+                if (startY[id] !== undefined && Math.abs(card.y - startY[id]) > 0.5
+                        && Math.abs(card.y - target) > 0.5)
+                    card.y = startY[id]
+                const r = rankById[id]
+                const duration = root.settleMs + (r === undefined ? 0 : r * root.staggerMs)
+                if (duration > maxDuration)
+                    maxDuration = duration
+                card.moveToY(target, true, duration)
+                const sc = scaleById[id]
+                if (sc !== undefined) {
+                    card.scale = sc
+                    card.startReleaseScale()
                 }
             }
+            blockListView.pendingSettleDuration = maxDuration + 20
+            dragSettleTimer.interval = blockListView.pendingSettleDuration
+            dragSettleTimer.restart()
+        }
 
-            Component.onDestruction: {
-                if (MainWindow.hoveredBlockId === blockCard.blockId)
-                    MainWindow.setHoveredBlock(-1)
+        function completeSettle() {
+            if (!blockListView.settling)
+                return
+            blockListView.settling = false
+            blockListView.pendingStartYById = ({})
+            blockListView.pendingFinalYById = ({})
+            blockListView.pendingScaleById = ({})
+            blockListView.pendingRankById = ({})
+            blockListView.reflowRows()
+        }
+
+        function cancelDrag() {
+            if (!blockListView.reordering) {
+                blockListView.dragPending = false
+                return
             }
+            const drags = blockListView.dragCards.slice()
+            const all = blockListView.dragAllCards.slice()
+            blockListView.settling = true
+            blockListView.teardownDrag(true)
+            for (let i = 0; i < all.length; ++i)
+                all[i].stopYAnim()
+            const finalY = ({})
+            let y = 0
+            for (let i = 0; i < all.length; ++i) {
+                const card = all[i]
+                finalY[String(card.blockId)] = y
+                y += card.height + root.rowSpacing
+            }
+            const total = all.length > 0 ? Math.max(0, y - root.rowSpacing) : 0
+            contentRoot.height = total
+            const rank = ({})
+            for (let i = 0; i < drags.length; ++i)
+                rank[String(drags[i].blockId)] = i
+            let maxStagger = 0
+            for (let i = 0; i < all.length; ++i) {
+                const card = all[i]
+                const id = String(card.blockId)
+                const r = rank[id]
+                const duration = root.settleMs + (r === undefined ? 0 : r * root.staggerMs)
+                if (r !== undefined)
+                    maxStagger = Math.max(maxStagger, r * root.staggerMs)
+                card.moveToY(finalY[id], true, duration)
+            }
+            blockListView.pendingStartYById = ({})
+            blockListView.pendingFinalYById = ({})
+            blockListView.pendingScaleById = ({})
+            blockListView.pendingRankById = ({})
+            blockListView.pendingSettleDuration = root.settleMs + maxStagger + 20
+            blockListView.dragCards = []
+            blockListView.restCards = []
+            blockListView.dragAllCards = []
+            blockListView.dragOffsets = []
+            dragSettleTimer.interval = blockListView.pendingSettleDuration
+            dragSettleTimer.restart()
+        }
 
-            MouseArea {
-                id: cardMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: Qt.PointingHandCursor
-                onClicked: function(mouse) {
-                    if (mouse.button !== Qt.LeftButton)
-                        return
-                    var ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
-                    var shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
-                    if (shift)
-                        MainWindow.selectBlockRange(blockCard.blockId, ctrl)
-                    else
-                        MainWindow.clickBlock(blockCard.blockId, ctrl)
+        Timer {
+            id: dragSettleTimer
+            interval: 10
+            repeat: false
+            onTriggered: blockListView.completeSettle()
+        }
+
+        Timer {
+            id: autoScrollTimer
+            interval: 16
+            repeat: true
+            onTriggered: blockListView.autoScrollTick()
+        }
+
+        Item {
+            id: contentRoot
+            x: 0
+            y: 0
+            width: blockListView.width
+            height: 0
+
+            Repeater {
+                id: blockRepeater
+                model: Blocks
+
+            delegate: Rectangle {
+                id: blockCard
+                required property int index
+                required property int blockId
+                required property int order
+                required property string sourceText
+                required property string translationText
+                required property bool selected
+
+                readonly property bool sentenceCardVisible: MainWindow.sentenceTranslateVisible
+                        && MainWindow.sentenceTranslateBlockId === blockCard.blockId
+
+                objectName: "textCard_" + blockCard.blockId
+                width: blockListView.width - 2
+                height: Math.max(
+                    Theme.controlHeightSm,
+                    cardColumn.height + 2 * Theme.spaceHalf
+                )
+                radius: Theme.radiusMd
+                color: blockCard.selected
+                       || (!blockListView.reordering && cardMouse.containsMouse)
+                       || (!blockListView.reordering
+                           && MainWindow.hoveredBlockId === blockCard.blockId)
+                       ? Theme.accentSelected : Theme.bgRecessed
+                x: 0
+                y: 0
+                transformOrigin: Item.Top
+                scale: 1.0
+
+                function stopYAnim() {
+                    rowYAnim.stop()
                 }
-                onPressed: function(mouse) {
-                    if (mouse.button !== Qt.RightButton)
+
+                function moveToY(targetY, animate, duration, deadZone) {
+                    const dz = deadZone === undefined ? 0 : deadZone
+                    if (Math.abs(blockCard.y - targetY) < 0.01)
                         return
-                    var win = blockCard.Window.window
-                    if (!win) {
-                        mouse.accepted = true
+                    if (rowYAnim.running && Math.abs(rowYAnim.to - targetY) <= dz)
+                        return
+                    if (!animate || !Theme.animationEnabled) {
+                        rowYAnim.stop()
+                        blockCard.y = targetY
                         return
                     }
-                    var p = blockCard.mapToItem(win.contentItem, mouse.x, mouse.y)
-                    MainWindow.requestContextMenuAt(p.x, p.y)
-                    mouse.accepted = true
+                    rowYAnim.stop()
+                    rowYAnim.duration = (duration === undefined || duration === null)
+                        ? root.settleMs : duration
+                    rowYAnim.to = targetY
+                    rowYAnim.restart()
                 }
-            }
 
-            Rectangle {
-                visible: blockCard.selected
-                z: 2
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: 4
-                radius: 1
-                color: Theme.accent
-            }
+                function startGrabScale() {
+                    if (!Theme.animationEnabled) {
+                        blockCard.scale = 1.0
+                        return
+                    }
+                    releaseScaleAnim.stop()
+                    grabScaleAnim.stop()
+                    blockCard.scale = 1.0
+                    grabScaleAnim.restart()
+                }
 
-            Rectangle {
-                objectName: "blockDropIndicator"
-                visible: blockListView.reordering
-                         && blockListView.dropRow === blockCard.index
-                z: 3
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.topMargin: -Theme.space1
-                height: 2
-                color: Theme.accent
-            }
+                function startReleaseScale() {
+                    if (!Theme.animationEnabled) {
+                        blockCard.scale = 1.0
+                        return
+                    }
+                    grabScaleAnim.stop()
+                    releaseScaleAnim.stop()
+                    releaseScaleAnim.restart()
+                }
 
-            Item {
-                id: dragArea
-                objectName: "blockDragArea"
-                anchors.left: parent.left
-                anchors.leftMargin: Theme.space1
-                anchors.verticalCenter: parent.verticalCenter
-                width: 22
-                height: 26
+                NumberAnimation {
+                    id: rowYAnim
+                    target: blockCard
+                    property: "y"
+                    duration: root.settleMs
+                    easing.type: Easing.OutCubic
+                }
 
-                Text {
-                    anchors.centerIn: parent
-                    text: String(blockCard.order)
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    font.weight: Font.Bold
-                    color: Theme.textPrimary
+                SequentialAnimation {
+                    id: grabScaleAnim
+                    NumberAnimation {
+                        target: blockCard
+                        property: "scale"
+                        to: root.scalePress
+                        duration: root.grabDipMs
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: blockCard
+                        property: "scale"
+                        to: root.grabScale
+                        duration: root.scaleInMs - root.grabDipMs
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                NumberAnimation {
+                    id: releaseScaleAnim
+                    target: blockCard
+                    property: "scale"
+                    to: 1.0
+                    duration: root.scaleOutMs
+                    easing.type: Easing.OutCubic
+                }
+
+                Component.onCompleted: blockListView.onCardCreated(blockCard)
+                onHeightChanged: blockListView.requestReflow()
+
+                HoverHandler {
+                    onHoveredChanged: {
+                        if (blockListView.reordering)
+                            return
+                        if (hovered)
+                            MainWindow.setHoveredBlock(blockCard.blockId)
+                        else if (MainWindow.hoveredBlockId === blockCard.blockId)
+                            MainWindow.setHoveredBlock(-1)
+                    }
+                }
+
+                Component.onDestruction: {
+                    if (MainWindow.hoveredBlockId === blockCard.blockId)
+                        MainWindow.setHoveredBlock(-1)
                 }
 
                 MouseArea {
-                    id: dragMouse
+                    id: cardMouse
                     anchors.fill: parent
-                    enabled: MainWindow.selectedBlockCount >= 2
-                             && MainWindow.selectedBlockCount < blockListView.count
-                    acceptedButtons: Qt.LeftButton
-                    cursorShape: blockListView.reordering
-                                 ? Qt.ClosedHandCursor
-                                 : Qt.SizeAllCursor
-
-                    function rowAt(mouse) {
-                        var p = dragMouse.mapToItem(blockListView, mouse.x, mouse.y)
-                        return blockListView.indexAt(
-                            p.x, p.y + blockListView.contentY
-                        )
+                    hoverEnabled: true
+                    enabled: !blockListView.reordering
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: function(mouse) {
+                        if (mouse.button !== Qt.LeftButton)
+                            return
+                        var ctrl = (mouse.modifiers & Qt.ControlModifier) !== 0
+                        var shift = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                        if (shift)
+                            MainWindow.selectBlockRange(blockCard.blockId, ctrl)
+                        else
+                            MainWindow.clickBlock(blockCard.blockId, ctrl)
                     }
-
                     onPressed: function(mouse) {
+                        if (mouse.button !== Qt.RightButton)
+                            return
+                        var win = blockCard.Window.window
+                        if (!win) {
+                            mouse.accepted = true
+                            return
+                        }
+                        var p = blockCard.mapToItem(win.contentItem, mouse.x, mouse.y)
+                        MainWindow.requestContextMenuAt(p.x, p.y)
                         mouse.accepted = true
-                        blockListView.reordering = true
-                        blockListView.dropRow = blockCard.index
                     }
-                    onPositionChanged: function(mouse) {
-                        if (!blockListView.reordering)
-                            return
-                        var idx = rowAt(mouse)
-                        if (idx >= 0)
-                            blockListView.dropRow = idx
-                        var p = dragMouse.mapToItem(
-                            blockListView, mouse.x, mouse.y
+                }
+
+                Rectangle {
+                    visible: blockCard.selected
+                    z: 2
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 4
+                    radius: 1
+                    color: Theme.accent
+                }
+
+                Item {
+                    id: dragArea
+                    objectName: "blockDragArea"
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.space1
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 22
+                    height: 26
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: String(blockCard.order)
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeBody
+                        font.weight: Font.Bold
+                        color: Theme.textPrimary
+                    }
+
+                    MouseArea {
+                        id: dragMouse
+                        anchors.fill: parent
+                        enabled: blockListView.count >= 2 && !blockListView.settling
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: blockListView.reordering
+                                     ? Qt.ClosedHandCursor
+                                     : Qt.SizeAllCursor
+
+                        onPressed: function(mouse) {
+                            mouse.accepted = true
+                            blockListView.dragPointerPressed(blockCard, dragMouse, mouse)
+                        }
+                        onPositionChanged: function(mouse) {
+                            blockListView.dragPointerMoved(dragMouse, mouse)
+                        }
+                        onReleased: function(mouse) {
+                            blockListView.dragPointerReleased()
+                        }
+                        onCanceled: blockListView.cancelDrag()
+                    }
+                }
+
+                Column {
+                    id: cardColumn
+                    anchors.left: parent.left
+                    anchors.leftMargin: 28
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.space1
+                    anchors.top: parent.top
+                    anchors.topMargin: Theme.spaceHalf
+                    height: childrenRect.height
+                    spacing: Theme.space1
+
+                    TextArea {
+                        id: sourceArea
+                        objectName: "sourceTextEditor"
+                        property int blockId: blockCard.blockId
+                        visible: root.showSource
+                        width: cardColumn.width
+                        height: implicitHeight
+                        implicitHeight: Math.max(
+                            Theme.space10 + Theme.space1,
+                            contentHeight + topPadding + bottomPadding
                         )
-                        if (p.y < Theme.space8)
-                            blockListView.contentY = Math.max(
-                                0, blockListView.contentY - Theme.space4
-                            )
-                        else if (p.y > blockListView.height - Theme.space8)
-                            blockListView.contentY += Theme.space4
+                        text: blockCard.sourceText
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        persistentSelection: false
+                        clip: true
+                        hoverEnabled: true
+                        leftPadding: Theme.space1
+                        rightPadding: Theme.space1
+                        topPadding: Theme.spaceHalf
+                        bottomPadding: Theme.spaceHalf
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeBody
+                        color: Theme.withAlpha(Theme.textPrimary, 0.8)
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.inverseText
+                        background: Rectangle {
+                            objectName: "sourceEditorBackground"
+                            radius: Theme.radiusSm
+                            color: sourceArea.activeFocus
+                                   ? Theme.bgCard : Theme.withAlpha(Theme.bgInput, 0.5)
+                            border.width: 1
+                            border.color: sourceArea.activeFocus
+                                          ? Theme.accent : Theme.border
+                            readonly property int outlineWidth: border.width
+                            readonly property color outlineColor: border.color
+                        }
+                        onActiveFocusChanged: {
+                            if (activeFocus) {
+                                root.sourceEditor = sourceArea
+                                root.lastFocusedTarget = "source"
+                                MainWindow.clickBlock(blockCard.blockId, false)
+                                MainWindow.beginTextEdit(blockCard.blockId, 0)
+                                MainWindow.requestBlockVisible(blockCard.blockId)
+                                root.captureSelection(sourceArea)
+                                root.syncSoftKeyboardFor("source")
+                            } else {
+                                MainWindow.endTextEdit(blockCard.blockId, 0)
+                            }
+                        }
+                        Keys.onPressed: function(event) {
+                            if (MainWindow.handlePanelEditorNavigationKey(
+                                    event.key, event.modifiers)) {
+                                event.accepted = true
+                            }
+                        }
+                        TapHandler {
+                            onTapped: {
+                                root.sourceEditor = sourceArea
+                                root.lastFocusedTarget = "source"
+                                root.captureSelection(sourceArea)
+                                root.syncSoftKeyboardFor("source")
+                            }
+                        }
+                        // Swallow the press so TextArea never shows Qt's
+                        // default menu; the text-editing menu opens instead.
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onPressed: function(mouse) {
+                                mouse.accepted = true
+                                var win = blockCard.Window.window
+                                if (!win)
+                                    return
+                                var p = sourceArea.mapToItem(
+                                    win.contentItem, mouse.x, mouse.y)
+                                textEditContextMenu.openAt(sourceArea, win.contentItem, p.x, p.y)
+                            }
+                        }
+                        onCursorPositionChanged: if (activeFocus) root.captureSelection(sourceArea)
+                        onSelectionStartChanged: if (activeFocus) root.captureSelection(sourceArea)
+                        onSelectionEndChanged: if (activeFocus) root.captureSelection(sourceArea)
+                        onSelectedTextChanged: if (activeFocus) root.captureSelection(sourceArea)
+                        onTextChanged: {
+                            if (text !== blockCard.sourceText) {
+                                var nextText = text
+                                if (root.symbolConvertEnabled && sourceArea.activeFocus)
+                                    nextText = root.convertSymbols(nextText)
+                                MainWindow.setTextEditValue(
+                                    blockCard.blockId, 0, nextText
+                                )
+                            }
+                        }
                     }
-                    onReleased: function(mouse) {
-                        if (!blockListView.reordering)
-                            return
-                        var target = blockListView.dropRow
-                        blockListView.reordering = false
-                        blockListView.dropRow = -1
-                        if (target >= 0)
-                            MainWindow.reorderSelectedBlocksBefore(target)
+
+                    TextArea {
+                        id: translationArea
+                        objectName: "translationTextEditor"
+                        property int blockId: blockCard.blockId
+                        visible: root.showTranslation
+                        width: cardColumn.width
+                        height: implicitHeight
+                        implicitHeight: Math.max(
+                            Theme.space10 + Theme.space1,
+                            contentHeight + topPadding + bottomPadding
+                        )
+                        text: blockCard.translationText
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        persistentSelection: false
+                        clip: true
+                        hoverEnabled: true
+                        leftPadding: Theme.space1
+                        rightPadding: Theme.space1
+                        topPadding: Theme.spaceHalf
+                        bottomPadding: Theme.spaceHalf
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeBody
+                        color: Theme.textPrimary
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.inverseText
+                        background: Rectangle {
+                            objectName: "translationEditorBackground"
+                            radius: Theme.radiusSm
+                            color: translationArea.activeFocus
+                                   ? Theme.bgCard : Theme.bgInput
+                            border.width: 1
+                            border.color: translationArea.activeFocus
+                                          ? Theme.accent
+                                          : Theme.withAlpha(Theme.accent, 0.55)
+                            readonly property int outlineWidth: border.width
+                            readonly property color outlineColor: border.color
+                        }
+                        onActiveFocusChanged: {
+                            if (activeFocus) {
+                                root.translationEditor = translationArea
+                                root.lastFocusedTarget = "translation"
+                                MainWindow.clickBlock(blockCard.blockId, false)
+                                MainWindow.beginTextEdit(blockCard.blockId, 1)
+                                MainWindow.requestBlockVisible(blockCard.blockId)
+                                root.captureSelection(translationArea)
+                                root.syncSoftKeyboardFor("translation")
+                            } else {
+                                MainWindow.endTextEdit(blockCard.blockId, 1)
+                            }
+                        }
+                        Keys.onPressed: function(event) {
+                            if (MainWindow.handlePanelEditorNavigationKey(
+                                    event.key, event.modifiers)) {
+                                event.accepted = true
+                            }
+                        }
+                        TapHandler {
+                            onTapped: {
+                                root.translationEditor = translationArea
+                                root.lastFocusedTarget = "translation"
+                                root.captureSelection(translationArea)
+                                root.syncSoftKeyboardFor("translation")
+                            }
+                        }
+                        // Swallow the press so TextArea never shows Qt's
+                        // default menu; the text-editing menu opens instead.
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onPressed: function(mouse) {
+                                mouse.accepted = true
+                                var win = blockCard.Window.window
+                                if (!win)
+                                    return
+                                var p = translationArea.mapToItem(
+                                    win.contentItem, mouse.x, mouse.y)
+                                textEditContextMenu.openAt(translationArea, win.contentItem, p.x, p.y)
+                            }
+                        }
+                        onCursorPositionChanged: if (activeFocus) root.captureSelection(translationArea)
+                        onSelectionStartChanged: if (activeFocus) root.captureSelection(translationArea)
+                        onSelectionEndChanged: if (activeFocus) root.captureSelection(translationArea)
+                        onSelectedTextChanged: if (activeFocus) root.captureSelection(translationArea)
+                        onTextChanged: {
+                            if (text !== blockCard.translationText) {
+                                var nextText = text
+                                if (root.symbolConvertEnabled && translationArea.activeFocus)
+                                    nextText = root.convertSymbols(nextText)
+                                MainWindow.setTextEditValue(
+                                    blockCard.blockId, 1, nextText
+                                )
+                            }
+                        }
                     }
-                    onCanceled: {
-                        blockListView.reordering = false
-                        blockListView.dropRow = -1
+
+                    Rectangle {
+                        id: sentenceCard
+                        objectName: "sentenceTranslateCard"
+                        visible: blockCard.sentenceCardVisible
+                        width: cardColumn.width
+                        height: visible ? sentenceInner.implicitHeight + Theme.space2 : 0
+                        radius: Theme.radiusSm
+                        color: Theme.bgCard
+                        border.width: 1
+                        border.color: Theme.withAlpha(Theme.accent, 0.55)
+
+                        Column {
+                            id: sentenceInner
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.leftMargin: Theme.space1
+                            anchors.rightMargin: Theme.space1
+                            anchors.topMargin: Theme.space1
+                            spacing: Theme.spaceHalf
+
+                            Item {
+                                width: sentenceInner.width
+                                height: Theme.controlHeightSm
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.right: sentenceHeaderButtons.left
+                                    anchors.rightMargin: Theme.space1
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTranslate("ReviewTranslate", "Translate Sentence")
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    font.weight: Font.DemiBold
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideRight
+                                }
+
+                                Row {
+                                    id: sentenceHeaderButtons
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.spaceHalf
+
+                                    TextActionButton {
+                                        objectName: "sentenceTranslateRetry"
+                                        label: qsTranslate("ReviewTranslate", "Retry")
+                                        available: !MainWindow.sentenceTranslateBusy
+                                        onClicked: MainWindow.retryTranslateSentence()
+                                    }
+                                    TextActionButton {
+                                        objectName: "sentenceTranslateClose"
+                                        label: qsTranslate("ReviewTranslate", "Close")
+                                        onClicked: MainWindow.closeSentenceTranslate()
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: MainWindow.sentenceTranslateBusy
+                                width: sentenceInner.width
+                                text: qsTranslate("ReviewTranslate", "Generating candidates…")
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: Theme.textSecondary
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                visible: !MainWindow.sentenceTranslateBusy
+                                         && String(MainWindow.sentenceTranslateError || "").length > 0
+                                width: sentenceInner.width
+                                text: String(MainWindow.sentenceTranslateError || "")
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSmall
+                                color: Theme.danger
+                                wrapMode: Text.Wrap
+                            }
+
+                            Repeater {
+                                model: MainWindow.sentenceTranslateCandidates
+
+                                delegate: Rectangle {
+                                    id: sentenceCandidate
+                                    required property var modelData
+                                    required property int index
+                                    width: sentenceInner.width
+                                    height: sentenceCandidateInner.implicitHeight + Theme.space1
+                                    radius: Theme.radiusSm
+                                    color: sentenceCandidateMouse.containsMouse
+                                           ? Theme.accentSelected : Theme.bgRecessed
+                                    border.width: 1
+                                    border.color: Theme.border
+
+                                    Column {
+                                        id: sentenceCandidateInner
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.leftMargin: Theme.space1
+                                        anchors.rightMargin: Theme.space1
+                                        anchors.topMargin: Theme.spaceHalf
+                                        spacing: Theme.spaceHalf
+
+                                        Text {
+                                            width: sentenceCandidateInner.width
+                                            text: String(sentenceCandidate.modelData.text || "")
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeBody
+                                            color: Theme.textPrimary
+                                            wrapMode: Text.Wrap
+                                        }
+                                        Text {
+                                            visible: String(sentenceCandidate.modelData.reason || "").length > 0
+                                            width: sentenceCandidateInner.width
+                                            text: String(sentenceCandidate.modelData.reason || "")
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: Theme.textSecondary
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: sentenceCandidateMouse
+                                        objectName: "sentenceCandidate_" + sentenceCandidate.index
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: MainWindow.applySentenceCandidate(sentenceCandidate.index)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+            }
 
-            Item {
-                id: cardColumn
-                anchors.left: parent.left
-                anchors.leftMargin: 28
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.space1
-                anchors.top: parent.top
-                anchors.topMargin: Theme.spaceHalf
-                height: blockCard.editorStackHeight
+            Rectangle {
+                id: dragDim
+                visible: blockListView.reordering
+                x: 0
+                y: 0
+                width: contentRoot.width
+                height: contentRoot.height
+                color: Qt.rgba(0, 0, 0, root.dragDimAlpha)
+                z: 50
+            }
 
-                TextArea {
-                    id: sourceArea
-                    objectName: "sourceTextEditor"
-                    property int blockId: blockCard.blockId
-                    visible: root.showSource
-                    x: 0
-                    y: 0
-                    width: cardColumn.width
-                    height: implicitHeight
-                    implicitHeight: Math.max(
-                        Theme.space10 + Theme.space1,
-                        contentHeight + topPadding + bottomPadding
-                    )
-                    text: blockCard.sourceText
-                    wrapMode: TextEdit.Wrap
-                    selectByMouse: true
-                    persistentSelection: false
-                    clip: true
-                    hoverEnabled: true
-                    leftPadding: Theme.space1
-                    rightPadding: Theme.space1
-                    topPadding: Theme.spaceHalf
-                    bottomPadding: Theme.spaceHalf
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeBody
-                    color: Theme.withAlpha(Theme.textPrimary, 0.8)
-                    selectionColor: Theme.accent
-                    selectedTextColor: Theme.inverseText
-                    background: Rectangle {
-                        objectName: "sourceEditorBackground"
-                        radius: Theme.radiusSm
-                        color: sourceArea.activeFocus
-                               ? Theme.bgCard : Theme.withAlpha(Theme.bgInput, 0.5)
-                        border.width: 1
-                        border.color: sourceArea.activeFocus
-                                      ? Theme.accent : Theme.border
-                        readonly property int outlineWidth: border.width
-                        readonly property color outlineColor: border.color
-                    }
-                    onActiveFocusChanged: {
-                        if (activeFocus) {
-                            root.sourceEditor = sourceArea
-                            root.lastFocusedTarget = "source"
-                            MainWindow.clickBlock(blockCard.blockId, false)
-                            MainWindow.beginTextEdit(blockCard.blockId, 0)
-                            MainWindow.requestBlockVisible(blockCard.blockId)
-                            root.captureSelection(sourceArea)
-                            root.syncSoftKeyboardFor("source")
-                        } else {
-                            MainWindow.endTextEdit(blockCard.blockId, 0)
-                        }
-                    }
-                    Keys.onPressed: function(event) {
-                        if (MainWindow.handlePanelEditorNavigationKey(
-                                event.key, event.modifiers)) {
-                            event.accepted = true
-                        }
-                    }
-                    TapHandler {
-                        onTapped: {
-                            root.sourceEditor = sourceArea
-                            root.lastFocusedTarget = "source"
-                            root.captureSelection(sourceArea)
-                            root.syncSoftKeyboardFor("source")
-                        }
-                    }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: function(eventPoint) {
-                            var win = blockCard.Window.window
-                            if (!win)
-                                return
-                            var p = sourceArea.mapToItem(
-                                win.contentItem,
-                                eventPoint.position.x,
-                                eventPoint.position.y
-                            )
-                            MainWindow.requestContextMenuAt(p.x, p.y)
-                        }
-                    }
-                    onCursorPositionChanged: if (activeFocus) root.captureSelection(sourceArea)
-                    onSelectionStartChanged: if (activeFocus) root.captureSelection(sourceArea)
-                    onSelectionEndChanged: if (activeFocus) root.captureSelection(sourceArea)
-                    onSelectedTextChanged: if (activeFocus) root.captureSelection(sourceArea)
-                    onTextChanged: {
-                        if (text !== blockCard.sourceText) {
-                            var nextText = text
-                            if (root.symbolConvertEnabled && sourceArea.activeFocus)
-                                nextText = root.convertSymbols(nextText)
-                            MainWindow.setTextEditValue(
-                                blockCard.blockId, 0, nextText
-                            )
-                        }
-                    }
+            Canvas {
+                id: dragGapFrame
+                objectName: "blockDropIndicator"
+                visible: blockListView.reordering
+                x: 0
+                y: 0
+                width: 0
+                height: 0
+                z: 51
+
+                NumberAnimation {
+                    id: gapYAnim
+                    target: dragGapFrame
+                    property: "y"
+                    duration: root.settleMs
+                    easing.type: Easing.OutCubic
                 }
 
-                TextArea {
-                    id: translationArea
-                    objectName: "translationTextEditor"
-                    property int blockId: blockCard.blockId
-                    visible: root.showTranslation
-                    x: 0
-                    y: root.showSource ? sourceArea.height + Theme.space1 : 0
-                    width: cardColumn.width
-                    height: implicitHeight
-                    implicitHeight: Math.max(
-                        Theme.space10 + Theme.space1,
-                        contentHeight + topPadding + bottomPadding
-                    )
-                    text: blockCard.translationText
-                    wrapMode: TextEdit.Wrap
-                    selectByMouse: true
-                    persistentSelection: false
-                    clip: true
-                    hoverEnabled: true
-                    leftPadding: Theme.space1
-                    rightPadding: Theme.space1
-                    topPadding: Theme.spaceHalf
-                    bottomPadding: Theme.spaceHalf
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeBody
-                    color: Theme.textPrimary
-                    selectionColor: Theme.accent
-                    selectedTextColor: Theme.inverseText
-                    background: Rectangle {
-                        objectName: "translationEditorBackground"
-                        radius: Theme.radiusSm
-                        color: translationArea.activeFocus
-                               ? Theme.bgCard : Theme.bgInput
-                        border.width: 1
-                        border.color: translationArea.activeFocus
-                                      ? Theme.accent
-                                      : Theme.withAlpha(Theme.accent, 0.55)
-                        readonly property int outlineWidth: border.width
-                        readonly property color outlineColor: border.color
+                function moveToY(targetY, animate, duration) {
+                    if (Math.abs(dragGapFrame.y - targetY) < 0.01)
+                        return
+                    if (!animate || !Theme.animationEnabled) {
+                        gapYAnim.stop()
+                        dragGapFrame.y = targetY
+                        return
                     }
-                    onActiveFocusChanged: {
-                        if (activeFocus) {
-                            root.translationEditor = translationArea
-                            root.lastFocusedTarget = "translation"
-                            MainWindow.clickBlock(blockCard.blockId, false)
-                            MainWindow.beginTextEdit(blockCard.blockId, 1)
-                            MainWindow.requestBlockVisible(blockCard.blockId)
-                            root.captureSelection(translationArea)
-                            root.syncSoftKeyboardFor("translation")
-                        } else {
-                            MainWindow.endTextEdit(blockCard.blockId, 1)
-                        }
-                    }
-                    Keys.onPressed: function(event) {
-                        if (MainWindow.handlePanelEditorNavigationKey(
-                                event.key, event.modifiers)) {
-                            event.accepted = true
-                        }
-                    }
-                    TapHandler {
-                        onTapped: {
-                            root.translationEditor = translationArea
-                            root.lastFocusedTarget = "translation"
-                            root.captureSelection(translationArea)
-                            root.syncSoftKeyboardFor("translation")
-                        }
-                    }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: function(eventPoint) {
-                            var win = blockCard.Window.window
-                            if (!win)
-                                return
-                            var p = translationArea.mapToItem(
-                                win.contentItem,
-                                eventPoint.position.x,
-                                eventPoint.position.y
-                            )
-                            MainWindow.requestContextMenuAt(p.x, p.y)
-                        }
-                    }
-                    onCursorPositionChanged: if (activeFocus) root.captureSelection(translationArea)
-                    onSelectionStartChanged: if (activeFocus) root.captureSelection(translationArea)
-                    onSelectionEndChanged: if (activeFocus) root.captureSelection(translationArea)
-                    onSelectedTextChanged: if (activeFocus) root.captureSelection(translationArea)
-                    onTextChanged: {
-                        if (text !== blockCard.translationText) {
-                            var nextText = text
-                            if (root.symbolConvertEnabled && translationArea.activeFocus)
-                                nextText = root.convertSymbols(nextText)
-                            MainWindow.setTextEditValue(
-                                blockCard.blockId, 1, nextText
-                            )
-                        }
-                    }
+                    gapYAnim.stop()
+                    gapYAnim.duration = (duration === undefined || duration === null)
+                        ? root.settleMs : duration
+                    gapYAnim.to = targetY
+                    gapYAnim.restart()
+                }
+
+                onWidthChanged: dragGapFrame.requestPaint()
+                onHeightChanged: dragGapFrame.requestPaint()
+                onVisibleChanged: {
+                    if (visible)
+                        dragGapFrame.requestPaint()
+                }
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (width <= 0 || height <= 0)
+                        return
+                    const accent = Theme.accent
+                    const r = Math.round(accent.r * 255)
+                    const g = Math.round(accent.g * 255)
+                    const b = Math.round(accent.b * 255)
+                    const penWidth = 3
+                    const inset = Math.floor(penWidth / 2) + 1
+                    const rx = inset
+                    const ry = inset
+                    const rw = width - 2 * inset
+                    const rh = height - 2 * inset
+                    const radius = 6
+                    if (rw <= 0 || rh <= 0)
+                        return
+                    ctx.beginPath()
+                    ctx.moveTo(rx + radius, ry)
+                    ctx.lineTo(rx + rw - radius, ry)
+                    ctx.arcTo(rx + rw, ry, rx + rw, ry + radius, radius)
+                    ctx.lineTo(rx + rw, ry + rh - radius)
+                    ctx.arcTo(rx + rw, ry + rh, rx + rw - radius, ry + rh, radius)
+                    ctx.lineTo(rx + radius, ry + rh)
+                    ctx.arcTo(rx, ry + rh, rx, ry + rh - radius, radius)
+                    ctx.lineTo(rx, ry + radius)
+                    ctx.arcTo(rx, ry, rx + radius, ry, radius)
+                    ctx.closePath()
+                    ctx.fillStyle = "rgba(" + r + "," + g + "," + b + ",0.18)"
+                    ctx.fill()
+                    ctx.setLineDash([9, 5.4])
+                    ctx.lineWidth = penWidth
+                    ctx.strokeStyle = "rgb(" + r + "," + g + "," + b + ")"
+                    ctx.stroke()
                 }
             }
         }
@@ -814,6 +1712,20 @@ Item {
         wrapMode: Text.Wrap
     }
 
+    Shortcut {
+        sequence: "Escape"
+        enabled: blockListView.reordering
+        onActivated: blockListView.cancelDrag()
+    }
+
+    Connections {
+        target: root.Window.window
+        function onActiveChanged() {
+            if (!active && blockListView.reordering)
+                blockListView.cancelDrag()
+        }
+    }
+
     Timer {
         id: focusRetryTimer
         interval: 16
@@ -828,10 +1740,11 @@ Item {
             if (MainWindow.selectedBlockCount === 1) {
                 var row = MainWindow.currentBlockRow(MainWindow.singleSelectedBlockId)
                 if (row >= 0)
-                    blockListView.positionViewAtIndex(row, ListView.Contain)
+                    blockListView.ensureRowVisible(row)
             }
         }
         function onCurrentPageIndexChanged() {
+            blockListView.cancelDrag()
             root.resetStoredSelection()
             blockListView.contentY = 0
         }
@@ -857,7 +1770,7 @@ Item {
         if (MainWindow.selectedBlockCount === 1) {
             var row = MainWindow.currentBlockRow(MainWindow.singleSelectedBlockId)
             if (row >= 0)
-                blockListView.positionViewAtIndex(row, ListView.Contain)
+                blockListView.ensureRowVisible(row)
         }
     }
 }

@@ -30,12 +30,15 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import Counter, OrderedDict
-from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace as dataclass_replace
+from collections import OrderedDict
+from dataclasses import asdict, dataclass, field
+from dataclasses import fields as dataclass_fields
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import (
+    Property,
     QAbstractListModel,
     QBuffer,
     QCoreApplication,
@@ -43,7 +46,6 @@ from PySide6.QtCore import (
     QIODevice,
     QModelIndex,
     QObject,
-    Property,
     QPointF,
     QProcess,
     QRectF,
@@ -78,7 +80,6 @@ from utils.config import (
     text_styles,
 )
 from utils.fontformat import (
-    FontFormat,
     TEXT_TRANSFORM_GLYPH_SLANT_MAX,
     TEXT_TRANSFORM_GLYPH_SLANT_MIN,
     TEXT_TRANSFORM_PROJECTIVE_ROTATION_XY_MAX,
@@ -88,6 +89,7 @@ from utils.fontformat import (
     TEXT_TRANSFORM_SCALE_MAX,
     TEXT_TRANSFORM_SCALE_MIN,
     TEXT_TRANSFORM_TYPES,
+    FontFormat,
     TextTransform,
     TextTransformStack,
     VerticalAlignment,
@@ -110,12 +112,15 @@ from utils.text_effects import (
 )
 
 from . import bubble_edit_geometry as bubble_geom
-from .config_persistence import (
-    flush_config_save,
-    save_config_now,
-    schedule_config_save,
+from . import context_menu_intent
+from . import (
+    color_picker_support,
+    global_styles_qml,
+    project_styles_qml,
+    region_redetect_logic,
+    workbench_ops,
 )
-from . import global_styles_qml, project_styles_qml, region_redetect_logic, workbench_ops
+from . import review_translate as review_translate_core
 from .batch_versions import BatchVersionStore as QmlBatchVersionStore
 from .block_format_bubble import (
     BubbleShape,
@@ -131,23 +136,30 @@ from .block_format_effects import (
     filter_definitions,
     move_effect,
     new_effect,
-    parse_color as parse_effect_color,
     with_effect_param,
 )
+from .block_format_effects import (
+    parse_color as parse_effect_color,
+)
 from .block_text_renderer import (
-    block_effect_padding,
     block_edit_layout,
     block_edit_plain_text,
+    block_effect_padding,
     measure_block_render_metrics,
     paint_block_text_image,
 )
-from .rich_text_edit import rich_text_for_plain_edit
+from .config_persistence import (
+    flush_config_save,
+    save_config_now,
+    schedule_config_save,
+)
 from .inpaint_bridge import InpaintBridge
 from .pipeline_bridge import PipelineBridge, PipelineJob
 from .project_styles_mixin import ProjectStylesMixin
 from .region_redetect_bridge import RegionRedetectBridge
+from .review_translate_bridge import ReviewTranslateBridge
 from .rich_text_edit import (
-    plain_text_from_html,
+    rich_text_for_plain_edit,
     update_rich_text_for_edit,
 )
 from .settings_shortcuts import _DEFAULT_SHORTCUTS, default_keys_for
@@ -244,7 +256,8 @@ _CONTEXT_MENU_DEFAULT_ORDER = [
     "---",
     "align", "merge", "behavior",
     "---",
-    "translate", "ocr", "ocr_translate", "ocr_translate_inpaint", "inpaint",
+    "translate_sentence", "translate_page", "ocr", "ocr_translate",
+    "ocr_translate_inpaint", "inpaint",
 ]
 _CONTEXT_MENU_IDS = frozenset(
     cmd for cmd in _CONTEXT_MENU_DEFAULT_ORDER if cmd != "---"
@@ -1862,6 +1875,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     stylePresetsChanged = Signal()
     shortcutsChanged = Signal()
     bubbleEditChanged = Signal()
+    reviewTranslateChanged = Signal()
 
     def __init__(
         self,
@@ -1972,6 +1986,14 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._block_task_bridge.logMessage.connect(self._on_block_task_log)
         self._pending_block_task: dict | None = None
         self._block_task_serial = 0
+        self._review_translate_bridge = ReviewTranslateBridge(self)
+        self._review_translate_bridge.batch.connect(self._on_review_translate_batch)
+        self._review_translate_bridge.finished.connect(self._on_review_translate_finished)
+        self._review_translate_bridge.logMessage.connect(self._on_review_translate_log)
+        self._pending_review_translate: dict | None = None
+        self._review_translate_serial = 0
+        self._sentence_translate: dict | None = None
+        self._page_translate: dict | None = None
         self._page_list_visible = False
         self._search_panel_visible = False
         self._overflow_mode = bool(getattr(pcfg, "overflow_mode", False))
@@ -2345,8 +2367,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
             "merge",
         ):
             return len(self._selected) >= 2
+        if cmd_id == "translate_sentence":
+            return bool(self.translateSentenceEnabled)
+        if cmd_id == "translate_page":
+            return bool(self.translatePageEnabled)
         if cmd_id in (
-            "translate",
             "ocr",
             "ocr_translate",
             "ocr_translate_inpaint",
@@ -2411,8 +2436,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if cmd_id == "merge":
             self.mergeSelectedBlocks()
             return True
+        if cmd_id == "translate_sentence":
+            return self.startTranslateSentence()
+        if cmd_id == "translate_page":
+            return self.startTranslatePage()
         block_modes = {
-            "translate": -1,
             "ocr": 0,
             "ocr_translate": 1,
             "ocr_translate_inpaint": 2,
@@ -2429,7 +2457,16 @@ class MainWindowController(ProjectStylesMixin, QObject):
         """Keep the user's saved order and insert new default commands."""
         if not saved:
             return list(_CONTEXT_MENU_DEFAULT_ORDER)
-        merged = list(saved)
+        merged = [
+            "translate_sentence" if cmd == "translate" else cmd
+            for cmd in saved
+        ]
+        deduped: list[str] = []
+        for cmd in merged:
+            if cmd == "translate_sentence" and cmd in deduped:
+                continue
+            deduped.append(cmd)
+        merged = deduped
         known = {cmd for cmd in merged if cmd != "---"}
         predecessor: dict[str, str | None] = {}
         previous: str | None = None
@@ -2446,7 +2483,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
                 pos = merged.index(pred) + 1
             else:
                 try:
-                    pos = merged.index("translate")
+                    pos = merged.index("translate_sentence") + 1
                 except ValueError:
                     pos = len(merged)
             merged.insert(pos, cmd)
@@ -2484,6 +2521,24 @@ class MainWindowController(ProjectStylesMixin, QObject):
             return bool(getattr(pcfg, "snap_alignment", True))
         return False
 
+    @Slot("QVariantList", result=str)
+    def contextMenuDefaultGroup(self, available_groups: list) -> str:
+        selected = self._selected_blocks()
+        context = context_menu_intent.ContextMenuContext(
+            selected_count=len(selected),
+            selected_has_source=any(
+                _source_text_from_lines(blk.source_lines).strip()
+                for blk in selected
+            ),
+            selected_has_translation=any(
+                str(getattr(blk, "translation", "") or "").strip()
+                for blk in selected
+            ),
+        )
+        return context_menu_intent.choose_default_group(
+            context, [str(key) for key in available_groups]
+        )
+
     @Slot(str, result=bool)
     def runContextMenuCommand(self, cmd_id: str) -> bool:
         cmd_id = str(cmd_id or "")
@@ -2508,8 +2563,11 @@ class MainWindowController(ProjectStylesMixin, QObject):
         }
         if cmd_id in align_ops:
             return self._align_selected_blocks(align_ops[cmd_id])
+        if cmd_id == "translate_sentence":
+            return self.startTranslateSentence()
+        if cmd_id == "translate_page":
+            return self.startTranslatePage()
         block_modes = {
-            "translate": -1,
             "ocr": 0,
             "ocr_translate": 1,
             "ocr_translate_inpaint": 2,
@@ -2518,6 +2576,823 @@ class MainWindowController(ProjectStylesMixin, QObject):
         if cmd_id in block_modes:
             return self._start_block_task(block_modes[cmd_id])
         return self._execute_context_command(cmd_id)
+
+    # ── review-time translation: Translate Sentence / Page ───
+
+    def setReviewTranslateBridge(self, bridge: QObject | None) -> None:
+        """Replace the review translation bridge (tests/demo)."""
+        old_bridge = getattr(self, "_review_translate_bridge", None)
+        if old_bridge is not None:
+            for signal_name, slot in (
+                ("batch", self._on_review_translate_batch),
+                ("finished", self._on_review_translate_finished),
+                ("logMessage", self._on_review_translate_log),
+            ):
+                try:
+                    getattr(old_bridge, signal_name).disconnect(slot)
+                except Exception:
+                    pass
+        if bridge is None:
+            bridge = ReviewTranslateBridge(self)
+        self._review_translate_bridge = bridge
+        bridge.batch.connect(self._on_review_translate_batch)
+        bridge.finished.connect(self._on_review_translate_finished)
+        bridge.logMessage.connect(self._on_review_translate_log)
+
+    def _review_block_entry(self, order: int, blk: BlockRecord) -> dict:
+        source = _source_text_from_lines(blk.source_lines)
+        return {
+            "id": int(blk.bid),
+            "order": int(order),
+            "source": source,
+            "translation": str(blk.translation or ""),
+            "vertical": bool(blk.vertical),
+            "rich_text": str(blk.rich_text or ""),
+        }
+
+    @staticmethod
+    def _review_block_snapshot(entry: dict) -> dict:
+        return {
+            "source": str(entry.get("source") or ""),
+            "translation": str(entry.get("translation") or ""),
+            "rich_text": str(entry.get("rich_text") or ""),
+        }
+
+    def _review_block_matches_snapshot(self, blk: BlockRecord | None, snapshot: dict) -> bool:
+        if blk is None or not isinstance(snapshot, dict):
+            return False
+        return (
+            _source_text_from_lines(blk.source_lines)
+            == str(snapshot.get("source") or "")
+            and str(blk.translation or "") == str(snapshot.get("translation") or "")
+            and str(blk.rich_text or "") == str(snapshot.get("rich_text") or "")
+        )
+
+    def _review_page_blocks(self) -> list[dict]:
+        if not (0 <= self._page_index < len(self._pages)):
+            return []
+        page = self._pages[self._page_index]
+        return [
+            self._review_block_entry(order, blk)
+            for order, blk in enumerate(page.blocks, 1)
+        ]
+
+    def _review_neighbor_context(self) -> str:
+        if not (0 <= self._page_index < len(self._pages)):
+            return ""
+        parts: list[str] = []
+        for index in (self._page_index - 1, self._page_index + 1):
+            if not (0 <= index < len(self._pages)):
+                continue
+            page = self._pages[index]
+            blocks = [
+                self._review_block_entry(order, blk)
+                for order, blk in enumerate(page.blocks, 1)
+            ]
+            summary = review_translate_core.summarize_neighbor_blocks(
+                page.name, blocks, max_chars=900
+            )
+            if summary:
+                parts.append(summary)
+        return "\n".join(parts)
+
+    def _review_config_snapshot(self) -> dict:
+        try:
+            return json.loads(json_dump_program_config(pcfg))
+        except Exception:
+            return {}
+
+    def _make_review_job(self, mode: str, target_ids: list[int]) -> dict:
+        self._review_translate_serial += 1
+        request_id = self._review_translate_serial
+        page_blocks = self._review_page_blocks()
+        return {
+            "request_id": request_id,
+            "mode": mode,
+            "project_dir": self._directory or "",
+            "page_name": self._current_page_name(),
+            "page_index": self._page_index,
+            "total_pages": len(self._pages),
+            "blocks": page_blocks,
+            "target_ids": [int(item) for item in target_ids],
+            "neighbor_context": self._review_neighbor_context(),
+            "source_lang": str(getattr(pcfg.module, "translate_source", "") or ""),
+            "target_lang": str(getattr(pcfg.module, "translate_target", "") or ""),
+            "ui_language": str(self._display_lang or getattr(pcfg, "display_lang", "") or ""),
+            "config_data": self._review_config_snapshot(),
+        }
+
+    def _pending_review_snapshot(
+        self, mode: str, request_id: int, target_ids: list[int], page_blocks: list[dict]
+    ) -> dict:
+        by_id = {int(entry["id"]): entry for entry in page_blocks}
+        return {
+            "mode": mode,
+            "request_id": request_id,
+            "project_serial": self._project_serial,
+            "page_serial": self._page_serial,
+            "directory": self._directory or "",
+            "page_name": self._current_page_name(),
+            "target_ids": [int(item) for item in target_ids],
+            "snapshots": {
+                int(bid): self._review_block_snapshot(by_id[bid])
+                for bid in target_ids
+                if bid in by_id
+            },
+        }
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def reviewTranslateBusy(self) -> bool:
+        return self._pending_review_translate is not None
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def translateSentenceEnabled(self) -> bool:
+        if self._pending_review_translate is not None or self._page_translate is not None:
+            return False
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        if len(self._selected) != 1:
+            return False
+        blk = self._primary_block()
+        return bool(blk is not None and _source_text_from_lines(blk.source_lines).strip())
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def translatePageEnabled(self) -> bool:
+        if self._pending_review_translate is not None or self._sentence_translate is not None:
+            return False
+        if not (0 <= self._page_index < len(self._pages)):
+            return False
+        return any(
+            _source_text_from_lines(blk.source_lines).strip()
+            for blk in self._pages[self._page_index].blocks
+        )
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def sentenceTranslateVisible(self) -> bool:
+        return self._sentence_translate is not None
+
+    @Property(int, notify=reviewTranslateChanged)
+    def sentenceTranslateBlockId(self) -> int:
+        state = self._sentence_translate
+        return int(state.get("bid", -1)) if state else -1
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def sentenceTranslateBusy(self) -> bool:
+        state = self._sentence_translate
+        return bool(state and state.get("status") == "loading")
+
+    @Property(str, notify=reviewTranslateChanged)
+    def sentenceTranslateError(self) -> str:
+        state = self._sentence_translate
+        return str(state.get("error") or "") if state else ""
+
+    @Property("QVariantList", notify=reviewTranslateChanged)
+    def sentenceTranslateCandidates(self) -> list[dict]:
+        state = self._sentence_translate
+        if not state:
+            return []
+        return copy.deepcopy(list(state.get("candidates") or []))
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def pageTranslateVisible(self) -> bool:
+        return self._page_translate is not None
+
+    @Property(bool, notify=reviewTranslateChanged)
+    def pageTranslateBusy(self) -> bool:
+        pending = self._pending_review_translate
+        state = self._page_translate
+        return bool(state is not None and pending is not None and pending.get("mode") == "page")
+
+    @Property(str, notify=reviewTranslateChanged)
+    def pageTranslatePageName(self) -> str:
+        state = self._page_translate
+        return str(state.get("page_name") or "") if state else ""
+
+    @Property(int, notify=reviewTranslateChanged)
+    def pageTranslatePageNumber(self) -> int:
+        state = self._page_translate
+        return int(state.get("page_index", -1)) + 1 if state else 0
+
+    @Property(str, notify=reviewTranslateChanged)
+    def pageTranslateError(self) -> str:
+        state = self._page_translate
+        return str(state.get("error") or "") if state else ""
+
+    @Property("QVariantList", notify=reviewTranslateChanged)
+    def pageTranslateRows(self) -> list[dict]:
+        state = self._page_translate
+        if not state:
+            return []
+        rows = state.get("rows") or {}
+        ordered = sorted(rows.values(), key=lambda row: int(row.get("order", 0)))
+        return [
+            {
+                "id": int(row["id"]),
+                "order": int(row.get("order", 0)),
+                "source": str(row.get("source") or ""),
+                "current": str(row.get("current") or ""),
+                "vertical": bool(row.get("vertical", False)),
+                "candidates": copy.deepcopy(list(row.get("candidates") or [])),
+                "selected": int(row.get("selected", -1)),
+                "state": str(row.get("state") or "pending"),
+                "error": str(row.get("error") or ""),
+            }
+            for row in ordered
+        ]
+
+    @Property(str, notify=reviewTranslateChanged)
+    def pageTranslateProgressText(self) -> str:
+        state = self._page_translate
+        if not state:
+            return ""
+        rows = list((state.get("rows") or {}).values())
+        total = len(rows)
+        done = sum(1 for row in rows if row.get("state") in ("ready", "error"))
+        return f"{done} / {total}"
+
+    @Property(int, notify=reviewTranslateChanged)
+    def pageTranslatePendingCount(self) -> int:
+        state = self._page_translate
+        if not state:
+            return 0
+        count = 0
+        for row in (state.get("rows") or {}).values():
+            index = int(row.get("selected", -1))
+            candidates = row.get("candidates") or []
+            if 0 <= index < len(candidates):
+                text = str(candidates[index].get("text") or "")
+                if text and text != str(row.get("current") or ""):
+                    count += 1
+        return count
+
+    def _set_review_emit(self) -> None:
+        self.reviewTranslateChanged.emit()
+
+    def _sync_sentence_translate_with_selection(self) -> None:
+        state = self._sentence_translate
+        if state is None:
+            return
+        bid = int(state.get("bid", -1))
+        if len(self._selected) != 1 or bid not in self._selected:
+            self._close_sentence_translate(cancel=True)
+            return
+        blk = self._find_block(bid)
+        if blk is None or _source_text_from_lines(blk.source_lines) != str(state.get("source") or ""):
+            self._close_sentence_translate(cancel=True)
+
+    def _cancel_review_worker(self) -> None:
+        pending = self._pending_review_translate
+        self._pending_review_translate = None
+        if pending is not None:
+            bridge = self._review_translate_bridge
+            try:
+                if bridge.is_running():
+                    bridge.cancel()
+            except Exception:
+                pass
+
+    def _close_sentence_translate(self, cancel: bool = False) -> None:
+        state = self._sentence_translate
+        self._sentence_translate = None
+        if cancel:
+            pending = self._pending_review_translate
+            if pending is not None and pending.get("mode") == "sentence":
+                self._cancel_review_worker()
+        if state is not None:
+            self._set_review_emit()
+
+    def _discard_review_translate_for_navigation(self) -> None:
+        sentence = self._sentence_translate
+        page = self._page_translate
+        self._sentence_translate = None
+        self._page_translate = None
+        if self._pending_review_translate is not None:
+            self._cancel_review_worker()
+        if sentence is not None or page is not None:
+            self._set_review_emit()
+
+    def _review_pending_matches(
+        self, pending: dict, event_request_id, page_name: str | None = None
+    ) -> bool:
+        if event_request_id is not None:
+            try:
+                if int(event_request_id) != int(pending["request_id"]):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        if self._project_serial != int(pending["project_serial"]):
+            return False
+        if self._directory != pending.get("directory"):
+            return False
+        if self._page_serial != int(pending["page_serial"]):
+            return False
+        if self._current_page_name() != pending.get("page_name"):
+            return False
+        if page_name is not None and str(page_name) != pending.get("page_name"):
+            return False
+        return True
+
+    def _review_apply_result_blocks(
+        self, pending: dict, blocks: dict[int, list[dict]]
+    ) -> None:
+        mode = pending.get("mode")
+        if mode == "sentence":
+            state = self._sentence_translate
+            if state is None:
+                return
+            bid = int(state.get("bid", -1))
+            if bid not in pending.get("target_ids", []):
+                return
+            blk = self._find_block(bid)
+            snapshot = (pending.get("snapshots") or {}).get(bid)
+            if not self._review_block_matches_snapshot(blk, snapshot):
+                state["status"] = "error"
+                state["error"] = QCoreApplication.translate("ReviewTranslate", "Content changed; result discarded.")
+                return
+            candidates = blocks.get(bid) or []
+            if candidates:
+                state["candidates"] = copy.deepcopy(candidates)
+                state["status"] = "ready"
+                state["error"] = ""
+            else:
+                state["status"] = "error"
+                state["error"] = QCoreApplication.translate("ReviewTranslate", "No candidates returned.")
+            return
+        state = self._page_translate
+        if state is None:
+            return
+        rows = state.get("rows") or {}
+        for bid, candidates in blocks.items():
+            row = rows.get(str(int(bid)))
+            if row is None:
+                continue
+            blk = self._find_block(int(bid))
+            snapshot = (pending.get("snapshots") or {}).get(int(bid))
+            if state.get("page_name") != self._current_page_name() or not self._review_block_matches_snapshot(blk, snapshot):
+                row["state"] = "error"
+                row["error"] = QCoreApplication.translate("ReviewTranslate", "Content changed; result discarded.")
+                continue
+            if not candidates:
+                row["state"] = "error"
+                row["error"] = QCoreApplication.translate("ReviewTranslate", "No candidates returned.")
+                continue
+            row["candidates"] = copy.deepcopy(candidates)
+            row["selected"] = -1
+            row["state"] = "ready"
+            row["error"] = ""
+
+    def _review_mark_pending_failed(self, pending: dict, message: str) -> None:
+        if pending.get("mode") == "sentence":
+            state = self._sentence_translate
+            if state is not None:
+                state["status"] = "error"
+                state["error"] = str(message or QCoreApplication.translate("ReviewTranslate", "Translation failed."))
+            return
+        state = self._page_translate
+        if state is None:
+            return
+        state["error"] = str(message or "")
+        for row in (state.get("rows") or {}).values():
+            if row.get("state") == "loading":
+                row["state"] = "error"
+                row["error"] = str(message or QCoreApplication.translate("ReviewTranslate", "Translation failed."))
+
+    @Slot(result=bool)
+    def startTranslateSentence(self) -> bool:
+        if not self.translateSentenceEnabled:
+            return False
+        blk = self._primary_block()
+        if blk is None:
+            return False
+        self.commitTextEdit()
+        self._close_sentence_translate(cancel=False)
+        page_blocks = self._review_page_blocks()
+        entry = next(
+            (item for item in page_blocks if int(item["id"]) == int(blk.bid)), None
+        )
+        if entry is None or not str(entry.get("source") or "").strip():
+            return False
+        job = self._make_review_job("sentence", [int(blk.bid)])
+        self._pending_review_translate = self._pending_review_snapshot(
+            "sentence", int(job["request_id"]), [int(blk.bid)], page_blocks
+        )
+        self._sentence_translate = {
+            "bid": int(blk.bid),
+            "page_name": self._current_page_name(),
+            "source": str(entry.get("source") or ""),
+            "current": str(entry.get("translation") or ""),
+            "rich_text": str(entry.get("rich_text") or ""),
+            "candidates": [],
+            "status": "loading",
+            "error": "",
+        }
+        self._set_review_emit()
+        try:
+            started = bool(self._review_translate_bridge.run(job))
+        except Exception:
+            started = False
+        if not started:
+            error = str(
+                getattr(self._review_translate_bridge, "last_error", "")
+                or "Failed to start review translation."
+            )
+            self._pending_review_translate = None
+            state = self._sentence_translate
+            if state is not None:
+                state["status"] = "error"
+                state["error"] = error
+            self._set_review_emit()
+            return False
+        return True
+
+    @Slot(result=bool)
+    def retryTranslateSentence(self) -> bool:
+        state = self._sentence_translate
+        if state is None or self._pending_review_translate is not None:
+            return False
+        bid = int(state.get("bid", -1))
+        if bid not in self._selected or len(self._selected) != 1:
+            self._close_sentence_translate(cancel=False)
+            return False
+        blk = self._find_block(bid)
+        if blk is None:
+            return False
+        self.commitTextEdit()
+        page_blocks = self._review_page_blocks()
+        entry = next((item for item in page_blocks if int(item["id"]) == bid), None)
+        if entry is None or not str(entry.get("source") or "").strip():
+            return False
+        job = self._make_review_job("sentence", [bid])
+        self._pending_review_translate = self._pending_review_snapshot(
+            "sentence", int(job["request_id"]), [bid], page_blocks
+        )
+        state.update(
+            {
+                "source": str(entry.get("source") or ""),
+                "current": str(entry.get("translation") or ""),
+                "rich_text": str(entry.get("rich_text") or ""),
+                "candidates": [],
+                "status": "loading",
+                "error": "",
+            }
+        )
+        self._set_review_emit()
+        try:
+            started = bool(self._review_translate_bridge.run(job))
+        except Exception:
+            started = False
+        if not started:
+            self._pending_review_translate = None
+            state["status"] = "error"
+            state["error"] = str(
+                getattr(self._review_translate_bridge, "last_error", "")
+                or "Failed to start review translation."
+            )
+            self._set_review_emit()
+            return False
+        return True
+
+    @Slot()
+    def closeSentenceTranslate(self) -> None:
+        self._close_sentence_translate(cancel=True)
+
+    @Slot(int, result=bool)
+    def applySentenceCandidate(self, index: int) -> bool:
+        state = self._sentence_translate
+        if state is None:
+            return False
+        candidates = list(state.get("candidates") or [])
+        idx = int(index)
+        if idx < 0 or idx >= len(candidates):
+            return False
+        bid = int(state.get("bid", -1))
+        blk = self._find_block(bid)
+        if blk is None:
+            self._close_sentence_translate(cancel=False)
+            return False
+        text = str(candidates[idx].get("text") or "")
+        if not text:
+            return False
+        snapshot = {
+            "source": str(state.get("source") or ""),
+            "translation": str(state.get("current") or ""),
+            "rich_text": str(state.get("rich_text") or ""),
+        }
+        if not self._review_block_matches_snapshot(blk, snapshot):
+            state["status"] = "error"
+            state["error"] = QCoreApplication.translate("ReviewTranslate", "Content changed; result discarded.")
+            self._set_review_emit()
+            return False
+        if blk.translation == text and blk.rich_text == "":
+            self._close_sentence_translate(cancel=False)
+            return True
+        before = _snapshot_block(blk)
+        old_translation = blk.translation
+        old_rich = blk.rich_text
+        blk.translation = text
+        if old_rich:
+            updated = _apply_rich_text_edit(old_rich, old_translation, text)
+            blk.rich_text = updated if updated is not None else ""
+        label = QCoreApplication.translate("ReviewTranslate", "Translate Sentence")
+        self._push_undo_command(
+            _TextCommand(
+                "text",
+                [(self._current_page_name(), blk.bid, before, _snapshot_block(blk))],
+                label=label,
+            )
+        )
+        self._after_blocks_edited([blk])
+        if old_rich and not blk.rich_text:
+            self._set_status(
+                QCoreApplication.translate("ReviewTranslate", "Rich text was cleared because the line structure changed.")
+            )
+        self._close_sentence_translate(cancel=False)
+        return True
+
+    def _page_translate_state(self) -> dict:
+        page_blocks = self._review_page_blocks()
+        rows: dict[str, dict] = {}
+        target_ids: list[int] = []
+        for entry in page_blocks:
+            source = str(entry.get("source") or "").strip()
+            if not source:
+                continue
+            bid = int(entry["id"])
+            target_ids.append(bid)
+            rows[str(bid)] = {
+                "id": bid,
+                "order": int(entry.get("order", 0)),
+                "source": str(entry.get("source") or ""),
+                "current": str(entry.get("translation") or ""),
+                "vertical": bool(entry.get("vertical", False)),
+                "candidates": [],
+                "selected": -1,
+                "state": "loading",
+                "error": "",
+            }
+        return {
+            "page_name": self._current_page_name(),
+            "page_index": int(self._page_index),
+            "project_serial": int(self._project_serial),
+            "page_serial": int(self._page_serial),
+            "target_ids": target_ids,
+            "rows": rows,
+            "error": "",
+        }
+
+    @Slot(result=bool)
+    def startTranslatePage(self) -> bool:
+        if not self.translatePageEnabled:
+            return False
+        self.commitTextEdit()
+        state = self._page_translate_state()
+        target_ids = list(state.get("target_ids") or [])
+        if not target_ids:
+            return False
+        page_blocks = self._review_page_blocks()
+        job = self._make_review_job("page", target_ids)
+        self._pending_review_translate = self._pending_review_snapshot(
+            "page", int(job["request_id"]), target_ids, page_blocks
+        )
+        self._page_translate = state
+        self._set_review_emit()
+        try:
+            started = bool(self._review_translate_bridge.run(job))
+        except Exception:
+            started = False
+        if not started:
+            error = str(
+                getattr(self._review_translate_bridge, "last_error", "")
+                or "Failed to start review translation."
+            )
+            self._pending_review_translate = None
+            state["error"] = error
+            for row in state["rows"].values():
+                if row.get("state") == "loading":
+                    row["state"] = "error"
+                    row["error"] = error
+            self._set_review_emit()
+            return False
+        return True
+
+    @Slot()
+    def cancelTranslatePage(self) -> None:
+        pending = self._pending_review_translate
+        if pending is None or pending.get("mode") != "page":
+            return
+        self._cancel_review_worker()
+        state = self._page_translate
+        if state is None:
+            return
+        for row in (state.get("rows") or {}).values():
+            if row.get("state") == "loading":
+                row["state"] = "error"
+                row["error"] = QCoreApplication.translate("ReviewTranslate", "Cancelled.")
+        self._set_review_emit()
+
+    @Slot(int, result=bool)
+    def retryTranslatePageRow(self, bid: int) -> bool:
+        state = self._page_translate
+        if state is None or self._pending_review_translate is not None:
+            return False
+        if state.get("page_name") != self._current_page_name():
+            return False
+        row = (state.get("rows") or {}).get(str(int(bid)))
+        if row is None:
+            return False
+        blk = self._find_block(int(bid))
+        if blk is None or not str(row.get("source") or "").strip():
+            return False
+        self.commitTextEdit()
+        page_blocks = self._review_page_blocks()
+        entry = next((item for item in page_blocks if int(item["id"]) == int(bid)), None)
+        if entry is None or not str(entry.get("source") or "").strip():
+            row["state"] = "error"
+            row["error"] = QCoreApplication.translate("ReviewTranslate", "Source text is no longer available.")
+            self._set_review_emit()
+            return False
+        job = self._make_review_job("page", [int(bid)])
+        self._pending_review_translate = self._pending_review_snapshot(
+            "page", int(job["request_id"]), [int(bid)], page_blocks
+        )
+        row.update(
+            {
+                "source": str(entry.get("source") or ""),
+                "current": str(entry.get("translation") or ""),
+                "candidates": [],
+                "selected": -1,
+                "state": "loading",
+                "error": "",
+            }
+        )
+        self._set_review_emit()
+        try:
+            started = bool(self._review_translate_bridge.run(job))
+        except Exception:
+            started = False
+        if not started:
+            self._pending_review_translate = None
+            row["state"] = "error"
+            row["error"] = str(
+                getattr(self._review_translate_bridge, "last_error", "")
+                or "Failed to start review translation."
+            )
+            self._set_review_emit()
+            return False
+        return True
+
+    @Slot(int, int)
+    def selectPageCandidate(self, bid: int, index: int) -> None:
+        state = self._page_translate
+        if state is None:
+            return
+        row = (state.get("rows") or {}).get(str(int(bid)))
+        if row is None:
+            return
+        candidates = list(row.get("candidates") or [])
+        idx = int(index)
+        if idx < -1 or idx >= len(candidates):
+            return
+        row["selected"] = idx
+        self._set_review_emit()
+
+    @Slot(result=bool)
+    def applyPageCandidates(self) -> bool:
+        state = self._page_translate
+        if state is None:
+            return False
+        if state.get("page_name") != self._current_page_name():
+            return False
+        rows = state.get("rows") or {}
+        page_name = self._current_page_name()
+        changed: list[BlockRecord] = []
+        entries: list[tuple[str, int, dict, dict]] = []
+        cleared_rich = False
+        for blk in self.current_blocks():
+            row = rows.get(str(int(blk.bid)))
+            if row is None:
+                continue
+            idx = int(row.get("selected", -1))
+            candidates = row.get("candidates") or []
+            if idx < 0 or idx >= len(candidates):
+                continue
+            if _source_text_from_lines(blk.source_lines) != str(row.get("source") or ""):
+                continue
+            text = str(candidates[idx].get("text") or "")
+            if not text:
+                continue
+            if blk.translation == text and blk.rich_text == "":
+                continue
+            before = _snapshot_block(blk)
+            old_translation = blk.translation
+            old_rich = blk.rich_text
+            blk.translation = text
+            if old_rich:
+                updated = _apply_rich_text_edit(old_rich, old_translation, text)
+                blk.rich_text = updated if updated is not None else ""
+                if not blk.rich_text:
+                    cleared_rich = True
+            changed.append(blk)
+            entries.append((page_name, blk.bid, before, _snapshot_block(blk)))
+        if not entries:
+            if not changed:
+                self._page_translate = None
+                self._set_review_emit()
+            return False
+        self._push_undo_command(
+            _TextCommand("text", entries, label=QCoreApplication.translate("ReviewTranslate", "Translate Page"))
+        )
+        self._after_blocks_edited(changed)
+        if cleared_rich:
+            self._set_status(
+                QCoreApplication.translate("ReviewTranslate", "Rich text was cleared because the line structure changed.")
+            )
+        self._page_translate = None
+        self._set_review_emit()
+        return True
+
+    @Slot()
+    def closeTranslatePage(self) -> None:
+        self._discard_review_translate_for_navigation()
+
+    @Slot(object)
+    def _on_review_translate_batch(self, payload) -> None:
+        pending = self._pending_review_translate
+        if pending is None or not isinstance(payload, dict):
+            return
+        if not self._review_pending_matches(
+            pending,
+            payload.get("request_id"),
+            str(payload.get("page_name") or "") or None,
+        ):
+            return
+        raw_blocks = payload.get("blocks")
+        blocks: dict[int, list[dict]] = {}
+        if isinstance(raw_blocks, dict):
+            for key, value in raw_blocks.items():
+                try:
+                    bid = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(value, list):
+                    blocks[bid] = value
+        if not blocks:
+            return
+        self._review_apply_result_blocks(pending, blocks)
+        self._set_review_emit()
+
+    @Slot(object)
+    def _on_review_translate_finished(self, payload) -> None:
+        pending = self._pending_review_translate
+        if pending is None or not isinstance(payload, dict):
+            return
+        result = payload.get("result")
+        result_dict = result if isinstance(result, dict) else {}
+        if not self._review_pending_matches(
+            pending,
+            result_dict.get("request_id"),
+        ):
+            return
+        cancelled = bool(payload.get("cancelled"))
+        ok = bool(payload.get("ok")) and not cancelled
+        if ok:
+            raw_blocks = result_dict.get("blocks")
+            blocks: dict[int, list[dict]] = {}
+            if isinstance(raw_blocks, dict):
+                for key, value in raw_blocks.items():
+                    try:
+                        bid = int(key)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(value, list):
+                        blocks[bid] = value
+            if blocks:
+                self._review_apply_result_blocks(pending, blocks)
+            mode = pending.get("mode")
+            if mode == "sentence":
+                state = self._sentence_translate
+                if state is not None and state.get("status") == "loading":
+                    self._review_mark_pending_failed(
+                        pending, QCoreApplication.translate("ReviewTranslate", "No candidates returned.")
+                    )
+            else:
+                state = self._page_translate
+                if state is not None:
+                    for row in (state.get("rows") or {}).values():
+                        if row.get("state") == "loading":
+                            row["state"] = "error"
+                            row["error"] = QCoreApplication.translate("ReviewTranslate", "No candidates returned.")
+        elif cancelled:
+            self._review_mark_pending_failed(pending, QCoreApplication.translate("ReviewTranslate", "Cancelled."))
+        else:
+            error = str(payload.get("error") or QCoreApplication.translate("ReviewTranslate", "Translation failed."))
+            self._review_mark_pending_failed(pending, error)
+        self._pending_review_translate = None
+        self._set_review_emit()
+
+    @Slot(str)
+    def _on_review_translate_log(self, message: str) -> None:
+        return None
 
     # ── selected-block pipeline tasks (context menu) ─────────
 
@@ -2917,6 +3792,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def load_project(self, path: str) -> bool:
         if self._inpaint_busy_block():
             return False
+        self._discard_review_translate_for_navigation()
         self._clear_inpaint_confirm()
         raw_path = self._local_path(path)
         target = Path(raw_path)
@@ -4702,6 +5578,8 @@ class MainWindowController(ProjectStylesMixin, QObject):
         index = max(0, min(len(self._pages) - 1, int(index)))
         if not force and index == self._page_index:
             return
+        if index != self._page_index:
+            self._discard_review_translate_for_navigation()
         page = self._pages[index]
         self._page_index = index
         self._page_serial += 1
@@ -10564,6 +11442,49 @@ class MainWindowController(ProjectStylesMixin, QObject):
     def penColor(self) -> str:
         return self._pen_color
 
+    # ── color picker support (palette + screen eyedropper) ──
+
+    @Slot(result="QVariantList")
+    def colorPalette(self) -> list:
+        palette = getattr(self, "_color_palette", None)
+        if palette is None:
+            palette = color_picker_support.load_palette()
+            self._color_palette = palette
+        return list(palette)
+
+    @Slot(int, str, result=bool)
+    def storeColorPaletteEntry(self, index: int, color: str) -> bool:
+        palette = list(self.colorPalette())
+        if not (0 <= int(index) < len(palette)):
+            return False
+        value = _normalize_hex_color(color, palette[int(index)])
+        if value.upper() == palette[int(index)].upper():
+            return True
+        palette[int(index)] = value.upper()
+        self._color_palette = palette
+        return color_picker_support.save_palette(palette)
+
+    @Slot(result="QVariantMap")
+    def beginScreenColorPick(self) -> dict:
+        picker = getattr(self, "_screen_picker", None)
+        if picker is None:
+            picker = color_picker_support.DesktopScreenPicker()
+            self._screen_picker = picker
+        return picker.capture()
+
+    @Slot(float, float, result=QColor)
+    def sampleScreenColor(self, gx: float, gy: float) -> QColor:
+        picker = getattr(self, "_screen_picker", None)
+        if picker is None:
+            return QColor()
+        return picker.sample(gx, gy)
+
+    @Slot(str)
+    def copyText(self, text: str) -> None:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(str(text or ""))
+
     @Slot(str)
     def setPenColor(self, color: str) -> None:
         value = _normalize_hex_color(color, self._pen_color)
@@ -13706,6 +14627,7 @@ class MainWindowController(ProjectStylesMixin, QObject):
         self._selection_changed()
 
     def _selection_changed(self) -> None:
+        self._sync_sentence_translate_with_selection()
         self._blocks_model.notify_all()
         self.selectionChanged.emit()
         self.selectedBlockCountChanged.emit()

@@ -593,6 +593,8 @@ class ProgramConfig(Config):
         "---",
         "translate", "ocr", "ocr_translate", "ocr_translate_inpaint", "inpaint",
         ])
+    # 右键菜单项悬停 1 秒自动应用（默认关闭，需要显式点击；防止误触）
+    context_menu_hover_apply: bool = False
 
     # ── Pie menus (canvas ring menus) ─────────────────────────
     # Each menu: {id, name, trigger, sectors, layout, slots}

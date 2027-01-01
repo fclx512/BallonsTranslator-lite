@@ -26,6 +26,7 @@ class SettingsController(BaseSettingsController):
     showSeqBadgeChanged = Signal()
     showTagBadgeChanged = Signal()
     clipTextOverflowChanged = Signal()
+    contextMenuHoverApplyChanged = Signal()
     showDecorationsDuringDragChanged = Signal()
     undoStepsLimitChanged = Signal()
     redetectDetectorChanged = Signal()
@@ -175,6 +176,19 @@ class SettingsController(BaseSettingsController):
             return
         pcfg.clip_text_overflow = enabled
         self.clipTextOverflowChanged.emit()
+        self._save()
+
+    @Property(bool, notify=contextMenuHoverApplyChanged)
+    def contextMenuHoverApply(self) -> bool:
+        return bool(getattr(pcfg, "context_menu_hover_apply", False))
+
+    @Slot(bool)
+    def setContextMenuHoverApply(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == bool(getattr(pcfg, "context_menu_hover_apply", False)):
+            return
+        pcfg.context_menu_hover_apply = enabled
+        self.contextMenuHoverApplyChanged.emit()
         self._save()
 
     @Property(bool, notify=showDecorationsDuringDragChanged)
