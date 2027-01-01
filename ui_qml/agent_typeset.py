@@ -35,15 +35,26 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import time
 import unicodedata
-from dataclasses import dataclass, fields as dataclass_fields
+from dataclasses import dataclass
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QImageReader,
+    QPainter,
+    QPen,
+)
 
+from ui_qml.ai_draft import write_ai_draft_marker
 from ui_qml.block_auto_layout import (
     AutoLayoutFit,
     authored_line_count,
@@ -51,8 +62,8 @@ from ui_qml.block_auto_layout import (
     limit_dialogue_sizes,
 )
 from ui_qml.block_format_bubble import load_bubble_shape
-from ui_qml.ai_draft import write_ai_draft_marker
 from ui_qml.block_text_renderer import (
+    _stroke_auto_follow_enabled,
     block_effect_padding,
     flow_profile_for_block,
     measure_block_layout,
@@ -60,6 +71,7 @@ from ui_qml.block_text_renderer import (
     paint_block_text_image,
 )
 from utils.fontformat import FontFormat
+from utils.ocr_quality import detect_ocr_text_anomalies
 from utils.symbol_convert import find_conversions
 
 SCHEMA = 1
@@ -99,6 +111,11 @@ FIELD_SPECS: dict[str, FieldSpec] = {
     ),
     "xyxy": FieldSpec(
         "block", "xyxy", description="Block rectangle [x1, y1, x2, y2] in page pixels."
+    ),
+    "lines": FieldSpec(
+        "block", "polygons",
+        description="Text line polygons [[[x, y], ...], ...] in page pixels; "
+                    "edit together with xyxy so per-line hints and crops follow the new box.",
     ),
     "angle": FieldSpec(
         "block", "number", -180.0, 180.0,
@@ -165,7 +182,8 @@ _CAPABILITY_SUMMARY = {
              "and the review.json scaffold",
     "review": "review validates the agent's visual check record; propose requires it",
     "propose": "propose emits a diff proposal for human review; apply writes a review copy "
-               "with an AI draft marker, AI_REVIEW.md handoff notes and the GUI can open it",
+               "with an AI draft marker and AI_REVIEW.md handoff notes, opened as a normal "
+               "Ballon project via Open Folder / Open Project",
     "manual_only": "bubble contour, effect stacks and per-span rich-text styling "
                    "stay manual in Ballon",
     "guide": "run `guide` for the full operating protocol and review contract",
@@ -175,17 +193,151 @@ _REVIEW_CATEGORIES = ("ocr", "translation", "line_break", "style", "layout", "cl
 _REVIEW_SEVERITIES = ("obvious", "minor")
 _REVIEW_ACTIONS = ("fixed", "accepted", "needs_human")
 _HEAVY_STROKE_THRESHOLD = 0.3
+# Project sizes below this are authoring accidents (e.g. 1px), not style.
+_IMPLAUSIBLE_FONT_SIZE = 8.0
+# A vertical translation without explicit breaks reads as one column; keep it
+# single-column while that costs at most this share of the style size.
+_SINGLE_COLUMN_MIN_SHARE = 0.7
 _PREVIEW_MAX_EDGE = 1080
 _CONTACT_SHEET_CAPACITY = 6
 _SMALL_EFFECT_MAX_EDGE = 64
 _EFFECT_SHEET_COLS = 4
 _EFFECT_SHEET_CAPACITY = 16
 _EFFECT_TILE_EDGE = 240
+_LOW_CONF_SHEET_COLS = 4
+_LOW_CONF_SHEET_CAPACITY = 16
+_LOW_CONF_TILE_EDGE = 480
 _REGION_MAX_BLOCKS = 8
 _REGION_SPAN_RATIO = 0.60
 _REGION_GAP_RATIO = 0.09
 _REGION_MIN_GAP = 40
 _REGION_PAD_RATIO = 0.055
+
+
+_BIG_BOOK_MIN_PAGES = 4
+_BIG_BOOK_MIN_BLOCKS = 20
+_WORKDIR_DOC_NAMES = ("brief.md", "synopsis.md", "glossary.md", "questions.md", "decisions.md")
+_WORKDIR_DOC_TEMPLATES = {
+    "brief.md": """# 任务说明
+
+- 来源：
+- 目标语言：
+- 页面范围：
+- 风格/术语要求：
+- 确认状态：未确认
+
+<!-- 用户确认后，把确认状态改为「已确认」，并在 decisions.md 记录回复。 -->
+""",
+    "synopsis.md": """# 作品梗概
+
+<!-- 由外部 Agent 在完成 OCR/预检后填写：主线梗概、人物关系、语气与称呼。 -->
+""",
+    "glossary.md": """# 术语表
+
+| 原文 | 译名 | 备注 |
+|---|---|---|
+""",
+    "questions.md": """# 待确认问题
+
+<!-- 无不确定点时写「无」；否则编号列出问题、页块 ref 与默认建议。 -->
+""",
+    "decisions.md": """# 用户确认记录
+
+- 状态：待确认
+
+<!-- 用户确认后把上方状态改为已确认，并记录各问题回复。 -->
+""",
+}
+
+
+def _write_workdir_doc_templates(work_dir: Path) -> None:
+    for filename, text in _WORKDIR_DOC_TEMPLATES.items():
+        target = Path(work_dir) / filename
+        if not target.exists():
+            target.write_text(text, encoding="utf-8")
+
+
+def _markdown_scaffold_content(text: str) -> str:
+    """Return human/agent-authored Markdown content with template chrome removed."""
+    text = re.sub(r"<!--.*?-->", "", str(text or ""), flags=re.S)
+    kept: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            continue
+        if re.fullmatch(r"\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?", line):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if cells[:3] == ["原文", "译名", "备注"]:
+            continue
+        if re.fullmatch(r"-\s*[^:：]+[:：]\s*", line):
+            continue
+        if re.fullmatch(r"-\s*(确认状态|状态)[:：]\s*(未确认|待确认)\s*", line):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def _workdir_confirmation_recorded(work_dir: Path) -> tuple[bool, str]:
+    for filename in ("brief.md", "decisions.md"):
+        path = Path(work_dir) / filename
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except Exception:
+            continue
+        body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+        for line in body.splitlines():
+            if re.search(
+                r"(?:确认状态|用户确认|状态)\s*[:：]\s*(?:已确认|用户已确认|确认|confirmed|yes)\b",
+                line.strip(),
+                flags=re.I,
+            ):
+                return True, filename
+        if re.search(r"用户已确认|用户确认通过|user confirmed|confirmed by user", body, flags=re.I):
+            return True, filename
+    return False, ""
+
+
+def workdir_gate_state(
+    work_dir: str | Path, pages: int, blocks: int
+) -> dict[str, Any]:
+    """Report the large-book documentation/confirmation gate state."""
+    work = Path(work_dir)
+    required = int(pages) >= _BIG_BOOK_MIN_PAGES or int(blocks) >= _BIG_BOOK_MIN_BLOCKS
+    missing: list[str] = []
+    unfilled: list[str] = []
+    docs: dict[str, str] = {}
+    for filename in _WORKDIR_DOC_NAMES:
+        path = work / filename
+        docs[filename] = str(path)
+        if not path.is_file():
+            missing.append(filename)
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except Exception:
+            unfilled.append(filename)
+            continue
+        if not _markdown_scaffold_content(text):
+            unfilled.append(filename)
+    confirmed, confirmed_in = _workdir_confirmation_recorded(work)
+    ready = bool(required and not missing and not unfilled and confirmed)
+    return {
+        "required": required,
+        "ready": ready if required else True,
+        "threshold": f"pages >= {_BIG_BOOK_MIN_PAGES} or total blocks >= {_BIG_BOOK_MIN_BLOCKS}",
+        "pages": int(pages),
+        "blocks": int(blocks),
+        "missing_docs": missing,
+        "unfilled_docs": unfilled,
+        "confirmation_recorded": confirmed,
+        "confirmation_source": confirmed_in,
+        "docs": docs,
+    }
 
 
 def field_catalog(names: Sequence[str] | None = None) -> dict[str, Any]:
@@ -245,14 +397,26 @@ def parse_page_spec(spec: str | None, total: int) -> list[int]:
             continue
         if "-" in part:
             start_s, end_s = part.split("-", 1)
-            start, end = int(start_s.strip()), int(end_s.strip())
+            try:
+                start, end = int(start_s.strip()), int(end_s.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid page range {part!r}; expected START-END such as 0-2 "
+                    f"(project has {total} pages, 0-{total - 1})"
+                ) from exc
             if start < 0 or end >= total or start > end:
                 raise ValueError(
                     f"invalid page range {part!r} (project has {total} pages, 0-{total - 1})"
                 )
             indices.update(range(start, end + 1))
         else:
-            index = int(part)
+            try:
+                index = int(part)
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid page index {part!r}; expected a number or START-END "
+                    f"(project has {total} pages, 0-{total - 1})"
+                ) from exc
             if index < 0 or index >= total:
                 raise ValueError(
                     f"invalid page index {index} (project has {total} pages, 0-{total - 1})"
@@ -568,6 +732,28 @@ def _normalize_field_value(key: str, value: Any) -> Any:
                 raise ValueError(f"{key} channels must be integers 0-255")
             out.append(channel)
         return out
+    if spec.kind == "polygons":
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(f"{key} must be a list of line polygons")
+        polygons: list[list[list[float]]] = []
+        for line_pos, line in enumerate(value):
+            if not isinstance(line, (list, tuple)) or len(line) < 3:
+                raise ValueError(f"{key}[{line_pos}] must be a polygon with at least 3 points")
+            points: list[list[float]] = []
+            for point in line:
+                if not isinstance(point, (list, tuple)) or len(point) < 2:
+                    raise ValueError(f"{key}[{line_pos}] points must be [x, y]")
+                coords: list[float] = []
+                for part in point[:2]:
+                    if isinstance(part, bool) or not isinstance(part, (int, float)):
+                        raise ValueError(f"{key} coordinates must be numbers")
+                    number = float(part)
+                    if not math.isfinite(number) or abs(number) > 1e7:
+                        raise ValueError(f"{key} coordinates must be finite numbers")
+                    coords.append(number)
+                points.append(coords)
+            polygons.append(points)
+        return polygons
     if spec.kind == "xyxy":
         if not isinstance(value, (list, tuple)) or len(value) != 4:
             raise ValueError(f"{key} must be [x1, y1, x2, y2]")
@@ -594,6 +780,12 @@ def _block_field_value(blk: AgentBlock, key: str) -> Any:
         return str(blk.rich_text or "")
     if key == "xyxy":
         return [float(v) for v in blk.xyxy[:4]]
+    if key == "lines":
+        return [
+            [[float(pt[0]), float(pt[1])] for pt in line if isinstance(pt, (list, tuple)) and len(pt) >= 2]
+            for line in (blk.lines or [])
+            if isinstance(line, (list, tuple))
+        ]
     if key == "angle":
         return float(blk.angle or 0.0)
     if key == "bubble_layout":
@@ -629,6 +821,11 @@ def _normalize_for_compare(key: str, value: Any) -> Any:
         return None
     if key == "xyxy":
         return [round(float(v), 4) for v in value]
+    if key == "lines":
+        return [
+            [[round(float(pt[0]), 4), round(float(pt[1]), 4)] for pt in line]
+            for line in value
+        ]
     if key in ("frgb", "srgb"):
         return [int(v) for v in value]
     if key in ("source", "translation", "rich_text", "font_family"):
@@ -824,7 +1021,7 @@ def load_project(project_dir: str | Path) -> ProjectRef:
             key=_natural_key,
         )
     if not page_names:
-        raise ValueError("No page images found in project directory")
+        raise ValueError(f"No page images found in project directory: {directory}")
     if json_path is None:
         raise ValueError(
             f"No project JSON found in {directory}; expected imgtrans_*.json"
@@ -951,11 +1148,57 @@ def _block_attention(
     if isinstance(tags, dict) and "ocr_low_conf" in tags:
         tag = tags.get("ocr_low_conf")
         score = tag.get("score") if isinstance(tag, dict) else tag
+        reasons = (
+            [str(item) for item in (tag.get("reasons") or []) if str(item)]
+            if isinstance(tag, dict)
+            else []
+        )
+        message = "OCR result is low-confidence; verify source text against the image"
+        if reasons:
+            message = (
+                "OCR result has suspicious text patterns (" + ", ".join(reasons)
+                + "); verify source text against the image"
+            )
+        detail: dict[str, Any] = {"score": score, "source": source_raw[:80]}
+        if reasons:
+            detail["reasons"] = reasons
         flags.append(
             {
                 "code": "ocr_low_conf",
-                "message": "OCR result is low-confidence; verify source text against the image",
-                "detail": {"score": score, "source": source_raw[:80]},
+                "message": message,
+                "detail": detail,
+            }
+        )
+    else:
+        # Imported/legacy projects never went through the OCR-time rule pass,
+        # so apply the deterministic text rules here as well.
+        rule_reasons = detect_ocr_text_anomalies(source_raw)
+        if rule_reasons:
+            flags.append(
+                {
+                    "code": "ocr_low_conf",
+                    "message": (
+                        "source text matches deterministic OCR anomaly rules ("
+                        + ", ".join(rule_reasons)
+                        + "); verify source text against the image"
+                    ),
+                    "detail": {
+                        "score": None,
+                        "source": source_raw[:80],
+                        "reasons": rule_reasons,
+                        "origin": "text_rule",
+                    },
+                }
+            )
+    if source and float(blk.font_size) < _IMPLAUSIBLE_FONT_SIZE:
+        flags.append(
+            {
+                "code": "abnormal_font_size",
+                "message": (
+                    "project font size is implausibly small; set font_size "
+                    "explicitly before fit"
+                ),
+                "detail": {"font_size": round(float(blk.font_size), 2)},
             }
         )
     if not source:
@@ -1042,6 +1285,29 @@ def _block_attention(
                 "detail": {"stroke_width": round(stroke, 3)},
             }
         )
+    if blk.bubble_shape is not None and source and not bool(blk.vertical):
+        width = float(blk.xyxy[2] - blk.xyxy[0])
+        height = float(blk.xyxy[3] - blk.xyxy[1])
+        text = re.sub(r"\s+", "", _plain_text(blk))
+        cjk_count = len(_CJK_PATTERN.findall(text))
+        # A tall bubble contour with a multi-character CJK line is almost
+        # always vertical source text; Koharu occasionally labels it horizontal
+        # and fit then squeezes a horizontal line into the narrow box.
+        if height >= 1.4 * max(width, 1.0) and cjk_count >= 4:
+            flags.append(
+                {
+                    "code": "orientation_mismatch",
+                    "message": (
+                        "tall bubble contour but horizontal style; the source "
+                        "is likely vertical - set vertical=true before fit "
+                        "(or record a finding accepting the horizontal style)"
+                    ),
+                    "detail": {
+                        "box": [round(width, 1), round(height, 1)],
+                        "src_is_vertical": bool(blk.src_is_vertical),
+                    },
+                }
+            )
     return flags
 
 
@@ -1104,6 +1370,156 @@ def _block_summaries(
         _block_summary(raw, bid, page_name, page_index, page_w, page_h)
         for bid, raw in enumerate(raw_blocks)
     ]
+
+
+def _qimage_rgb_array(image: QImage):
+    converted = image.convertToFormat(QImage.Format.Format_RGB888)
+    width, height = converted.width(), converted.height()
+    if width <= 0 or height <= 0:
+        return None
+    import numpy as np
+
+    raw = np.frombuffer(
+        converted.constBits(), dtype=np.uint8, count=converted.sizeInBytes()
+    )
+    arr = raw.reshape(height, converted.bytesPerLine())[:, : width * 3].reshape(
+        height, width, 3
+    )
+    # Force a real copy: np.ascontiguousarray returns the same view when the
+    # slice is already C-contiguous, which would dangle after converted dies.
+    return np.array(arr, copy=True, order="C")
+
+
+def _attach_source_outline_hints(
+    summaries: Sequence[dict[str, Any]], image: QImage
+) -> int:
+    """Attach deterministic source-outline hints without touching rendering."""
+    try:
+        from utils.color_extract import extract_outline_hint
+    except Exception:
+        return 0
+    array = _qimage_rgb_array(image)
+    if array is None:
+        return 0
+    count = 0
+    for summary in summaries:
+        if float(summary.get("stroke_width") or 0.0) > 0.0:
+            continue
+        if not str(summary.get("source") or "").strip():
+            continue
+        try:
+            hint = extract_outline_hint(array, summary.get("xyxy") or [])
+        except Exception:
+            hint = None
+        if hint:
+            summary["source_outline_hint"] = hint
+            count += 1
+    return count
+
+
+_BASE_RESIDUE_UNCHANGED = 0.55
+_BASE_RESIDUE_MIN_PIXELS = 60
+# A partly cleaned block (one column left of three) dilutes the ratio; a large
+# absolute amount of leftover ink still deserves a look.
+_BASE_RESIDUE_PARTIAL_RATIO = 0.35
+_BASE_RESIDUE_PARTIAL_PIXELS = 400
+
+
+def _non_line_art(tone) -> Any:
+    """Tone pixels outside fills and line art (bubble outlines, frames, speed lines).
+
+    Fills are components covering more than 8% of the box; line art is any
+    component at least 16 times longer than its mean thickness.
+    """
+    import cv2
+    import numpy as np
+
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(
+        tone.astype(np.uint8), connectivity=8
+    )
+    height, width = tone.shape
+    keep = np.zeros(num, dtype=bool)
+    for index in range(1, num):
+        x, y, w, h, area = (int(v) for v in stats[index])
+        long_side = max(w, h)
+        if area > 0.08 * width * height:
+            continue
+        if long_side and long_side * long_side >= 16 * area:
+            continue
+        keep[index] = True
+    return keep[labels]
+
+
+def _attach_base_residue(
+    summaries: Sequence[dict[str, Any]],
+    raw_blocks: Sequence[Any],
+    original: QImage,
+    base: QImage,
+) -> int:
+    """Flag blocks whose source lettering is still present in the base image.
+
+    Lettering is scored over the whole block box, not the line polygons: hand
+    made polygons often cover only part of the handwriting. Candidate pixels
+    are dark or light pixels with the opposite tone within a 9x9 window,
+    leaving flat page or fill areas out; fills and line art (bubble outlines,
+    frames, speed lines) are dropped as components. The lettering tone is the
+    one whose candidates changed more between original and base, so white text
+    on black counts too. A high unchanged ratio then means the page mask
+    missed this text or the page was never inpainted; a translation would land
+    on top of it.
+    """
+    import cv2
+    import numpy as np
+
+    orig = _qimage_rgb_array(original)
+    base_arr = orig if base is original else _qimage_rgb_array(base)
+    if orig is None or base_arr is None:
+        return 0
+    og = orig[..., :3].mean(axis=2)
+    bg = base_arr[..., :3].mean(axis=2)
+    height, width = og.shape
+    kernel = np.ones((9, 9), dtype=np.uint8)
+    count = 0
+    for summary in summaries:
+        bid = int(summary["id"])
+        if not str(summary.get("source") or "").strip() or bid >= len(raw_blocks):
+            continue
+        blk = AgentBlock(raw_blocks[bid], bid)
+        x1, y1, x2, y2 = (int(round(float(v))) for v in blk.xyxy)
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width, x2), min(height, y2)
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            continue
+        o = og[y1:y2, x1:x2]
+        b = bg[y1:y2, x1:x2]
+        dark = o < 110
+        light = o > 200
+        unchanged = np.abs(o - b) < 20
+        candidates = []
+        for tone, opposite in ((dark, light), (light, dark)):
+            near = tone & (cv2.dilate(opposite.astype(np.uint8), kernel) > 0)
+            candidates.append(_non_line_art(near))
+        changed = [
+            float((~unchanged)[c].mean()) if c.sum() >= 30 else -1.0
+            for c in candidates
+        ]
+        lettering = candidates[0] if changed[0] >= changed[1] else candidates[1]
+        total = int(lettering.sum())
+        if total < _BASE_RESIDUE_MIN_PIXELS:
+            continue
+        ratio = float(unchanged[lettering].mean())
+        leftover = int((lettering & unchanged).sum())
+        if ratio >= _BASE_RESIDUE_UNCHANGED or (
+            ratio >= _BASE_RESIDUE_PARTIAL_RATIO
+            and leftover >= _BASE_RESIDUE_PARTIAL_PIXELS
+        ):
+            summary["base_residue"] = {
+                "unchanged_lettering_ratio": round(ratio, 3),
+                "lettering_pixels": total,
+                "leftover_pixels": leftover,
+            }
+            count += 1
+    return count
 
 
 # ── rendering ───────────────────────────────────────────────────────────────
@@ -1280,9 +1696,10 @@ def _small_effect_tiles(
         if x2 <= 0 or y2 <= 0 or x1 >= width or y1 >= height:
             continue
         if any(
-            max(0, min(x2, r) - max(x1, l)) * max(0, min(y2, b) - max(y1, t))
+            max(0, min(x2, bx2) - max(x1, bx1))
+            * max(0, min(y2, by2) - max(y1, by1))
             >= 0.2 * box_w * box_h
-            for l, t, r, b in body_boxes
+            for bx1, by1, bx2, by2 in body_boxes
         ):
             continue
         left, top, right, bottom = _crop_region(
@@ -1324,6 +1741,14 @@ def _save_effect_sheet(
 ) -> dict[str, Any]:
     rel = f"preview/small_effects/sheet_{sheet_index:02d}.png"
     _save_labeled_crops(tiles, work / rel, _EFFECT_SHEET_COLS)
+    return {"path": rel, "refs": [ref for ref, _ in tiles]}
+
+
+def _save_low_conf_sheet(
+    tiles: Sequence[tuple[str, QImage]], work: Path, sheet_index: int,
+) -> dict[str, Any]:
+    rel = f"preview/low_conf/sheet_{sheet_index:02d}.png"
+    _save_labeled_crops(tiles, work / rel, _LOW_CONF_SHEET_COLS)
     return {"path": rel, "refs": [ref for ref, _ in tiles]}
 
 
@@ -1769,9 +2194,11 @@ def prepare_workspace(
     target_json = project_dir / f"imgtrans_{clean_name}.json"
     _write_json(target_json, payload)
     work_dir.mkdir(parents=False, exist_ok=False)
+    _write_workdir_doc_templates(work_dir)
     block_count = sum(
         len(pages[name]) for name in page_names if isinstance(pages.get(name), list)
     )
+    gate = workdir_gate_state(work_dir, len(page_names), block_count)
     result: dict[str, Any] = {
         "ok": True,
         "workspace": str(workspace),
@@ -1785,21 +2212,86 @@ def prepare_workspace(
         "blocks": block_count,
         "originals_linked": linked,
         "originals_copied": copied,
+        "workflow_gate": gate,
         "next": [
             f"package {project_dir} -w {work_dir}  # numbered previews, source_regions and small-effect sheets",
             "edit / fit ... -> qa -> inspect -> review -> propose",
             f"apply {project_dir} <work_dir>/proposal.json --dest {review_dir}",
         ],
     }
+    if gate["required"] and not gate["ready"]:
+        result["gate_note"] = (
+            "Large-book gate applies (pages >= 4 or blocks >= 20): fill "
+            "brief.md, synopsis.md, glossary.md, questions.md and decisions.md "
+            "in work_dir, ask the user to confirm, set brief.md "
+            "`确认状态：已确认`, then propose (propose rejects unconfirmed jobs)."
+        )
     if block_count == 0:
+        result["next"] = [
+            f"preprocess {project_dir} -w {work_dir}  # detect/OCR + inpaint (and optional --translate)",
+            f"package {project_dir} -w {work_dir}  # numbered previews, source_regions and small-effect sheets",
+            "edit / fit ... -> qa -> inspect -> review -> propose",
+            f"apply {project_dir} <work_dir>/proposal.json --dest {review_dir}",
+        ]
         result["note"] = (
-            "No text blocks in the prepared project yet; run detection/OCR on "
-            "the project before typesetting."
+            "No text blocks in the prepared project yet; run `preprocess` "
+            "(headless detect/OCR/inpaint, optional --translate) before typesetting."
         )
     return result
 
 
 # ── package / show / edit / fit ─────────────────────────────────────────────
+
+
+def _write_source_ocr_markdown(
+    work: Path, packed_pages: Sequence[Mapping[str, Any]]
+) -> Path:
+    """Write a readable OCR/source block table for agent proofreading."""
+    lines: list[str] = [
+        "# OCR 源文与块清单",
+        "",
+        "> 由 `package` 自动生成，仅覆盖本次打包页面；供校对原文与翻译参考。",
+        "> 人工确认文档仍是 brief.md / synopsis.md / glossary.md / questions.md / decisions.md。",
+        "> 块按工程阅读顺序列出；框为页面像素坐标 `[x1, y1, x2, y2]`，方向 V=竖排 / H=横排。",
+        "",
+    ]
+    for page in packed_pages:
+        lines += [
+            f"## 页 {int(page.get('page_index', 0)):02d} · {page.get('name', '')}",
+            "",
+            "| 块 | 方向 | 框 xyxy | 原文 | 当前译文 | attention |",
+            "|---|---|---|---|---|---|",
+        ]
+        blocks = page.get("blocks") or []
+        if not blocks:
+            lines.append("| — | — | — | （本页无文本块） | — | — |")
+        for block in blocks:
+            notes: list[str] = []
+            for flag in (block.get("attention") or []):
+                code = str(flag.get("code") or "")
+                reasons = (flag.get("detail") or {}).get("reasons") or []
+                if reasons:
+                    code += "(" + "+".join(str(r) for r in reasons) + ")"
+                notes.append(code)
+            if block.get("source_outline_hint"):
+                notes.append("source_outline_hint(advisory)")
+            if block.get("base_residue"):
+                notes.append("base_residue(advisory: repair or leave untranslated)")
+            att = ", ".join(notes)
+            xyxy = block.get("xyxy") or []
+            box = "[" + ", ".join(str(int(round(float(v)))) for v in xyxy) + "]" if len(xyxy) == 4 else "—"
+            lines.append(
+                f"| `{block.get('ref', '')}` | "
+                f"{'V' if block.get('vertical') else 'H'} | "
+                f"{box} | "
+                f"{_md_cell(block.get('source'), None)} | "
+                f"{_md_cell(block.get('translation'), None)} | "
+                f"{_md_cell(att, None)} |"
+            )
+        lines.append("")
+    target = work / "source_ocr.md"
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return target
 
 
 def build_package(
@@ -1829,8 +2321,11 @@ def build_package(
     rendered_entries: list[dict[str, Any]] = []
     effect_sheets: list[dict[str, Any]] = []
     effect_tiles: list[tuple[str, QImage]] = []
+    low_conf_sheets: list[dict[str, Any]] = []
+    low_conf_tiles: list[tuple[str, QImage]] = []
     source_regions: list[dict[str, Any]] = []
     skipped_regions: list[str] = []
+    base_residue_blocks = 0
     for page_index in page_indices:
         page_name = project.page_names[page_index]
         raw_blocks = project.raw_blocks(page_name)
@@ -1839,6 +2334,7 @@ def build_package(
         summaries = _block_summaries(raw_blocks, page_name, page_index, width, height)
         original, base_path, _ = _base_image_path(project, page_name)
         original_image = _load_qimage(original)
+        _attach_source_outline_hints(summaries, original_image)
         regions, skipped = _save_source_regions(
             original_image, summaries, page_index, page_name, width, height,
             preview_dir / "regions", pad=28, relative_to=work,
@@ -1863,6 +2359,33 @@ def build_package(
         if not source_preview.save(str(work / source_preview_rel), "JPG", 90):
             raise RuntimeError(f"Cannot write preview: {source_preview_rel}")
         base_image = original_image if base_path == original else _load_qimage(base_path)
+        base_residue_blocks += _attach_base_residue(
+            summaries, raw_blocks, original_image, base_image
+        )
+        for summary in summaries:
+            if not any(
+                isinstance(flag, Mapping) and flag.get("code") == "ocr_low_conf"
+                for flag in (summary.get("attention") or [])
+            ):
+                continue
+            try:
+                box = _crop_region(summary["xyxy"], width, height, 24)
+            except ValueError:
+                continue
+            tile = original_image.copy(
+                box[0], box[1], box[2] - box[0], box[3] - box[1]
+            )
+            low_conf_tiles.append(
+                (
+                    summary["ref"],
+                    _bounded_preview(tile, _LOW_CONF_TILE_EDGE, _LOW_CONF_TILE_EDGE),
+                )
+            )
+            if len(low_conf_tiles) == _LOW_CONF_SHEET_CAPACITY:
+                low_conf_sheets.append(
+                    _save_low_conf_sheet(low_conf_tiles, work, len(low_conf_sheets) + 1)
+                )
+                low_conf_tiles.clear()
         rendered_image = render_page_image(base_image, raw_blocks, project.directory)
         preview = _bounded_preview(rendered_image, _PREVIEW_MAX_EDGE, _PREVIEW_MAX_EDGE)
         preview_rel = f"preview/pages/{Path(page_name).stem}.png"
@@ -1879,6 +2402,7 @@ def build_package(
             "preview": preview_rel,
             "block_count": len(raw_blocks),
             "text_block_count": sum(1 for b in summaries if b["checks"]["has_text"]),
+            "translated_block_count": sum(1 for b in summaries if b["checks"]["has_text"]),
             "blocks": summaries,
         }
         packed_pages.append(entry)
@@ -1894,6 +2418,10 @@ def build_package(
 
     if effect_tiles:
         effect_sheets.append(_save_effect_sheet(effect_tiles, work, len(effect_sheets) + 1))
+    if low_conf_tiles:
+        low_conf_sheets.append(
+            _save_low_conf_sheet(low_conf_tiles, work, len(low_conf_sheets) + 1)
+        )
     sheets = _make_contact_sheets(
         rendered_entries, preview_dir / "sheets", sheet_size=sheet_size
     )
@@ -1922,14 +2450,17 @@ def build_package(
         "source_regions": source_regions,
         "skipped_region_blocks": skipped_regions,
         "small_effect_sheets": effect_sheets,
+        "low_conf_sheets": low_conf_sheets,
         "capabilities": _CAPABILITY_SUMMARY,
     }
     _write_json(work / "package.json", package)
+    source_ocr_path = _write_source_ocr_markdown(work, packed_pages)
     _write_overrides(work, package, [p["name"] for p in packed_pages], {})
     (work / "qa.json").unlink(missing_ok=True)
     (work / "proposal.json").unlink(missing_ok=True)
     (work / "review.json").unlink(missing_ok=True)
     shutil.rmtree(work / "inspect", ignore_errors=True)
+    translated_blocks = sum(p["translated_block_count"] for p in packed_pages)
     return {
         "ok": True,
         "work": str(work),
@@ -1937,12 +2468,28 @@ def build_package(
         "draft": str(_draft_path(work)),
         "pages": len(packed_pages),
         "blocks": sum(p["block_count"] for p in packed_pages),
-        "text_blocks": sum(p["text_block_count"] for p in packed_pages),
+        "translated_blocks": translated_blocks,
+        "text_blocks": translated_blocks,
+        "source_ocr": str(source_ocr_path),
         "sheets": sheet_rel,
         "source_regions": [entry["path"] for entry in source_regions],
         "source_region_count": len(source_regions),
         "small_effect_sheets": [sheet["path"] for sheet in effect_sheets],
         "small_effect_blocks": sum(len(sheet["refs"]) for sheet in effect_sheets),
+        "low_conf_sheets": [sheet["path"] for sheet in low_conf_sheets],
+        "low_conf_blocks": sum(len(sheet["refs"]) for sheet in low_conf_sheets),
+        "source_outline_hints": sum(
+            1
+            for page in packed_pages
+            for block in page.get("blocks") or []
+            if block.get("source_outline_hint")
+        ),
+        "base_residue_blocks": sum(
+            1
+            for page in packed_pages
+            for block in page.get("blocks") or []
+            if block.get("base_residue")
+        ),
         "base_hash": base_hash,
     }
 
@@ -2022,10 +2569,14 @@ def edit_draft(
     if not isinstance(pages_patch, Mapping) or not pages_patch:
         raise ValueError("patch requires a non-empty 'pages' object")
     errors: list[str] = []
-    accepted: list[tuple[str, int, dict[str, Any]]] = []
+    accepted: list[tuple[str, int, dict[str, Any], dict[str, Any]]] = []
     for page_name, entries in pages_patch.items():
         if page_name not in ctx.pages_by_name:
-            errors.append(f"unknown page {page_name!r}")
+            examples = ", ".join(repr(name) for name in ctx.page_order[:5])
+            errors.append(
+                f"unknown page {page_name!r}; page keys must be page file names "
+                f"from package.json (e.g. {examples})"
+            )
             continue
         if not isinstance(entries, list):
             errors.append(f"page {page_name!r}: entries must be a list")
@@ -2044,6 +2595,7 @@ def edit_draft(
                 errors.append(f"{where}: id {bid} out of range 0-{count - 1}")
                 continue
             fields: dict[str, Any] = {}
+            rewritten: dict[str, Any] = {}
             for key, value in entry.items():
                 if key == "id":
                     continue
@@ -2052,16 +2604,21 @@ def edit_draft(
                     continue
                 try:
                     value = _normalize_field_value(key, value)
-                    fields[key] = _normalize_translation(value) if key == "translation" else value
+                    if key == "translation":
+                        normalized = _normalize_translation(value)
+                        if normalized != value:
+                            rewritten[key] = {"from": value, "to": normalized}
+                        value = normalized
+                    fields[key] = value
                 except ValueError as exc:
                     errors.append(f"{where}: {exc}")
-            accepted.append((page_name, bid, fields))
+            accepted.append((page_name, bid, fields, rewritten))
     if errors:
         raise ValueError("Invalid edit patch:\n" + "\n".join(errors))
 
     overrides = copy.deepcopy(ctx.overrides)
     changed: list[dict[str, Any]] = []
-    for page_name, bid, fields in accepted:
+    for page_name, bid, fields, rewritten in accepted:
         page = ctx.pages_by_name[page_name]
         page_index = int(page["page_index"])
         width, height = int(page["width"]), int(page["height"])
@@ -2093,6 +2650,7 @@ def edit_draft(
                 "applied": {
                     key: _block_field_value(effective_blk, key) for key in fields
                 },
+                **({"normalized": rewritten} if rewritten else {}),
                 "block": _block_summary(
                     effective_raw, bid, page_name, page_index, width, height
                 ),
@@ -2108,6 +2666,248 @@ def edit_draft(
     }
 
 
+def _resolve_page_name(ctx: WorkContext, token: Any) -> str:
+    text = str(token).strip()
+    if text in ctx.pages_by_name:
+        return text
+    if text.isdigit():
+        for page_name in ctx.page_order:
+            if str(ctx.pages_by_name[page_name].get("page_index")) == text:
+                return page_name
+    raise ValueError(
+        f"unknown page {token!r}; use a page filename from package.json or a page index"
+    )
+
+
+def _block_fontformat_template(
+    ctx: WorkContext, page_name: str, payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    for raw in ctx.base_blocks.get(page_name) or []:
+        ff = raw.get("fontformat") if isinstance(raw, Mapping) else None
+        if isinstance(ff, Mapping):
+            return copy.deepcopy(dict(ff))
+    styles = payload.get("base_styles")
+    if isinstance(styles, list):
+        for entry in styles:
+            ff = entry.get("fontformat") if isinstance(entry, Mapping) else None
+            if isinstance(ff, Mapping):
+                return copy.deepcopy(dict(ff))
+    return {
+        "font_family": "Microsoft YaHei UI",
+        "font_size": 24.0,
+        "frgb": [0, 0, 0],
+        "srgb": [0, 0, 0],
+        "bold": False,
+        "italic": False,
+        "underline": False,
+        "strikeout": False,
+        "vertical": True,
+        "alignment": 1,
+        "vertical_alignment": 0,
+        "line_spacing": 1.2,
+        "letter_spacing": 1.15,
+        "stroke_width": 0.0,
+    }
+
+
+def _build_added_block(
+    spec: Mapping[str, Any],
+    fontformat: Mapping[str, Any],
+    width: int,
+    height: int,
+) -> dict[str, Any]:
+    if not isinstance(spec, Mapping):
+        raise ValueError("each --add block spec must be an object")
+    if "xyxy" not in spec:
+        raise ValueError("--add block spec requires 'xyxy'")
+    xyxy = _normalize_field_value("xyxy", spec.get("xyxy"))
+    x1, y1, x2, y2 = xyxy
+    if x1 < 0 or y1 < 0 or x2 > float(width) or y2 > float(height):
+        raise ValueError(
+            f"--add xyxy {xyxy} is outside the page bounds ({width}x{height})"
+        )
+    vertical = spec.get("vertical")
+    if vertical is None:
+        vertical = (y2 - y1) > (x2 - x1)
+    if not isinstance(vertical, bool):
+        raise ValueError("--add 'vertical' must be true/false")
+    lines = spec.get("lines")
+    if lines is None:
+        lines = [[[x1, y1], [x2, y1], [x2, y2], [x1, y2]]]
+    else:
+        lines = _normalize_field_value("lines", lines)
+    source_text = spec.get("source", spec.get("text", ""))
+    if isinstance(source_text, (list, tuple)):
+        source_text = "\n".join(str(part) for part in source_text)
+    if not isinstance(source_text, str):
+        raise ValueError("--add 'source' must be a string or a list of lines")
+    translation = spec.get("translation", "")
+    if not isinstance(translation, str):
+        raise ValueError("--add 'translation' must be a string")
+    ff = copy.deepcopy(dict(fontformat))
+    ff["vertical"] = vertical
+    if "font_size" in spec:
+        ff["font_size"] = float(spec["font_size"])
+    if "alignment" in spec:
+        ff["alignment"] = int(spec["alignment"])
+    elif vertical and not ff.get("alignment"):
+        ff["alignment"] = 1
+    label = spec.get("label")
+    if label is not None and not isinstance(label, str):
+        raise ValueError("--add 'label' must be a string")
+    raw: dict[str, Any] = {
+        "xyxy": [int(round(v)) if v == int(v) else v for v in xyxy],
+        "lines": lines,
+        "language": "unknown",
+        "merged": False,
+        "text": source_text.split("\n") if source_text else [],
+        "translation": translation,
+        "rich_text": "",
+        "src_is_vertical": vertical,
+        "angle": float(spec.get("angle", 0.0) or 0.0),
+        "_detected_font_size": -1.0,
+        "det_model": "agent",
+        "label": label,
+        "tags": {},
+        "fontformat": ff,
+        "_bounding_rect": [
+            int(round(x1)), int(round(y1)),
+            int(round(x2 - x1)), int(round(y2 - y1)),
+        ],
+    }
+    if bool(spec.get("bubble_layout", False)):
+        raw["bubble_layout"] = True
+    return raw
+
+
+def mutate_blocks(
+    work_dir: str | Path,
+    *,
+    delete: str | Sequence[str] | None = None,
+    add: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+    default_page: str | int | None = None,
+) -> dict[str, Any]:
+    """Add or delete text blocks in the prepared workspace project copy.
+
+    Deletions drop false detections/duplicates (review ``low_conf_sheets`` and
+    regions first); additions give missed text (e.g. handwriting clipped by a
+    detector box) a block.  The project JSON in the work copy is rewritten,
+    draft overrides are remapped to the new block ids, and ``package`` is
+    rebuilt (QA/review/proposal must be re-run).  The original source project
+    is never touched.
+    """
+    ctx = load_work_context(work_dir)
+    delete_items: list[str] = []
+    if delete is not None:
+        if isinstance(delete, str):
+            delete_items = [part.strip() for part in delete.split(",") if part.strip()]
+        else:
+            delete_items = [str(part).strip() for part in delete if str(part).strip()]
+    add_specs: list[tuple[str, Mapping[str, Any]]] = []
+    if add is not None:
+        raw_specs = [add] if isinstance(add, Mapping) else list(add)
+        for spec in raw_specs:
+            if not isinstance(spec, Mapping):
+                raise ValueError("--add block spec must be an object")
+            page_token = spec.get("page", default_page)
+            if page_token is None:
+                raise ValueError(
+                    "--add block spec requires 'page' (filename or page index) "
+                    "or pass --page"
+                )
+            add_specs.append((_resolve_page_name(ctx, page_token), spec))
+    if not delete_items and not add_specs:
+        raise ValueError("blocks requires --delete <refs> and/or --add <json>")
+
+    delete_by_page: dict[str, set[int]] = {}
+    if delete_items:
+        selected = _select_refs(ctx, ",".join(delete_items))
+        for page_name, bid in selected:
+            delete_by_page.setdefault(page_name, set()).add(bid)
+
+    add_by_page: dict[str, list[dict[str, Any]]] = {}
+    if add_specs:
+        payload_for_sizes = ctx.project.payload
+        for page_name, spec in add_specs:
+            width, height = _block_image_sizes(ctx.project, page_name)
+            template = _block_fontformat_template(ctx, page_name, payload_for_sizes)
+            add_by_page.setdefault(page_name, []).append(
+                _build_added_block(spec, template, width, height)
+            )
+
+    payload = copy.deepcopy(ctx.project.payload)
+    pages_json = payload.get("pages")
+    if not isinstance(pages_json, dict):
+        pages_json = {}
+        payload["pages"] = pages_json
+    deleted_refs: list[str] = []
+    added_refs: list[dict[str, Any]] = []
+    remapped: dict[str, dict[str, dict[str, Any]]] = copy.deepcopy(ctx.overrides)
+    for page_name in ctx.page_order:
+        raw_blocks = pages_json.get(page_name)
+        raw_blocks = raw_blocks if isinstance(raw_blocks, list) else []
+        drop_ids = delete_by_page.get(page_name, set())
+        new_blocks: list[Any] = []
+        old_to_new: dict[int, int] = {}
+        page_index = int(ctx.pages_by_name[page_name]["page_index"])
+        for old_id, raw in enumerate(raw_blocks):
+            if old_id in drop_ids:
+                deleted_refs.append(f"{page_index}:{old_id}")
+                continue
+            old_to_new[old_id] = len(new_blocks)
+            new_blocks.append(raw)
+        for raw in add_by_page.get(page_name) or []:
+            added_refs.append(
+                {
+                    "ref": f"{page_index}:{len(new_blocks)}",
+                    "page": page_name,
+                    "xyxy": raw["xyxy"],
+                    "source": _source_lines_value(raw),
+                }
+            )
+            new_blocks.append(raw)
+        if not drop_ids and page_name not in add_by_page:
+            continue
+        pages_json[page_name] = new_blocks
+        bucket = ctx.overrides.get(page_name) or {}
+        new_bucket = {
+            str(old_to_new[int(key)]): copy.deepcopy(fields)
+            for key, fields in bucket.items()
+            if int(key) in old_to_new
+        }
+        if new_bucket:
+            remapped[page_name] = new_bucket
+        else:
+            remapped.pop(page_name, None)
+
+    json_path = ctx.project.json_path
+    if json_path is None:
+        raise ValueError("project JSON not found")
+    json_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    package_result = build_package(ctx.project.directory, ctx.work)
+    new_package = _read_json(ctx.work / "package.json")
+    _write_overrides(
+        ctx.work, new_package, [p["name"] for p in new_package["pages"]], remapped
+    )
+    kept_overrides = sum(len(v) for v in remapped.values())
+    return {
+        "ok": True,
+        "work": str(ctx.work),
+        "deleted": deleted_refs,
+        "deleted_count": len(deleted_refs),
+        "added": added_refs,
+        "added_count": len(added_refs),
+        "blocks": package_result["blocks"],
+        "override_blocks": kept_overrides,
+        "package": package_result["package"],
+        "next": [
+            "package was rebuilt: re-run show/qa/inspect/review before propose",
+        ],
+    }
+
+
 def _eligible_auto_layout(blk: AgentBlock) -> bool:
     """Any block with rendered text can be fitted.
 
@@ -2116,6 +2916,89 @@ def _eligible_auto_layout(blk: AgentBlock) -> bool:
     their own ``xyxy`` box.  Empty or decorative blocks are left untouched.
     """
     return bool(_plain_text(blk).strip())
+
+
+def _fit_state_path(work: Path) -> Path:
+    return work / "fit_state.json"
+
+
+def _load_fit_state(work: Path) -> dict[str, float]:
+    """Sizes written by earlier ``fit`` runs, keyed by ``<page>/<block id>``."""
+    try:
+        payload = json.loads(_fit_state_path(work).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    state: dict[str, float] = {}
+    for key, value in payload.items():
+        try:
+            state[str(key)] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return state
+
+
+def _save_fit_state(work: Path, state: Mapping[str, float]) -> None:
+    _write_json(
+        _fit_state_path(work), {key: float(value) for key, value in state.items()}
+    )
+
+
+def _page_style_size(base_blocks: Sequence[Any]) -> float:
+    """Fallback style size for blocks whose own project size is implausible."""
+    sizes: dict[float, int] = {}
+    for raw in base_blocks:
+        try:
+            size = float(AgentBlock(raw, 0).font_size)
+        except Exception:
+            continue
+        if math.isfinite(size) and size >= _IMPLAUSIBLE_FONT_SIZE:
+            sizes[size] = sizes.get(size, 0) + 1
+    if sizes:
+        return max(sizes.items(), key=lambda item: (item[1], item[0]))[0]
+    try:
+        from utils.config import pcfg
+
+        return float(pcfg.global_fontformat.font_size)
+    except Exception:
+        return 40.0
+
+
+def _fit_cap_block(
+    measure_blk: AgentBlock,
+    base_blk: AgentBlock,
+    override_fields: Mapping[str, Any],
+    fitted_size: float | None,
+    style_size: float,
+) -> AgentBlock:
+    """Block whose size feeds the fit cap.
+
+    The cap comes from the size a human authored (project style or an explicit
+    edit), never from a size a previous ``fit`` wrote: a shortened translation
+    must be allowed to grow back on the next fit.
+    """
+    base_size = float(base_blk.font_size or 0.0)
+    implausible = (
+        not math.isfinite(base_size) or base_size < _IMPLAUSIBLE_FONT_SIZE
+    )
+    if implausible:
+        base_size = style_size
+    authored = override_fields.get("font_size")
+    fit_owned = False
+    if authored is not None and fitted_size is not None:
+        try:
+            fit_owned = abs(float(authored) - float(fitted_size)) <= 1e-6
+        except (TypeError, ValueError):
+            fit_owned = False
+    if authored is not None and not fit_owned:
+        return measure_blk
+    if not fit_owned and not implausible:
+        return measure_blk
+    return AgentBlock(
+        _apply_fields_to_raw(measure_blk.raw, {"font_size": base_size}),
+        measure_blk.bid,
+    )
 
 
 def fit_draft(
@@ -2138,13 +3021,19 @@ def fit_draft(
     except Exception:
         auto_size = True
     overrides = copy.deepcopy(ctx.overrides)
+    fit_state = _load_fit_state(ctx.work)
     results: list[dict[str, Any]] = []
     ineligible_skipped = 0
     changed_count = 0
+    size_changed = 0
+    box_changed = 0
+    alignment_only = 0
+    single_column_kept = 0
     for page_name in selected_pages:
         page = ctx.pages_by_name[page_name]
         page_index = int(page["page_index"])
         effective = ctx.effective_blocks[page_name]
+        style_size = _page_style_size(ctx.base_blocks[page_name])
         fits: list[AutoLayoutFit] = []
         fit_rows: list[tuple[AgentBlock, AutoLayoutFit, dict[str, Any]]] = []
         for bid, raw in enumerate(effective):
@@ -2179,14 +3068,34 @@ def fit_draft(
                 measure_blk = AgentBlock(
                     _apply_fields_to_raw(raw, layout_fields), bid
                 )
-            cap = _fit_font_size_cap(measure_blk, constraint)
+            cap_blk = _fit_cap_block(
+                measure_blk,
+                base_blk,
+                overrides.get(page_name, {}).get(str(bid), {}),
+                fit_state.get(f"{page_name}/{bid}"),
+                style_size,
+            )
+            cap = _fit_font_size_cap(cap_blk, constraint)
+            preferred = authored_line_count(measure_blk)
+            single_column = (
+                preferred is None
+                and bool(measure_blk.vertical)
+                and "\n" not in str(measure_blk.translation or "")
+            )
+            profile = flow_profile_for_block(measure_blk)
             fit = AutoLayoutFit(
                 measure_blk,
                 target,
-                flow_profile_for_block(measure_blk),
+                profile,
                 cap,
-                preferred_lines=authored_line_count(measure_blk),
+                preferred_lines=1 if single_column else preferred,
             )
+            if single_column and (
+                not fit.fitted or fit.target < _SINGLE_COLUMN_MIN_SHARE * cap
+            ):
+                # One column would cost too much size: allow natural wrapping.
+                single_column = False
+                fit = AutoLayoutFit(measure_blk, target, profile, cap)
             fits.append(fit)
             fit_rows.append(
                 (
@@ -2197,6 +3106,7 @@ def fit_draft(
                         "base_blk": base_blk,
                         "constraint": constraint,
                         "layout_fields": layout_fields,
+                        "single_column": single_column,
                     },
                 )
             )
@@ -2215,6 +3125,7 @@ def fit_draft(
             }
             if auto_size:
                 new_fields["font_size"] = float(fit.target)
+                fit_state[f"{page_name}/{blk.bid}"] = float(fit.target)
             merged_fields = {
                 **dict(overrides.get(page_name, {}).get(str(blk.bid), {})),
                 **new_fields,
@@ -2247,6 +3158,22 @@ def fit_draft(
             )
             if changed:
                 changed_count += 1
+                size_delta = abs(
+                    float(effective_blk.font_size) - float(meta["base_blk"].font_size)
+                )
+                box_delta = max(
+                    abs(float(a) - float(b))
+                    for a, b in zip(effective_blk.xyxy, meta["base_blk"].xyxy)
+                )
+                if size_delta > 0.05 or box_delta > 0.5:
+                    if size_delta > 0.05:
+                        size_changed += 1
+                    if box_delta > 0.5:
+                        box_changed += 1
+                else:
+                    alignment_only += 1
+            if meta.get("single_column") and fit.fitted:
+                single_column_kept += 1
             results.append(
                 {
                     "page": page_name,
@@ -2254,14 +3181,19 @@ def fit_draft(
                     "ref": f"{page_index}:{blk.bid}",
                     "eligible": True,
                     "constraint": meta["constraint"],
+                    "lines": fit.line_count(),
+                    "single_column": bool(meta.get("single_column") and fit.fitted),
+                    # ``before`` is the draft state this call changed; the
+                    # authored project size is reported separately.
                     "before": {
-                        "font_size": round(float(meta["base_blk"].font_size), 2),
-                        "xyxy": [round(v, 2) for v in meta["base_blk"].xyxy],
-                        "alignment": int(meta["base_blk"].alignment or 0),
+                        "font_size": round(float(blk.font_size), 2),
+                        "xyxy": [round(v, 2) for v in blk.xyxy],
+                        "alignment": int(blk.alignment or 0),
                         "vertical_alignment": int(
-                            getattr(meta["base_blk"], "vertical_alignment", 0) or 0
+                            getattr(blk, "vertical_alignment", 0) or 0
                         ),
                     },
+                    "style_font_size": round(float(meta["base_blk"].font_size), 2),
                     "after": {
                         "font_size": round(float(effective_blk.font_size), 2),
                         "xyxy": [round(v, 2) for v in effective_blk.xyxy],
@@ -2276,14 +3208,188 @@ def fit_draft(
             )
     if not dry_run:
         _write_overrides(ctx.work, ctx.package, ctx.page_order, overrides)
+        _save_fit_state(ctx.work, fit_state)
     return {
         "ok": True,
         "dry_run": bool(dry_run),
         "auto_size": bool(auto_size),
         "consistent": bool(consistent),
+        "consistent_note": (
+            "consistent=true also limits dialogue blocks of each page to a "
+            "common size (pcfg consistent_dialogue_size or --consistent)"
+        ),
         "changed_blocks": changed_count,
+        "summary": {
+            "changed": changed_count,
+            "font_size_changed": size_changed,
+            "box_changed": box_changed,
+            "alignment_only": alignment_only,
+            "single_column_kept": single_column_kept,
+        },
         "ineligible_skipped": ineligible_skipped,
         "results": results,
+    }
+
+
+_REPAIR_DEFAULT_INPAINTER = "lg_inpaint"
+
+
+def repair_blocks(
+    work_dir: str | Path,
+    items: str,
+    *,
+    inpainter: str | None = None,
+    cpu: bool = False,
+    repo_root: str | Path | None = None,
+    worker_script: str | Path | None = None,
+    pipeline_python: str | Path | None = None,
+) -> dict[str, Any]:
+    """Re-inpaint the source-text area of selected blocks on the project copy.
+
+    Base-image residue (lettering the page mask missed) is cleaned through the
+    pipeline worker's block task: the mask comes from the rect-tool method of
+    an isolated config, the patch is composited onto ``inpainted/<page>`` and
+    the page mask is widened. Only the workspace project is written; re-run
+    ``package`` afterwards for fresh previews (draft overrides are kept).
+    """
+    from ui_qml import agent_preprocess
+
+    ctx = load_work_context(work_dir)
+    selected = _select_refs(ctx, items)
+    if not selected:
+        raise ValueError("repair requires --items page_index:block_id,...")
+    repo = (
+        Path(repo_root).expanduser().resolve()
+        if repo_root
+        else Path(__file__).resolve().parent.parent
+    )
+    python = (
+        Path(pipeline_python).expanduser().resolve()
+        if pipeline_python
+        else agent_preprocess.root_pipeline_python(repo)
+    )
+    worker = (
+        Path(worker_script).expanduser().resolve()
+        if worker_script
+        else repo / "ui_qml" / "qml_pipeline_worker.py"
+    )
+    if not python.is_file():
+        raise ValueError(f"Pipeline interpreter not found: {python}")
+    if not worker.is_file():
+        raise ValueError(f"Pipeline worker not found: {worker}")
+    effective_inpainter = inpainter or _REPAIR_DEFAULT_INPAINTER
+    agent_preprocess.ensure_inpainter_usable(
+        effective_inpainter,
+        cpu=cpu,
+        repo_root=repo,
+        pipeline_python=python,
+    )
+    config_payload = agent_preprocess.build_preprocess_config(
+        repo,
+        stages=("inpaint",),
+        inpainter=effective_inpainter,
+        pipeline_python=python,
+    )
+    preprocess_dir = ctx.work / "preprocess"
+    preprocess_dir.mkdir(parents=True, exist_ok=True)
+    config_target = agent_preprocess._write_json(
+        preprocess_dir / "config.json", config_payload
+    )
+    cancel_flag = preprocess_dir / "cancel.flag"
+    try:
+        cancel_flag.unlink()
+    except OSError:
+        pass
+    by_page: dict[str, list[int]] = {}
+    for page_name, bid in selected:
+        by_page.setdefault(page_name, []).append(bid)
+    env = agent_preprocess._clean_env(cpu=cpu)
+    pages_report: list[dict[str, Any]] = []
+    repaired_total = 0
+    for page_name in ctx.page_order:
+        if page_name not in by_page:
+            continue
+        ids = sorted(set(by_page[page_name]))
+        raw_blocks = list(ctx.base_blocks[page_name])
+        job = {
+            "protocol_version": 1,
+            "config_path": str(config_target),
+            "project_dir": str(ctx.project.directory),
+            "project_json": (
+                ctx.project.json_path.name if ctx.project.json_path else None
+            ),
+            "pages": None,
+            "task_mode": "block",
+            "apply_inpaint_patches": True,
+            "payload": {
+                "mode": 3,
+                "page": page_name,
+                "blocks": [
+                    {"id": bid, "block": raw} for bid, raw in enumerate(raw_blocks)
+                ],
+                "selected_ids": ids,
+            },
+            "work_dir": str(preprocess_dir),
+            "cancel_flag": str(cancel_flag),
+        }
+        job_path = agent_preprocess._write_json(
+            preprocess_dir / "job_repair.json", job
+        )
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                [str(python), "-u", str(worker), "--job", str(job_path)],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as exc:
+            raise ValueError(f"Failed to start pipeline worker: {exc}") from exc
+        parsed = agent_preprocess._parse_worker_output(
+            proc.stdout, proc.stderr, proc.returncode
+        )
+        summary = parsed["summary"]
+        if parsed["status"] != "succeeded":
+            tail = (parsed["stderr_tail"] + parsed["logs_tail"])[-4:]
+            errors = "; ".join(str(item) for item in tail)
+            raise ValueError(
+                f"repair failed on {page_name}: {parsed['message']}"
+                + (f" ({errors})" if errors else "")
+            )
+        applied = sorted(int(v) for v in summary.get("applied_patches") or [])
+        repaired_total += len(applied)
+        entry = {
+            "page": page_name,
+            "page_index": int(ctx.pages_by_name[page_name]["page_index"]),
+            "requested": ids,
+            "repaired": applied,
+            "skipped": [bid for bid in ids if bid not in applied],
+            "elapsed": round(time.monotonic() - started, 3),
+        }
+        errors = list(summary.get("errors") or [])
+        if errors:
+            entry["errors"] = errors
+        if parsed["logs_tail"]:
+            entry["logs_tail"] = parsed["logs_tail"][-5:]
+        pages_report.append(entry)
+    return {
+        "ok": True,
+        "schema": SCHEMA,
+        "type": "typeset_repair",
+        "work_dir": str(ctx.work),
+        "project_dir": str(ctx.project.directory),
+        "inpainter": str(config_payload.get("module", {}).get("inpainter") or ""),
+        "cpu": bool(cpu),
+        "pages": pages_report,
+        "repaired_blocks": repaired_total,
+        "next": [
+            f"package {ctx.project.directory} -w {ctx.work}  # refresh previews "
+            "after the base image changed (draft overrides are kept)",
+            "crop -w <work_dir> --items <same refs>  # verify the repaired area",
+        ],
     }
 
 
@@ -2383,16 +3489,18 @@ def crop_source_sheets(
     if not refs:
         raise ValueError("--items must list at least one page_index:block_id")
     folder = Path(out).expanduser().resolve() if out else ctx.work / "source-crops"
+    file_target = out is not None and folder.suffix.lower() in {
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp"
+    }
     columns, capacity, tile_edge = 2, 4, 480
     tiles: list[tuple[str, QImage]] = []
+    pending: list[tuple[str, list[tuple[str, QImage]]]] = []
     sheets: list[dict[str, Any]] = []
     skipped: list[str] = []
 
-    def save_sheet() -> None:
+    def flush() -> None:
         first = tiles[0][0].replace(":", "_")
-        target = folder / f"source_{first}.png"
-        _save_labeled_crops(tiles, target, columns)
-        sheets.append({"path": str(target), "refs": [ref for ref, _ in tiles]})
+        pending.append((first, list(tiles)))
         tiles.clear()
 
     for page_name in ctx.page_order:
@@ -2412,9 +3520,18 @@ def crop_source_sheets(
             tile = original.copy(x1, y1, x2 - x1, y2 - y1)
             tiles.append((ref, _bounded_preview(tile, tile_edge, tile_edge)))
             if len(tiles) == capacity:
-                save_sheet()
+                flush()
     if tiles:
-        save_sheet()
+        flush()
+    if file_target and len(pending) > 1:
+        raise ValueError(
+            f"--out {folder} is a file path but {len(pending)} source sheets were "
+            "produced; pass a directory path instead"
+        )
+    for first, sheet_tiles in pending:
+        target = folder if file_target else folder / f"source_{first}.png"
+        _save_labeled_crops(sheet_tiles, target, columns)
+        sheets.append({"path": str(target), "refs": [ref for ref, _ in sheet_tiles]})
     return {"ok": True, "work": str(ctx.work), "sheets": sheets, "empty_regions": skipped}
 
 
@@ -2468,7 +3585,6 @@ def crop_blocks(
     if not refs:
         raise ValueError("--items must list at least one page_index:block_id")
     crops_dir = ctx.work / "crops"
-    crops_dir.mkdir(parents=True, exist_ok=True)
     out_path = Path(out).expanduser().resolve() if out else None
     single_item = len(refs) == 1 and out_path is not None and out_path.suffix.lower() in {
         ".png", ".jpg", ".jpeg", ".webp", ".bmp"
@@ -2606,6 +3722,7 @@ def inspect_work(
         summaries = _block_summaries(raw_blocks, page_name, page_index, width, height)
         original_path, base_path, _ = _base_image_path(ctx.project, page_name)
         original_image = _load_qimage(original_path)
+        _attach_source_outline_hints(summaries, original_image)
         base_image = _load_qimage(base_path)
         rendered_image = render_page_image(base_image, raw_blocks, ctx.project.directory)
         overview_rel = f"inspect/overviews/{page_index:02d}.jpg"
@@ -2646,6 +3763,7 @@ def inspect_work(
                 "alignment": summary["alignment"],
                 "font_size": summary["font_size"],
                 "stroke_width": summary["stroke_width"],
+                "source_outline_hint": summary.get("source_outline_hint"),
                 "attention": flags,
                 "crop": crop_rel,
             }
@@ -2804,8 +3922,9 @@ def validate_review(
         if not isinstance(ref, str) or not ref.strip():
             errors.append(f"{where}: 'ref' must be a 'page_index:block_id' string")
             continue
+        page_level = str(ref).strip().endswith(":*")
         try:
-            page_index, bid = parse_ref(ref)
+            page_index, bid = parse_ref(str(ref).strip().replace(":*", ":0"))
         except ValueError as exc:
             errors.append(f"{where}: {exc}")
             continue
@@ -2814,7 +3933,9 @@ def validate_review(
             errors.append(f"{where}: page index {page_index} is not in the package")
             continue
         count = len(ctx.effective_blocks[page_name])
-        if bid < 0 or bid >= count:
+        if page_level:
+            bid = None
+        elif bid < 0 or bid >= count:
             errors.append(f"{where}: block id {bid} out of range 0-{count - 1}")
             continue
         category = raw.get("category")
@@ -2845,7 +3966,7 @@ def validate_review(
             continue
         findings.append(
             {
-                "ref": f"{page_index}:{bid}",
+                "ref": f"{page_index}:*" if page_level else f"{page_index}:{bid}",
                 "page": page_name,
                 "id": bid,
                 "category": category,
@@ -2869,19 +3990,22 @@ def validate_review(
         ]
         if not matches:
             unresolved.append(
-                f"{item['ref']} {item['code']}: {item['message']} (no finding recorded)"
+                f"{item['ref']} {item['code']}: {item['message']} "
+                "(no finding recorded; add one per flag with this ref and code)"
             )
             continue
         if not any(f["action"] in ("accepted", "needs_human") for f in matches):
             unresolved.append(
-                f"{item['ref']} {item['code']}: marked fixed but still present"
+                f"{item['ref']} {item['code']}: marked fixed but still present; "
+                "use action accepted when verified correct (e.g. OCR misread "
+                "rules) or needs_human when it stays open"
             )
     if unresolved:
         raise ValueError(
             "Attention flags are not triaged:\n"
             + "\n".join(unresolved)
-            + "\nFix the issue or record a finding with action accepted/needs_human, "
-            "then re-run inspect/review."
+            + "\nFix the issue or record a finding with action accepted/needs_human "
+            "(one finding per flag, codes must match), then re-run inspect/review."
         )
     needs_human = [f for f in findings if f["action"] == "needs_human"]
     accepted = [f for f in findings if f["action"] == "accepted"]
@@ -2908,43 +4032,126 @@ def validate_review(
     }
 
 
-def agent_guide() -> dict[str, Any]:
+def agent_guide(topic: str | None = None) -> dict[str, Any]:
+    guide = _agent_guide_full()
+    if topic:
+        key = str(topic).strip()
+        if key not in guide:
+            raise ValueError(
+                "unknown guide topic: "
+                + key
+                + " (available: "
+                + ", ".join(sorted(k for k in guide if k not in ("ok", "type")))
+                + ")"
+            )
+        return {
+            "ok": True,
+            "type": "agent_typeset_guide_topic",
+            "topic": key,
+            "data": guide[key],
+            "available_topics": sorted(
+                k for k in guide if k not in ("ok", "type")
+            ),
+        }
+    return guide
+
+
+def _agent_guide_full() -> dict[str, Any]:
     return {
         "ok": True,
         "type": "agent_typeset_guide",
-        "runtime": "Use a Python interpreter that has PySide6 (the QML environment); "
-                   "tools/agent_typeset.py bootstraps the repo root itself.",
+        "runtime": "The entry launchers check the repository-root environment "
+                   "(ballontrans_pylibs_win/python.exe) and run the tools with a "
+                   "PySide6-capable interpreter automatically (dev worktrees may fall "
+                   "back to a sibling QML venv; released installs must have a complete "
+                   "root env). If the root environment is missing or incomplete they "
+                   "return a download prompt; do not ask the user to research Python "
+                   "environments.",
         "principle": "The source project is read-only. Work in a private work directory, "
-                     "inspect every page visually, and apply only to a new review copy.",
+                     "inspect every page visually, and apply only to a new review copy. "
+                     "CLI/MCP stdout is compact single-line JSON; large list results "
+                     "(show/qa/inspect/package/crop/review) are capped by default with "
+                     "*_total/truncated fields and a hint. Pass --full for the complete "
+                     "payload or read the work file (qa.json, inspect/manifest.json, package.json).",
+        "access": {
+            "surfaces": "CLI and MCP only; both expose the same guide and command contract. Do not generate per-host skill/instruction documents.",
+            "cli": "tools/agent_typeset.py; Windows launcher: tools/agent_typeset.bat",
+            "mcp": "tools/agent_mcp.py (stdio JSON-RPC); Windows launcher: tools/agent_mcp.bat. Tool names are typeset_<command> (typeset_guide, typeset_prepare, typeset_preprocess, ..., typeset_apply, typeset_fields); edit accepts an inline patch object or a patch file path. Default tool timeout is 600s, preprocess 3600s; no progress notifications or cancellation support yet.",
+            "environment": "Requires repository-root ballontrans_pylibs_win/python.exe with PySide6. When absent/incomplete the launchers report an actionable prompt to download and extract the matching complete environment package into ballontrans_pylibs_win/.",
+            "paths": "Pass absolute paths for source/workspace/project/work/out arguments. Relative paths resolve from the CLI/MCP launch working directory, which may differ between hosts; error JSON is one object {\"ok\": false, \"error\": \"...\"} with exit code 1 (including argument syntax errors).",
+        },
         "directory_layout": {
             "prepare": "prepare <source_dir> -w <workspace> creates <workspace>/<name>/ "
                        "(Ballon project: originals + imgtrans_<name>.json), "
-                       "<name>_ai_work/ (agent work) and reserves <name>_ai_review/. "
-                       "Originals are hardlinked when possible (copy fallback).",
+                       "<name>_ai_work/ (agent work with Markdown doc scaffolds) and "
+                       "reserves <name>_ai_review/. Originals are hardlinked when "
+                       "possible (copy fallback); never overwrite top-level project "
+                       "originals, use --copy-originals if isolation is needed.",
             "source_project": "Untouched original image or project directory.",
             "project_dir": "Canonical Ballon project snapshot inside the workspace.",
             "work_dir": "Sibling directory owned by the agent: package.json, draft.json, "
-                        "inspect/, render/, crops/, qa.json, review.json, proposal.json.",
+                        "source_ocr.md (auto OCR/source table from package), "
+                        "preprocess.json + preprocess/ (isolated config/jobs/logs), "
+                        "brief.md, synopsis.md, glossary.md, questions.md/decisions.md, "
+                        "inspect/, render/, crops/, qa.json, review.json, proposal.json, "
+                        "plus the temporary monitor output (monitor/events.jsonl, "
+                        "run_quality.json, run_quality.md).",
             "review_dir": "New directory created by apply; a normal Ballon project copy "
                           "(originals hardlinked when possible), .ballon_ai_draft.json "
                           "metadata and AI_REVIEW.md handoff notes.",
         },
+        "workdir_docs": {
+            "glossary": "work_dir/glossary.md: a human-readable Markdown table with header `| 原文 | 译名 | 备注 |`; one term per row, note may be empty; the human may edit it directly and the agent must re-read it before each translation/typesetting/apply pass",
+            "synopsis": "work_dir/synopsis.md: book/chapter synopsis, character relationships and tone/address conventions",
+            "brief": "work_dir/brief.md: job scope, target language, style constraints, confirmed decisions and confirmation status",
+            "questions": "work_dir/questions.md (numbered open questions with page:block refs and default suggestions) and work_dir/decisions.md (user replies and confirmation record)",
+            "language_gate": "when pages >= 4 or total blocks >= 20 (or the user asks), formal translation/typesetting/apply is blocked until the user fills the scaffolded docs and confirms the synopsis/glossary/questions in conversation; set `- 确认状态：已确认` in brief.md and record replies in decisions.md. propose enforces this gate and reports missing/unfilled docs or missing confirmation. For an empty glossary write `无固定术语`; for no questions write `无`. Never keep a second machine-only glossary source.",
+        },
         "loop": [
             "prepare <source_dir> -w <workspace> [--name NAME]",
-            f"package {project_dir} -w {work_dir}  # numbered previews, source_regions and small_effect_sheets",
-            "read each page source_preview once for layout; read source_regions for text/OCR review",
-            "edit -w <work_dir> patch.json / fit -w <work_dir>",
+            "preprocess <project_dir> -w <work_dir>  # images-only skeleton: detect/OCR + inpaint; add --translate if configured",
+            "package <project_dir> -w <work_dir>  # numbered previews, source_ocr.md (OCR table), source_regions, small_effect_sheets and low_conf_sheets (all ocr_low_conf blocks tiled with refs); re-running package clears old qa/review/proposal/inspect",
+            "read source_ocr.md and each page source_preview once for layout; read source_regions for text/OCR review",
+            "edit -w <work_dir> patch.json  # patch: {\"pages\": {\"<page filename>\": [{\"id\": 0, \"translation\": \"...\"}]}}; key is package.json pages[].name, NOT page index. The same patch also sets layout/style fields (xyxy, lines, font_size, alignment, vertical, frgb, stroke_width, line_spacing, ...): query `fields [names]` for the contract. Default output echoes only the applied values",
+            "blocks -w <work_dir> --delete 0:3,0:5  # delete false/duplicate blocks (review low_conf_sheets/regions first); workspace project copy only, automatically re-packages and remaps draft ids",
+            "blocks -w <work_dir> --add '[{\"page\": 0, \"xyxy\": [x1,y1,x2,y2], \"source\": \"原文\", \"vertical\": true}]'  # add a block for missed text (handwriting outside bubbles, clipped detector boxes); writes the workspace project copy and re-packages; then edit/fit/qa",
+            "fit -w <work_dir>  # re-measures from the authored style size every run: a shortened translation grows back without resetting font_size; vertical translations without \\n stay one column while that costs at most 30% of the style size (rows report `lines`). `before` is the current draft state; add --consistent to also level dialogue sizes within each page",
             "qa -w <work_dir>; inspect -w <work_dir> --crops none",
             "regions follow the initial geometry; after moving boxes run crop -w <work_dir> --regions --pages ...",
             "use crop -w <work_dir> --items p:b,p:b --source-sheet or a full-res triple crop only for unresolved doubts",
+            "repair -w <work_dir> --items p:b,p:b [--inpainter lama_large_512px|lg_inpaint|qwen-image-2-1-turbo]  # base-image residue: re-inpaint those blocks' source area into the prepared workspace project copy (inpainted/ + mask/; the original source directory is never written), then package again and crop to verify",
             "review -w <work_dir>",
             "propose -w <work_dir> --note \"...\"",
             "apply <project_dir> <work_dir>/proposal.json --dest <review_dir>",
+            "monitor -w <work_dir> [--summary \"...\" --rating good|mixed|poor]  # temporary quality report; auto-updated after each CLI call",
         ],
+        "workflow": {
+            "roles": "The human sets the job (source, target language, page range, terminology/style) and does final review in the QML app; the external agent drives this CLI and never edits the source project; apply writes a new review copy that is opened as a normal Ballon project.",
+            "phases": [
+                "prepare: confirm source, workspace, name, target language and page range; prepare refuses existing targets and workspaces inside the source",
+                "preprocess: if the prepared project has blocks=0 (images-only skeleton), run `preprocess <project_dir> -w <work_dir>` (stages recognize,inpaint by default; add --translate or --stages to include optional initial translation) using the repository-root pipeline environment and an isolated config; never ask the user to run detection in the GUI first; if modules/models/API profile are missing, report the exact error and next step",
+                "translation prep and large-book gate: when pages >= 4 or total blocks >= 20 (or the user asks), extract the full source and write brief.md, synopsis.md, glossary.md and questions.md in work_dir; present the synopsis, terminology and uncertain points to the user, record replies in decisions.md, and wait for explicit confirmation before formal translation or typesetting; the QML translation-materials dialog and glossary/story run options are retired",
+                "translation: write translations with edit after the gate; AgentTranslator, per-page summaries and global synopsis injection are retired, and the in-app translator is aligned upstream with only bulk translation and review fixes",
+                "typesetting loop: package -> visual review -> edit/fit -> qa -> inspect -> crop -> review.json -> review -> propose -> apply",
+                "human review: open review_dir in Ballon (Open Folder / Open Project), read AI_REVIEW.md first, then edit normally; translation review uses Translate Sentence / Translate Page (context read from work_dir docs via the marker); .ballon_ai_draft.json is metadata only",
+                "next round: use the human-saved review copy as the source project for a new prepare in a new workspace/name; do not overwrite the previous review copy",
+            ],
+            "human_checkpoints": [
+                "before start: confirm only items that change the result and cannot be inferred (source, target language, page range, output name/paths, terminology/style); do not re-ask what the user already stated; when blocks=0 after prepare, run preprocess first instead of stopping",
+                "large-book gate: when pages >= 4 or blocks >= 20, finish synopsis/glossary/questions first, ask the user to confirm uncertain points and wait for explicit confirmation before formal translation/typesetting; set brief.md 确认状态：已确认 and record replies in decisions.md; propose rejects unconfirmed jobs; re-read workdir docs after the user edits them",
+                "during work: ask only for decisions that need a human (proper nouns/fixed terms, unreadable source or OCR misread, onomatopoeia/effect-text policy, scope expansion); batch questions once instead of interrupting per block; handle the rest by norms or record needs_human",
+                "delivery: apply to the new review copy directly; run `monitor -w <work_dir> --summary \"...\" --rating good|mixed|poor` to record the runtime agent's own take on what worked or caused friction, then report review_dir/work_dir paths, page/block and skipped counts, the needs_human list, QA warnings, AI_REVIEW.md location, the run_quality report and the next step, then stop editing until the human reviews or requests a next round",
+            ],
+            "manual_boundary": "block add/delete is available through `blocks` (workspace project copy only; the original source stays read-only) and box expansion through `edit` (xyxy + matching lines); block split/merge of one OCR block into several, tag edits, bubble contours (bubble_shape/bubble_group), effect stacks, per-span rich-text styling and onomatopoeia fonts stay manual in the QML app or needs_human; base-image residue inside an existing block can be re-inpainted with `repair` (writes only the workspace copy; verify with crop, then package again), residue elsewhere needs the QML app or needs_human; never clear rich_text/explicit newlines or override style font sizes.",
+        },
         "inspection": {
             "must_review": [
+                "read work_dir/source_ocr.md for the full OCR/source table; OCR low-confidence tags are incomplete, so verify every page against source_regions/crops rather than trusting tags alone",
                 "read each page source_preview once for page layout and block numbering; do not re-open full-page originals for text review",
-                "read source_regions to verify OCR text and detect merged/split sentences against the original art; read small_effect_sheets for effect text",
+                "read source_regions to verify OCR text and detect merged/split sentences against the original art; read small_effect_sheets for effect text (empty means the detector did not tag SFX; inspect the original pages/crops instead)",
+                "review low_conf_sheets (low_resolution tiles of every ocr_low_conf block with refs) against the source text; confirm real misreads via source_regions/crops, then delete false detections/duplicate fragments with `blocks --delete` in one call. Detector boxes on irregular handwriting (koharu/lg_layout) often clip or omit characters while ysgyolo is precise on regular bubbles but skips most SFX: after looking at source_preview/regions, extend clipped blocks with `edit` (xyxy + lines) and add missed text with `blocks --add`",
+                "source_outline_hint(advisory) in package/source_ocr and QA warnings comes from deterministic two-color separation; treat it as a manual stroke_width reminder only (no style is auto-changed)",
+                "base_residue(advisory) in package blocks, source_ocr notes and QA warnings means lettering pixels in this block box are unchanged between the original and the base image (missed mask, partial clean or no inpaint); inspect the crop, then run repair on the block or record needs_human. It is heuristic: a few blocks legitimately keep line art inside the box",
                 "every page overview in inspect/manifest.json (left original, right current)",
                 "resolve every attention flag; use a full-resolution crop only when the region image and text cannot resolve it",
                 "translation completeness and line breaking (no orphan lines, no unintended rewrap)",
@@ -2952,18 +4159,20 @@ def agent_guide() -> dict[str, Any]:
                 "layout and cleanup (overflow, overlap, base image residue)",
             ],
             "attention_codes": {
-                "ocr_low_conf": "OCR tagged the block low-confidence; verify source from a crop",
+                "ocr_low_conf": "OCR score is below the engine threshold or deterministic source-text anomalies were detected (reasons: leading_long_vowel, long_vowel_middle_dot, repeated_middle_dots, mixed_ellipsis, fullsize_combining_kana such as じや for じゃ); the text rules also run at package time on imported/legacy projects (origin=text_rule); verify source from a crop",
                 "missing_source": "block has no source text; verify crop or accept",
                 "missing_translation": "source exists but no translation/rich text",
                 "source_untranslated": "translation equals source text",
                 "orphan_line": "an explicit line is one character or punctuation only",
                 "line_rewrap": "an explicit line exceeds the box and will rewrap",
                 "heavy_stroke": "stroke_width is unusually large (multiple of font size)",
+                "abnormal_font_size": "the project's font size for this block is implausibly small (< 8px, e.g. an authoring accident); set font_size explicitly, fit would otherwise cap at it",
+                "orientation_mismatch": "the block has a tall bubble contour (height >= 1.4 x width) but the style is horizontal with a multi-character CJK line; the source is likely vertical - set vertical=true before fit, or record a finding with action accepted when the horizontal layout is intentional",
             },
             "review_contract": {
                 "file": "review.json in the work directory (scaffold written by inspect)",
                 "pages": "every packaged page must have reviewed=true",
-                "findings": "list of {ref, category, severity, issue, action, code?}",
+                "findings": "list of {ref, category, severity, issue, action, code?}; ref is 'page_index:block_id', or 'page_index:*' for a page-level finding (unboxed text, missing blocks, panel-wide issues)",
                 "category": list(_REVIEW_CATEGORIES),
                 "severity": list(_REVIEW_SEVERITIES),
                 "action": list(_REVIEW_ACTIONS),
@@ -2976,20 +4185,31 @@ def agent_guide() -> dict[str, Any]:
             "alignment": "vertical blocks center across columns (alignment=1); horizontal blocks follow the project style (center, or left for paragraph-like blocks)",
             "vertical_alignment": "Top (0): every vertical column starts on the same top edge while the group is centered along the contour axis; do not center individual columns with vertical_alignment=1",
             "spacing": "keep one consistent pair per project: letter_spacing about 1.1 (1.0-1.15); line_spacing about 1.1 for compact horizontal narration/profile blocks and 1.1-1.2 for bubbles (up to 1.3 only for airy styles)",
-            "font_size": "preserve the project's style size and use measured fit (fit -w ...) inside the contour/box; manual projects use a small set of style sizes (e.g. body 45/50 or 25/30), so do not recompute every block from an area formula or vary sizes per block without reason. Bubble contour fits cap at the line-box source size (`_detected_font_size`); box/legacy fits use the glyph-mask estimate; existing style sizes remain the fallback ceiling. Fit preserves the authored explicit line/column count by shrinking first and only adds natural wraps when even the minimum readable size cannot keep those breaks.",
+            "font_size": "preserve the project's style size and use measured fit (fit -w ...) inside the contour/box; manual projects use a small set of style sizes (e.g. body 45/50 or 25/30), so do not recompute every block from an area formula or vary sizes per block without reason. Bubble contour fits cap at the line-box source size (`_detected_font_size`); box/legacy fits use the glyph-mask estimate; existing style sizes remain the fallback ceiling. Every fit re-measures from that authored size (an explicit font_size edit counts as authored; a size written by an earlier fit does not), so shortened translations grow back. Fit preserves the authored explicit line/column count by shrinking first and only adds natural wraps when even the minimum readable size cannot keep those breaks. A vertical translation without \\n is kept as one column while that costs at most 30% of the style size; check the `lines` field to see when natural wrapping added columns.",
             "box": "keep the source center; without a bubble contour, widen vertical blocks only by the measured column needs and grow horizontal blocks in height; stay inside the page. Prefer bubble contour frames when present instead of rescaling the source box.",
             "line_breaks": "preserve explicit \\n and rich_text paragraph breaks; they encode semantic columns/lines. Re-break only deliberately: vertical columns usually 2-6 CJK chars, keep punctuation with its phrase, avoid 1-char orphan lines; half-width spaces are pauses/gaps, not line breaks. When the translation is much longer than the source bubble, first tighten the wording or adjust semantic breaks without losing meaning; then let fit choose the font size. Do not fix overflow by shrinking text to an unreadable size when a shorter phrasing is available.",
             "horizontal_text": "for horizontal narration, synopsis, captions and profile descriptions, follow the source's line/paragraph structure and use the full available width; break only at real paragraph or sentence boundaries (not every short phrase), keep body size near the source style (for example about 20px for small profile blocks), and keep line_spacing near 1.1 so multi-line descriptions stay compact. The 2-6 char short-line rule applies to vertical columns/bubbles, not horizontal wide blocks.",
             "quotes": "type full-width Japanese corner brackets 「」 and nested 『』 in both horizontal and vertical text; do not type half-width ｢｣, Chinese curly quotes (“”) or ASCII double quotes. In vertical layout the renderer rotates/aligns them and the project's halfwidth_jp_corner_brackets setting compacts them like manually typed brackets; enable that setting when the project expects the compact vertical look",
             "punctuation": "keep the project's dash convention; do not use runs of half-width spaces to fake line breaks",
-            "background_stroke": "for non-bubble text over busy, patterned or mixed-contrast artwork, inspect the rendered crop and add a stroke only where the background interferes with readability; tune only stroke_width (about 0.08-0.18 of the font size for subtle separation, up to 0.30 for heavy/dark backgrounds) and keep the project's default inverse-of-font-color auto-follow instead of setting stroke color manually. Leave clean solid bubbles/plain backgrounds at stroke_width=0; record which non-bubble blocks were checked and the chosen widths in the report.",
+            "background_stroke": "for non-bubble text over busy, patterned or mixed-contrast artwork, inspect the rendered crop and add a stroke only where the background interferes with readability; tune only stroke_width (about 0.08-0.18 of the font size for subtle separation, up to 0.30 for heavy/dark backgrounds) and keep the project's default inverse-of-font-color auto-follow instead of setting stroke color manually. Leave clean solid bubbles/plain backgrounds at stroke_width=0; record which non-bubble blocks were checked and the chosen widths in the report. QA/package can provide a deterministic source_outline_hint advisory from source color separation; it never changes styles by itself.",
         },
         "handoff": {
             "open_gui": "In Ballon use Open Folder ... (or Open Project ...) and pick "
                         "review_dir; it is a normal project, no special AI menu exists.",
             "report": "AI_REVIEW.md in review_dir lists changes, findings and QA warnings.",
             "retention": "Keep work_dir while reviewing for crops/evidence; it is safe to "
-                         "delete after the human accepts the draft.",
+                         "delete after the human accepts the draft. A later round uses the "
+                         "human-saved review copy as a new source project, not an overwrite.",
+            "context_docs": "The QML review-time Translate Sentence / Translate Page actions "
+                            "read these docs (glossary.md/synopsis.md/brief.md) through "
+                            "the .ballon_ai_draft.json work_dir path, so keep work_dir "
+                            "while reviewing.",
+        },
+        "monitoring": {
+            "purpose": "Temporary run-quality monitoring used to improve the external-agent workflow from real data; it is not a gate and never modifies the project.",
+            "automatic": "Every CLI/MCP invocation tied to a work directory appends an event to work_dir/monitor/events.jsonl and refreshes work_dir/run_quality.json + work_dir/run_quality.md. Metrics cover invocation timings/failures, response byte sizes by command and transport (cli/mcp), package/preprocess progress, edit/fit/render counts, QA hard/warning counts and issue-code distribution, attention counts, review findings, proposal/apply status, stale checks and workflow gaps.",
+            "agent_summary": "At handoff call `monitor -w <work_dir> --summary \"...\" --rating good|mixed|poor` (or `--summary-file`) so the runtime agent's qualitative assessment lives next to the deterministic metrics. `monitor -w <work_dir>` alone just refreshes/returns the report.",
+            "disable": "Set environment variable BT_AGENT_MONITOR=0 to disable automatic recording for a run.",
         },
         "limits": [
             "Deterministic QA is geometry/contrast/line-risk only; semantic tone, aesthetics "
@@ -3000,11 +4220,15 @@ def agent_guide() -> dict[str, Any]:
             "stay manual in Ballon.",
             "source_regions are geometric proximity groups for evidence only; they do not "
             "split/merge OCR blocks or prove that a sentence boundary is correct.",
+            "OCR low-confidence tagging is limited (many misreads have no tag) and "
+            "small_effect_sheets may be empty when the detector does not label onomatopoeia; "
+            "use source_ocr.md plus visual crops rather than tags alone.",
         ],
     }
 
 
-def _mean_luminance(image: QImage) -> float:
+def _luminance_levels(image: QImage) -> list[float]:
+    """Return robust background luminance levels (p10/p50/p90) of a region."""
     sample = image.scaled(
         64,
         64,
@@ -3013,7 +4237,7 @@ def _mean_luminance(image: QImage) -> float:
     ).convertToFormat(QImage.Format.Format_RGBA8888)
     width, height = sample.width(), sample.height()
     if width <= 0 or height <= 0:
-        return 255.0
+        return [255.0]
     import numpy as np
 
     raw = np.frombuffer(sample.constBits(), dtype=np.uint8, count=sample.sizeInBytes())
@@ -3022,8 +4246,83 @@ def _mean_luminance(image: QImage) -> float:
     )
     rgb = arr[:, :, :3].astype(np.float64) / 255.0
     linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-    luminance = linear[:, :, 0] * 0.2126 + linear[:, :, 1] * 0.7152 + linear[:, :, 2] * 0.0722
-    return float(luminance.mean() * 255.0)
+    luminance = (
+        linear[:, :, 0] * 0.2126
+        + linear[:, :, 1] * 0.7152
+        + linear[:, :, 2] * 0.0722
+    ) * 255.0
+    levels = sorted(
+        float(v) for v in np.percentile(luminance.reshape(-1), [10, 50, 90])
+    )
+    return levels or [255.0]
+
+
+def _mean_luminance(image: QImage) -> float:
+    levels = _luminance_levels(image)
+    return float(levels[len(levels) // 2])
+
+
+def _contrast_ratio(first: float, second: float) -> float:
+    hi, lo = max(first, second), min(first, second)
+    return (hi + 12.75) / max(1.0, lo + 12.75)
+
+
+def _backdrop_levels(
+    base_image: QImage, blk: AgentBlock, asset_dir: Path
+) -> list[float] | None:
+    """Luminance p10/p25/p50/p75/p90 of the base image under rendered glyphs.
+
+    Sampling only where the translation is drawn (instead of the whole block
+    rectangle) keeps bubble outlines and artwork outside the bubble from
+    masquerading as a dark backdrop.  ``None`` when no glyph pixels exist.
+    """
+    import numpy as np
+
+    try:
+        texture, _base_w, _base_h, pad = _block_texture(blk, asset_dir)
+    except Exception:
+        return None
+    if texture.isNull() or abs(float(blk.angle or 0.0)) > 1e-6:
+        return None
+    origin_x = int(round(float(blk.xyxy[0]))) - pad
+    origin_y = int(round(float(blk.xyxy[1]))) - pad
+    bx1, by1 = max(origin_x, 0), max(origin_y, 0)
+    bx2 = min(origin_x + texture.width(), base_image.width())
+    by2 = min(origin_y + texture.height(), base_image.height())
+    if bx2 - bx1 < 2 or by2 - by1 < 2:
+        return None
+    tex = texture.convertToFormat(QImage.Format.Format_ARGB32)
+    tw, th = tex.width(), tex.height()
+    t_raw = np.frombuffer(tex.constBits(), dtype=np.uint8, count=tex.sizeInBytes())
+    t_arr = np.array(
+        t_raw.reshape(th, tex.bytesPerLine())[:, : tw * 4].reshape(th, tw, 4),
+        copy=True,
+        order="C",
+    )
+    alpha = t_arr[by1 - origin_y : by2 - origin_y, bx1 - origin_x : bx2 - origin_x, 3]
+    mask = alpha > 127
+    if int(mask.sum()) < 16:
+        return None
+    region = base_image.copy(bx1, by1, bx2 - bx1, by2 - by1).convertToFormat(
+        QImage.Format.Format_RGBA8888
+    )
+    rw, rh = region.width(), region.height()
+    r_raw = np.frombuffer(region.constBits(), dtype=np.uint8, count=region.sizeInBytes())
+    r_arr = np.array(
+        r_raw.reshape(rh, region.bytesPerLine())[:, : rw * 4].reshape(rh, rw, 4),
+        copy=True,
+        order="C",
+    )
+    rgb = r_arr[:, :, :3].astype(np.float64) / 255.0
+    linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    luminance = (
+        linear[:, :, 0] * 0.2126
+        + linear[:, :, 1] * 0.7152
+        + linear[:, :, 2] * 0.0722
+    ) * 255.0
+    return sorted(
+        float(v) for v in np.percentile(luminance[mask], [10, 25, 50, 75, 90])
+    )
 
 
 def _relative_luminance(rgb: Sequence[int]) -> float:
@@ -3074,6 +4373,31 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
         summaries = _block_summaries(
             raw_blocks, page_name, page_index, width, height
         )
+        if any(
+            float(block.get("stroke_width") or 0.0) <= 0.0
+            and str(block.get("source") or "").strip()
+            for block in summaries
+        ):
+            try:
+                original_path, _, _ = _base_image_path(ctx.project, page_name)
+                _attach_source_outline_hints(
+                    summaries, _load_qimage(original_path)
+                )
+            except Exception:
+                pass
+        try:
+            original_path, base_path, _ = _base_image_path(ctx.project, page_name)
+            original_image = _load_qimage(original_path)
+            _attach_base_residue(
+                summaries,
+                ctx.base_blocks[page_name],
+                original_image,
+                original_image
+                if base_path == original_path
+                else _load_qimage(base_path),
+            )
+        except Exception:
+            pass
         total_blocks += len(summaries)
         text_summaries = [b for b in summaries if b["checks"]["has_text"]]
         total_text_blocks += len(text_summaries)
@@ -3091,6 +4415,40 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
                         **(flag.get("detail") or {}),
                     },
                     ack_required=True,
+                )
+                page_warn += 1
+            hint = block.get("source_outline_hint")
+            if hint and float(block.get("stroke_width") or 0.0) <= 0.0:
+                add_issue(
+                    "warning",
+                    "source_outline_hint",
+                    page,
+                    block["id"],
+                    {
+                        "message": (
+                            "source artwork appears to have a high-contrast "
+                            "two-tone outline; inspect the crop and consider "
+                            "stroke_width manually (hint only; no style changed)"
+                        ),
+                        **hint,
+                    },
+                )
+                page_warn += 1
+            residue = block.get("base_residue")
+            if residue:
+                add_issue(
+                    "warning",
+                    "base_residue",
+                    page,
+                    block["id"],
+                    {
+                        "message": (
+                            "source lettering is still present in the base "
+                            "image under this block; run repair on it or keep "
+                            "it untranslated"
+                        ),
+                        **residue,
+                    },
                 )
                 page_warn += 1
         for block in text_summaries:
@@ -3121,7 +4479,16 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
                 )
                 page_hard += 1
             ratio = checks.get("font_ratio")
-            if ratio is not None and ratio < 0.45:
+            # A block already at its authored style size cannot grow by norm;
+            # a large source lettering size is then not a defect.
+            try:
+                style_cap = float(
+                    AgentBlock(ctx.base_blocks[page_name][bid], bid).font_size
+                )
+            except Exception:
+                style_cap = 0.0
+            at_style_cap = style_cap > 0.0 and block["font_size"] >= style_cap - 0.05
+            if ratio is not None and ratio < 0.45 and not at_style_cap:
                 add_issue(
                     "warning", "font_small_vs_source", page, bid,
                     {"font_ratio": ratio, "font_size": block["font_size"],
@@ -3134,12 +4501,14 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
                     {"font_size": block["font_size"]},
                 )
                 page_warn += 1
-        # Overlap between rendered block rectangles.
+        # Overlap between rendered ink rectangles. Source blocks split inside
+        # one bubble overlap as rectangles while their glyphs do not collide,
+        # so the tight ink box is used when the renderer reported one.
         for pos, first in enumerate(text_summaries):
-            a = first["xyxy"]
+            a = first["checks"].get("ink_bbox") or first["xyxy"]
             area_a = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
             for second in text_summaries[pos + 1 :]:
-                b = second["xyxy"]
+                b = second["checks"].get("ink_bbox") or second["xyxy"]
                 area_b = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
                 inter_w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
                 inter_h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
@@ -3148,7 +4517,7 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
                     add_issue(
                         "warning", "overlap", page, first["id"],
                         {"other_id": second["id"], "other_ref": second["ref"],
-                         "overlap_ratio": round(ratio, 3)},
+                         "overlap_ratio": round(ratio, 3), "box": "ink"},
                     )
                     page_warn += 1
         # Dialogue font size consistency.
@@ -3170,30 +4539,103 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
                         {"cv": cv, "threshold": 0.25},
                     )
                     page_warn += 1
-        # Contrast between text fill and base image under the block.
+        # Contrast between text fill (plus a visible stroke when present) and
+        # the base image under the rendered glyphs. The whole block rectangle
+        # is not used: bubble outlines and artwork outside an oval bubble made
+        # clean white-bubble text look like black-on-black. A block is flagged
+        # when at least a quarter of its glyph backdrop is low contrast.
         if text_summaries:
             _, base_path, _ = _base_image_path(ctx.project, page_name)
             base_image = _load_qimage(base_path)
             for block in text_summaries:
+                bid = int(block["id"])
+                bg_levels: list[float] | None = None
+                sampled = "glyphs"
                 try:
-                    region = _crop_region(block["xyxy"], width, height, 0)
-                except ValueError:
-                    # Out-of-page blocks are already flagged as out_of_bounds
-                    # above; there is no base-image region to sample.
-                    continue
-                rx1, ry1, rx2, ry2 = region
-                if rx2 - rx1 < 2 or ry2 - ry1 < 2:
-                    continue
-                bg_lum = _mean_luminance(base_image.copy(rx1, ry1, rx2 - rx1, ry2 - ry1))
-                fg_lum = _relative_luminance(block["frgb"]) * 255.0
-                hi, lo = max(bg_lum, fg_lum), min(bg_lum, fg_lum)
-                contrast = (hi + 12.75) / max(1.0, lo + 12.75)
-                if contrast < 2.0:
-                    add_issue(
-                        "warning", "low_contrast", page, block["id"],
-                        {"contrast": round(contrast, 2), "threshold": 2.0},
+                    blk = AgentBlock(raw_blocks[bid], bid)
+                except Exception:
+                    blk = None
+                if blk is not None:
+                    try:
+                        bg_levels = _backdrop_levels(
+                            base_image, blk, ctx.project.directory
+                        )
+                    except Exception:
+                        bg_levels = None
+                if bg_levels is None:
+                    sampled = "ink_bbox"
+                    box = block["checks"].get("ink_bbox")
+                    if not (isinstance(box, list) and len(box) == 4):
+                        box = block["xyxy"]
+                    try:
+                        region = _crop_region(box, width, height, 0)
+                    except ValueError:
+                        # Out-of-page blocks are already flagged as out_of_bounds
+                        # above; there is no base-image region to sample.
+                        continue
+                    rx1, ry1, rx2, ry2 = region
+                    if rx2 - rx1 < 2 or ry2 - ry1 < 2:
+                        continue
+                    bg_levels = _luminance_levels(
+                        base_image.copy(rx1, ry1, rx2 - rx1, ry2 - ry1)
                     )
-                    page_warn += 1
+                fg_lum = _relative_luminance(block["frgb"]) * 255.0
+                stroke_width = float(block.get("stroke_width") or 0.0)
+                stroke_lum: float | None = None
+                if stroke_width > 0.0:
+                    try:
+                        blk = blk or AgentBlock(raw_blocks[bid], bid)
+                        stroke_rgb = blk.font_format.effective_stroke_color(
+                            auto_follow=_stroke_auto_follow_enabled()
+                        )
+                        stroke_lum = _relative_luminance(stroke_rgb) * 255.0
+                    except Exception:
+                        stroke_lum = _relative_luminance(
+                            [255 - int(c) for c in block["frgb"]]
+                        ) * 255.0
+                # Glyph sampling reports p25 as its second level: a quarter of
+                # the glyph area is the tolerance before warning. Rectangle
+                # fallbacks only have p10/p50/p90, so their darkest level is used.
+                if sampled == "glyphs" and len(bg_levels) > 1:
+                    threshold_level = bg_levels[1]
+                else:
+                    threshold_level = bg_levels[0]
+                fill_contrast = _contrast_ratio(fg_lum, threshold_level)
+                stroke_contrast = (
+                    _contrast_ratio(stroke_lum, threshold_level)
+                    if stroke_lum is not None
+                    else None
+                )
+                contrast = (
+                    max(fill_contrast, stroke_contrast)
+                    if stroke_contrast is not None
+                    else fill_contrast
+                )
+                if contrast < 2.0:
+                    backdrop = bg_levels[len(bg_levels) // 2]
+                    detail: dict[str, Any] = {
+                        "contrast": round(contrast, 2),
+                        "threshold": 2.0,
+                        "background_levels": [round(v, 1) for v in bg_levels],
+                        "sampled": sampled,
+                    }
+                    if backdrop < 128.0 and fg_lum < 128.0:
+                        detail["hint"] = (
+                            "backdrop under the text is dark: set frgb light "
+                            "(e.g. [255,255,255]) and/or add stroke_width"
+                        )
+                    if stroke_width > 0.0:
+                        detail["stroke_width"] = round(stroke_width, 3)
+                    # Text that is practically invisible (black on black) is a
+                    # defect, not a style warning.
+                    add_issue(
+                        "hard" if contrast < 1.3 else "warning",
+                        "low_contrast", page, block["id"], detail,
+                    )
+                    if contrast < 1.3:
+                        page_hard += 1
+                    else:
+                        page_warn += 1
         hard_total += page_hard
         warn_total += page_warn
         pages_report.append(
@@ -3214,6 +4656,7 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
     }
     passing_blocks = max(0, total_text_blocks - len(hard_refs))
     result = {
+        "ok": True,
         "schema": SCHEMA,
         "type": "typeset_qa",
         "engine": "ui_qml.block_text_renderer",
@@ -3223,6 +4666,7 @@ def run_qa(work_dir: str | Path, *, write: bool = True) -> dict[str, Any]:
             "pages": len(pages_report),
             "blocks": total_blocks,
             "text_blocks": total_text_blocks,
+            "translated_blocks": total_text_blocks,
             "hard_fail_count": hard_total,
             "warning_count": warn_total,
             "pass_rate_pct": round(passing_blocks * 100.0 / total_text_blocks, 1)
@@ -3328,6 +4772,24 @@ def build_proposal(
     note: str = "",
 ) -> dict[str, Any]:
     ctx = load_work_context(work_dir)
+    total_gate_blocks = sum(len(ctx.effective_blocks[name]) for name in ctx.page_order)
+    gate = workdir_gate_state(ctx.work, len(ctx.page_order), total_gate_blocks)
+    if gate["required"] and not gate["ready"]:
+        problems: list[str] = []
+        if gate["missing_docs"]:
+            problems.append("missing docs: " + ", ".join(gate["missing_docs"]))
+        if gate["unfilled_docs"]:
+            problems.append("unfilled templates: " + ", ".join(gate["unfilled_docs"]))
+        if not gate["confirmation_recorded"]:
+            problems.append(
+                "user confirmation is not recorded (set `- 确认状态：已确认` in "
+                "brief.md and record replies in decisions.md)"
+            )
+        raise ValueError(
+            "Large-book confirmation gate is not complete (pages >= 4 or total "
+            "blocks >= 20): " + "; ".join(problems) + ". Fill the work_dir docs, "
+            "ask the user to confirm, then rerun propose."
+        )
     review_result = validate_review(work_dir)
     qa_result = run_qa(work_dir, write=True)
     changes: list[dict[str, Any]] = []
@@ -3425,6 +4887,7 @@ def build_proposal(
             "fixed": review_result["fixed"],
         },
         "work_dir": str(ctx.work),
+        "workflow_gate": gate,
         "note": note or "",
     }
     target = Path(out).expanduser().resolve() if out else ctx.work / "proposal.json"
@@ -3442,10 +4905,10 @@ def build_proposal(
     }
 
 
-def _md_cell(text: Any, limit: int = 42) -> str:
+def _md_cell(text: Any, limit: int | None = 42) -> str:
     value = str(text or "").replace("\r", " ").replace("\n", " / ").replace("|", "\\|")
     value = value.strip()
-    if len(value) > limit:
+    if limit is not None and len(value) > limit:
         value = value[: limit - 1] + "…"
     return value or "—"
 
@@ -3497,7 +4960,7 @@ def _render_handoff_report(
             if text is None:
                 text = "（未改译文）"
             lines.append(
-                f"| {_md_cell(change.get('page'), 24)} | "
+                f"| {_md_cell(change.get('page'), 48)} | "
                 f"`{change.get('ref', '')}` | {_md_cell(fields_text, 48)} | "
                 f"{_md_cell(text)} |"
             )
@@ -3561,7 +5024,15 @@ def apply_proposal(
     proposal_path: str | Path,
     dest_dir: str | Path,
 ) -> dict[str, Any]:
-    proposal = _read_json(Path(proposal_path).expanduser().resolve())
+    resolved_proposal = Path(proposal_path).expanduser().resolve()
+    if not resolved_proposal.is_file():
+        raise ValueError(
+            f"Proposal file not found: {resolved_proposal}; run `propose` first"
+        )
+    try:
+        proposal = _read_json(resolved_proposal)
+    except Exception as exc:
+        raise ValueError(f"Proposal is not valid JSON: {resolved_proposal}: {exc}") from exc
     if not isinstance(proposal, dict) or proposal.get("type") != "typeset_proposal":
         raise ValueError("not a typeset_proposal JSON")
     if proposal.get("status") == "needs_fix":

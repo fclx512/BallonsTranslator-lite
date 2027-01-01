@@ -118,7 +118,7 @@ class AutoLayoutFit:
         self.rect = QRectF(rect)
         self.preferred_lines = (
             int(preferred_lines)
-            if preferred_lines is not None and int(preferred_lines) > 1
+            if preferred_lines is not None and int(preferred_lines) > 0
             else None
         )
         # Measure against both the exact frame (used by overflow checks) and
@@ -161,6 +161,11 @@ class AutoLayoutFit:
             )
             self._cache[key] = result
         return result
+
+    def line_count(self, size: float | None = None) -> int:
+        """Lines (vertical: columns) the renderer uses at ``size``."""
+        result = self._measure(self.target if size is None else size, False)
+        return int(getattr(result, "line_count", 0) or 0)
 
     def _fits_at(self, size: float, cap: float) -> bool:
         if self._rendered_px(size) > float(cap) + 1e-6:

@@ -1,0 +1,32 @@
+# Default search filtering for agent / ripgrep sessions.
+# Use `rg --no-ignore` or open a file explicitly for parity work.
+
+# Generated, local and dependency trees
+ballontrans_pylibs_win/
+data/
+logs/
+tmp/
+build/
+release/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Frozen legacy QtWidgets UI (reference only; QML lives in qml/ + ui_qml/).
+# Shared modules used by QML (pipeline_render, pipeline_runner, batch_ops,
+# region_redetect, text_engine/pipeline_formatting, etc.) stay searchable.
+ui/mainwindow.py
+ui/mainwindowbars.py
+ui/canvas.py
+ui/configpanel.py
+ui/drawingpanel.py
+ui/text_panel.py
+ui/scenetext_manager.py
+ui/fontstyle_manager.py
+ui/module_manager.py
+ui/workbench_preview.py
+ui/llm_profile_cards.py
+ui/text_engine/*
+!ui/text_engine/pipeline_formatting.py

@@ -307,6 +307,82 @@ def _encode_png(array) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def _decode_png(data: str):
+    """Decode a base64 PNG produced by ``_encode_png`` into a numpy array."""
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(io.BytesIO(base64.b64decode(str(data)))) as image:
+        return np.array(image)
+
+
+def _apply_inpaint_patches(
+    project, page_name: str, patches: list
+) -> tuple[list[int], list[dict]]:
+    """Composite block-task inpaint patches onto the page's inpainted image.
+
+    Only masked pixels are taken from each patch, so untouched pixels of the
+    patch window never overwrite earlier cleanup. The saved page mask is
+    widened by the same pixels so a later page-level inpaint keeps them.
+    """
+    import numpy as np
+
+    if project.img_array is None or project.current_img != page_name:
+        project.set_current_img(page_name)
+    base = (
+        np.copy(project.inpainted_array)
+        if getattr(project, "inpainted_array", None) is not None
+        else np.copy(project.img_array)
+    )
+    mask = getattr(project, "mask_array", None)
+    page_mask = (
+        np.copy(mask)
+        if mask is not None
+        else np.zeros(base.shape[:2], dtype=np.uint8)
+    )
+    applied: list[int] = []
+    errors: list[dict] = []
+    im_h, im_w = base.shape[:2]
+    for patch in patches:
+        try:
+            image = _decode_png(patch["image_png_b64"])
+            patch_mask = _decode_png(patch["mask_png_b64"])
+            x1, y1, x2, y2 = (int(v) for v in patch["rect"])
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(im_w, x2), min(im_h, y2)
+            if x2 <= x1 or y2 <= y1:
+                continue
+            image = image[: y2 - y1, : x2 - x1]
+            patch_mask = patch_mask[: y2 - y1, : x2 - x1]
+            selected = np.asarray(patch_mask) > 0
+            if not selected.any():
+                continue
+            region = base[y1:y2, x1:x2]
+            if base.ndim == 3:
+                channels = region.shape[2]
+                src = image[..., :channels] if image.ndim == 3 else image[..., None]
+                region[selected] = src[selected][:, :channels]
+            else:
+                region[selected] = image[selected]
+            page_mask[y1:y2, x1:x2] = np.maximum(
+                page_mask[y1:y2, x1:x2], selected.astype(np.uint8) * 255
+            )
+            applied.append(int(patch.get("id", len(applied))))
+        except Exception as exc:  # noqa: BLE001 - report per patch, keep going
+            errors.append({"id": patch.get("id"), "stage": "apply", "message": str(exc)})
+    if applied:
+        project.save_inpainted(page_name, base)
+        project.save_mask(page_name, page_mask)
+        project.mask_array = page_mask
+        project.inpainted_array = base
+        # The project JSON is deliberately not rewritten: serializing blocks
+        # again would change the Agent package hash and force a re-package.
+    return applied, errors
+
+
 def _run_block_task(job: dict, project) -> int:
     """Run one selected-block task (translate / OCR / inpaint combinations)."""
     payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
@@ -337,6 +413,13 @@ def _run_block_task(job: dict, project) -> int:
         summary.setdefault("request_id", request_id)
         summary.setdefault("blocks", [])
         summary.setdefault("inpaint_patches", [])
+        summary.setdefault("errors", [])
+        if job.get("apply_inpaint_patches"):
+            applied, apply_errors = _apply_inpaint_patches(
+                project, page_name, summary["inpaint_patches"]
+            )
+            summary["applied_patches"] = applied
+            summary["errors"] = list(summary["errors"]) + apply_errors
         _done("succeeded", "Block task finished.", summary)
         return 0
 
@@ -572,6 +655,10 @@ def _run_block_task(job: dict, project) -> int:
         "inpaint_patches": patches,
         "errors": block_errors,
     }
+    if job.get("apply_inpaint_patches") and patches:
+        applied, apply_errors = _apply_inpaint_patches(project, page_name, patches)
+        summary["applied_patches"] = applied
+        summary["errors"] = block_errors + apply_errors
     _done(
         "succeeded",
         f"Block task finished ({len(selected)} blocks).",

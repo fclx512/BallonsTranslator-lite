@@ -19,7 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "windows" if os.name == "nt" else "offs
 
 HAS_QML = True
 try:
-    from PySide6.QtGui import QColor, QGuiApplication, QImage
+    from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 except Exception:  # pragma: no cover - legacy env has no PySide6
     HAS_QML = False
 
@@ -102,9 +102,15 @@ class AgentTypesetSessionTest(unittest.TestCase):
             core.build_package(self.project, self.project / "work")
         result = core.build_package(self.project, self.work)
         self.assertTrue(result["ok"])
+        self.assertEqual(result["translated_blocks"], 1)
+        self.assertEqual(result["text_blocks"], 1)
+        source_ocr = Path(result["source_ocr"])
+        self.assertTrue(source_ocr.is_file())
+        self.assertIn("`0:0`", source_ocr.read_text(encoding="utf-8"))
         package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
         page = package["pages"][0]
         self.assertEqual(page["name"], "p1.png")
+        self.assertEqual(page["translated_block_count"], 1)
         block = page["blocks"][0]
         self.assertEqual(block["source"], "テスト")
         self.assertIn("fits", block["checks"])
@@ -127,7 +133,9 @@ class AgentTypesetSessionTest(unittest.TestCase):
         self.assertLess(fitted["after"]["font_size"], fitted["before"]["font_size"])
         # Horizontal box blocks keep their authored alignment.
         self.assertEqual(fitted["after"]["alignment"], 0)
-        self.assertEqual(core.run_qa(self.work)["verdict"], "pass")
+        qa_now = core.run_qa(self.work)
+        self.assertTrue(qa_now["ok"])
+        self.assertEqual(qa_now["verdict"], "pass")
 
         edit = core.edit_draft(
             self.work,
@@ -637,6 +645,12 @@ class AgentTypesetSessionTest(unittest.TestCase):
         self.assertTrue((project_out / "p1.png").is_file())
         self.assertTrue((project_out / "imgtrans_demo.json").is_file())
         self.assertTrue(work_out.is_dir())
+        for doc_name in (
+            "brief.md", "synopsis.md", "glossary.md", "questions.md", "decisions.md"
+        ):
+            self.assertTrue((work_out / doc_name).is_file(), doc_name)
+        self.assertIn("workflow_gate", prepared)
+        self.assertFalse(prepared["workflow_gate"]["required"])
         self.assertFalse(review_out.exists())
         self.assertEqual(
             core.build_package(project_out, work_out)["pages"], 1
@@ -674,6 +688,459 @@ class AgentTypesetSessionTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             core.show_blocks(self.work)
+
+    def test_large_book_gate_requires_docs_and_confirmation(self) -> None:
+        for name in ("p2.png", "p3.png", "p4.png"):
+            shutil.copy2(self.project / "p1.png", self.project / name)
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        for name in ("p2.png", "p3.png", "p4.png"):
+            payload["pages"][name] = []
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        core.build_package(self.project, self.work)
+        core.edit_draft(
+            self.work,
+            {"pages": {"p1.png": [{"id": 0, "translation": "短译", "font_size": 22}]}},
+        )
+        with self.assertRaisesRegex(ValueError, "Large-book confirmation gate"):
+            core.build_proposal(self.work)
+
+        core._write_workdir_doc_templates(self.work)
+        pending = core.workdir_gate_state(self.work, 4, 1)
+        self.assertTrue(pending["required"])
+        self.assertFalse(pending["ready"])
+        self.assertEqual(sorted(pending["unfilled_docs"]), sorted(core._WORKDIR_DOC_NAMES))
+        self.assertFalse(pending["confirmation_recorded"])
+
+        nl = chr(10)
+        docs = {
+            "brief.md": nl.join(["# 任务说明", "", "- 目标语言：简体中文", "- 确认状态：已确认", ""]),
+            "synopsis.md": nl.join(["# 梗概", "", "测试梗概。", ""]),
+            "glossary.md": nl.join(["# 术语表", "", "| 原文 | 译名 | 备注 |", "|---|---|---|", "| テスト | 测试 | |", ""]),
+            "questions.md": nl.join(["# 待确认问题", "", "无", ""]),
+            "decisions.md": nl.join(["# 用户确认记录", "", "- 状态：已确认", "- 用户确认按建议继续。", ""]),
+        }
+        for name, text in docs.items():
+            (self.work / name).write_text(text, encoding="utf-8")
+        ready = core.workdir_gate_state(self.work, 4, 1)
+        self.assertTrue(ready["ready"])
+        self.assertTrue(ready["confirmation_recorded"])
+
+        core.inspect_work(self.work)
+        self._write_review()
+        proposal = core.build_proposal(self.work, note="gate passed")
+        self.assertEqual(proposal["status"], "ready_for_review")
+
+    def test_source_outline_hint_is_advisory_only(self) -> None:
+        image = QImage(320, 260, QImage.Format.Format_RGB32)
+        image.fill(QColor(128, 128, 128))
+        painter = QPainter(image)
+        try:
+            painter.fillRect(60, 50, 200, 160, QColor(255, 255, 255))
+            painter.fillRect(95, 80, 130, 100, QColor(0, 0, 0))
+        finally:
+            painter.end()
+        self.assertTrue(image.save(str(self.project / "p1.png"), "PNG"))
+
+        result = core.build_package(self.project, self.work)
+        self.assertGreaterEqual(result["source_outline_hints"], 1)
+        package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
+        hint = package["pages"][0]["blocks"][0].get("source_outline_hint")
+        self.assertIsNotNone(hint)
+        self.assertEqual(hint["light_rgb"], [255, 255, 255])
+        self.assertEqual(hint["dark_rgb"], [0, 0, 0])
+        source_ocr = Path(result["source_ocr"]).read_text(encoding="utf-8")
+        self.assertIn("source_outline_hint(advisory)", source_ocr)
+
+        qa = core.run_qa(self.work)
+        hints = [
+            issue for issue in qa["issues"]
+            if issue["code"] == "source_outline_hint"
+        ]
+        self.assertEqual(len(hints), 1)
+        self.assertFalse(hints[0].get("ack_required", False))
+        payload = json.loads(
+            (self.project / "imgtrans_proj.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            float(payload["pages"]["p1.png"][0]["fontformat"].get("stroke_width", 0.0)),
+            0.0,
+        )
+
+    def test_qa_contrast_counts_stroke_on_dark_background(self) -> None:
+        image = QImage(320, 260, QImage.Format.Format_RGB32)
+        image.fill(QColor(0, 0, 0))
+        image.save(str(self.project / "p1.png"), "PNG")
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        block = payload["pages"]["p1.png"][0]
+        block["translation"] = "短译"
+        block["fontformat"]["frgb"] = [0, 0, 0]
+        block["fontformat"]["font_size"] = 22.0
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        core.build_package(self.project, self.work)
+        without_stroke = core.run_qa(self.work)
+        self.assertIn(
+            "low_contrast", {issue["code"] for issue in without_stroke["issues"]}
+        )
+        core.edit_draft(
+            self.work, {"pages": {"p1.png": [{"id": 0, "stroke_width": 0.15}]}}
+        )
+        with_stroke = core.run_qa(self.work)
+        self.assertNotIn(
+            "low_contrast", {issue["code"] for issue in with_stroke["issues"]}
+        )
+
+    def _vertical_legacy_block(self, **updates) -> None:
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        block = payload["pages"]["p1.png"][0]
+        block.pop("_source_font_size", None)
+        block.update(
+            {
+                "rich_text": "",
+                "bubble_layout": False,
+                "src_is_vertical": True,
+                "_detected_font_size": -1.0,
+            }
+        )
+        block["fontformat"].update(
+            {
+                "font_size": 40.0,
+                "vertical": True,
+                "alignment": 1,
+                "vertical_alignment": 0,
+                "line_spacing": 1.2,
+                "letter_spacing": 1.1,
+            }
+        )
+        block.update(updates)
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        return payload_path
+
+    def test_fit_grows_back_after_translation_shortens(self) -> None:
+        self._vertical_legacy_block(
+            xyxy=[30, 30, 150, 250], translation="这是一段很长很长的测试译文"
+        )
+        core.build_package(self.project, self.work)
+        shrunk = core.fit_draft(self.work)["results"][0]
+        self.assertLess(shrunk["after"]["font_size"], 40.0)
+        core.edit_draft(
+            self.work, {"pages": {"p1.png": [{"id": 0, "translation": "短句"}]}}
+        )
+        regrown = core.fit_draft(self.work)["results"][0]
+        self.assertEqual(regrown["after"]["font_size"], 40.0)
+        # An explicitly authored smaller size stays the cap.
+        core.edit_draft(
+            self.work, {"pages": {"p1.png": [{"id": 0, "font_size": 20}]}}
+        )
+        explicit = core.fit_draft(self.work)["results"][0]
+        self.assertEqual(explicit["after"]["font_size"], 20.0)
+
+    def test_fit_falls_back_to_page_style_for_implausible_size(self) -> None:
+        payload_path = self._vertical_legacy_block(
+            xyxy=[30, 30, 150, 250], translation="短句"
+        )
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        first = payload["pages"]["p1.png"][0]
+        second = copy.deepcopy(first)
+        second["xyxy"] = [170, 30, 290, 250]
+        first["fontformat"]["font_size"] = 1.0
+        payload["pages"]["p1.png"] = [first, second]
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        core.build_package(self.project, self.work)
+        package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
+        attention = {
+            flag["code"] for flag in package["pages"][0]["blocks"][0]["attention"]
+        }
+        self.assertIn("abnormal_font_size", attention)
+        rows = {row["id"]: row for row in core.fit_draft(self.work)["results"]}
+        self.assertEqual(rows[0]["after"]["font_size"], 40.0)
+
+    def test_fit_keeps_short_vertical_translation_in_one_column(self) -> None:
+        self._vertical_legacy_block(
+            xyxy=[30, 30, 150, 220], translation="回头再逗他"
+        )
+        core.build_package(self.project, self.work)
+        row = core.fit_draft(self.work)["results"][0]
+        self.assertEqual(row["lines"], 1)
+        self.assertTrue(row["single_column"])
+        self.assertLess(row["after"]["font_size"], 40.0)
+        self.assertGreaterEqual(row["after"]["font_size"], 0.7 * 40.0)
+        # A long translation wraps naturally instead of shrinking too far.
+        core.edit_draft(
+            self.work,
+            {
+                "pages": {
+                    "p1.png": [
+                        {"id": 0, "translation": "这是一段很长很长的测试译文需要自然分列"}
+                    ]
+                }
+            },
+        )
+        wrapped = core.fit_draft(self.work)["results"][0]
+        self.assertFalse(wrapped["single_column"])
+        self.assertGreaterEqual(wrapped["lines"], 2)
+
+    def test_qa_contrast_samples_under_glyphs_not_the_block_box(self) -> None:
+        # Dark artwork fills the block rectangle on both sides of a white
+        # bubble: the old whole-rectangle sample saw it as a dark backdrop.
+        image = QImage(320, 260, QImage.Format.Format_RGB32)
+        image.fill(QColor(255, 255, 255))
+        painter = QPainter(image)
+        try:
+            painter.fillRect(30, 30, 40, 200, QColor(0, 0, 0))
+            painter.fillRect(250, 30, 40, 200, QColor(0, 0, 0))
+        finally:
+            painter.end()
+        self.assertTrue(image.save(str(self.project / "p1.png"), "PNG"))
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        block = payload["pages"]["p1.png"][0]
+        block["translation"] = "短译"
+        block["fontformat"]["frgb"] = [0, 0, 0]
+        block["fontformat"]["font_size"] = 22.0
+        block["fontformat"]["alignment"] = 1
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        core.build_package(self.project, self.work)
+        qa = core.run_qa(self.work)
+        self.assertNotIn("low_contrast", {issue["code"] for issue in qa["issues"]})
+
+    def test_package_flags_text_rule_anomalies_on_imported_projects(self) -> None:
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        block = payload["pages"]["p1.png"][0]
+        block["text"] = ["これめちゃ大変じやない！？"]
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        result = core.build_package(self.project, self.work)
+        package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
+        attention = {
+            flag["code"]: flag for flag in package["pages"][0]["blocks"][0]["attention"]
+        }
+        self.assertEqual(
+            attention["ocr_low_conf"]["detail"]["reasons"], ["fullsize_combining_kana"]
+        )
+        source_ocr = Path(result["source_ocr"]).read_text(encoding="utf-8")
+        self.assertIn("fullsize_combining_kana", source_ocr)
+        self.assertIn("| H | [30, 30, 290, 230] |", source_ocr)
+
+    def _residue_pair(self, keep):
+        """Source page with three columns of dark strokes; keep(c, y) picks the strokes left in the base."""
+
+        def draw(predicate):
+            image = QImage(160, 220, QImage.Format.Format_RGB32)
+            image.fill(QColor(255, 255, 255))
+            painter = QPainter(image)
+            try:
+                for column, x in enumerate((45, 70, 95)):
+                    for y in range(30, 190, 16):
+                        if predicate(column, y):
+                            painter.fillRect(x, y, 10, 10, QColor(0, 0, 0))
+            finally:
+                painter.end()
+            return image
+
+        raw = [{"xyxy": [30, 20, 130, 200], "lines": [[[30, 20], [130, 20], [130, 200], [30, 200]]]}]
+
+        def run(base):
+            summaries = [{"id": 0, "source": "あの…なんかへンかな"}]
+            count = core._attach_base_residue(summaries, raw, draw(lambda c, y: True), base)
+            return count, summaries[0].get("base_residue")
+
+        return draw, run
+
+    def test_base_residue_flags_untouched_text_but_not_outline_or_clean_base(self) -> None:
+        draw, run = self._residue_pair(None)
+        count, detail = run(draw(lambda c, y: True))
+        self.assertEqual(count, 1)
+        self.assertEqual(detail["unchanged_lettering_ratio"], 1.0)
+        self.assertEqual(run(draw(lambda c, y: False))[0], 0)
+        # An untouched bubble outline alone is line art, not lettering.
+        outline = QImage(160, 220, QImage.Format.Format_RGB32)
+        outline.fill(QColor(255, 255, 255))
+        painter = QPainter(outline)
+        try:
+            painter.setPen(QColor(0, 0, 0))
+            painter.setBrush(QColor(255, 255, 255))
+            painter.drawRect(30, 20, 100, 180)
+        finally:
+            painter.end()
+        self.assertEqual(run(outline)[0], 0)
+
+    def test_base_residue_partial_clean_still_flags_leftover_column(self) -> None:
+        draw, run = self._residue_pair(None)
+        # One of three columns plus half of the next survives: the ratio drops
+        # below the main threshold while a big chunk of ink is still there.
+        base = draw(lambda c, y: c == 0 or (c == 1 and y < 100))
+        count, detail = run(base)
+        self.assertEqual(count, 1)
+        self.assertLess(detail["unchanged_lettering_ratio"], 0.55)
+        self.assertGreaterEqual(detail["leftover_pixels"], 400)
+
+    def test_package_builds_low_conf_sheet(self) -> None:
+        payload_path = self.project / "imgtrans_proj.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        payload["pages"]["p1.png"][0]["text"] = ["これめちゃ大変じやない！？"]
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        result = core.build_package(self.project, self.work)
+        self.assertEqual(result["low_conf_blocks"], 1)
+        self.assertEqual(len(result["low_conf_sheets"]), 1)
+        self.assertTrue((self.work / result["low_conf_sheets"][0]).is_file())
+        package = json.loads((self.work / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["low_conf_sheets"][0]["refs"], ["0:0"])
+
+    def test_blocks_add_delete_repackages_and_remaps_draft(self) -> None:
+        core.build_package(self.project, self.work)
+        added = core.mutate_blocks(
+            self.work,
+            add={
+                "page": 0,
+                "xyxy": [20, 20, 90, 200],
+                "source": "追加",
+                "vertical": True,
+            },
+        )
+        self.assertTrue(added["ok"])
+        self.assertEqual(added["blocks"], 2)
+        self.assertEqual(added["added_count"], 1)
+        self.assertEqual(added["added"][0]["ref"], "0:1")
+        core.edit_draft(
+            self.work,
+            {
+                "pages": {
+                    "p1.png": [
+                        {"id": 1, "translation": "追记"},
+                        {
+                            "id": 1,
+                            "xyxy": [20, 20, 100, 200],
+                            "lines": [[[20, 20], [100, 20], [100, 200], [20, 200]]],
+                        },
+                    ]
+                }
+            },
+        )
+        deleted = core.mutate_blocks(self.work, delete="0:0")
+        self.assertEqual(deleted["blocks"], 1)
+        self.assertEqual(deleted["deleted"], ["0:0"])
+        blocks = core.show_blocks(self.work)["blocks"]
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["ref"], "0:0")
+        self.assertEqual(blocks[0]["source"], "追加")
+        self.assertEqual(blocks[0]["translation"], "追记")
+        self.assertEqual(blocks[0]["xyxy"], [20.0, 20.0, 100.0, 200.0])
+        self.assertTrue(blocks[0]["vertical"])
+        with self.assertRaises(ValueError):
+            core.mutate_blocks(self.work)
+        with self.assertRaises(ValueError):
+            core.mutate_blocks(self.work, add={"page": 0, "xyxy": [1, 1, 999, 999]})
+
+    def test_repair_blocks_runs_block_task_with_apply_flag(self) -> None:
+        core.build_package(self.project, self.work)
+        fake = self.root / "fake_worker.py"
+        fake.write_text(
+            "import json, sys\n"
+            "job = json.loads(open(sys.argv[2], encoding='utf-8').read())\n"
+            "assert job['task_mode'] == 'block' and job['apply_inpaint_patches'] is True\n"
+            "assert job['payload']['mode'] == 3 and job['payload']['selected_ids'] == [0]\n"
+            "assert job['payload']['blocks'][0]['block']['xyxy'] == [30, 30, 290, 230]\n"
+            "print('BT_PIPE_EVENT ' + json.dumps({'type': 'done', 'status': 'succeeded',\n"
+            "  'message': 'ok', 'summary': {'applied_patches': [0], 'errors': []}}))\n",
+            encoding="utf-8",
+        )
+        result = core.repair_blocks(
+            self.work, "0:0", worker_script=fake, pipeline_python=sys.executable
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["repaired_blocks"], 1)
+        self.assertEqual(result["pages"][0]["repaired"], [0])
+        self.assertEqual(result["inpainter"], "lg_inpaint")
+        with self.assertRaises(ValueError):
+            core.repair_blocks(
+                self.work, "9:0", worker_script=fake, pipeline_python=sys.executable
+            )
+
+    def test_worker_applies_only_masked_patch_pixels(self) -> None:
+        import numpy as np
+
+        from ui_qml import qml_pipeline_worker as worker
+
+        class FakeProject:
+            def __init__(self) -> None:
+                self.current_img = "p1.png"
+                self.img_array = np.full((20, 20, 3), 100, np.uint8)
+                self.inpainted_array = np.full((20, 20, 3), 100, np.uint8)
+                self.mask_array = np.zeros((20, 20), np.uint8)
+                self.saved: dict = {}
+
+            def save_inpainted(self, name, img):
+                self.saved["inpainted"] = img
+
+            def save_mask(self, name, mask):
+                self.saved["mask"] = mask
+
+            def update_page_progress(self, name, bits):
+                self.saved["bits"] = bits
+
+            def save(self):
+                self.saved["saved"] = True
+
+        patch = np.full((10, 10, 3), 255, np.uint8)
+        patch_mask = np.zeros((10, 10), np.uint8)
+        patch_mask[2:5, 2:5] = 255
+        project = FakeProject()
+        applied, errors = worker._apply_inpaint_patches(
+            project,
+            "p1.png",
+            [
+                {
+                    "id": 3,
+                    "rect": [5, 5, 15, 15],
+                    "image_png_b64": worker._encode_png(patch),
+                    "mask_png_b64": worker._encode_png(patch_mask),
+                }
+            ],
+        )
+        self.assertEqual(applied, [3])
+        self.assertEqual(errors, [])
+        out = project.saved["inpainted"]
+        self.assertTrue((out[7:10, 7:10] == 255).all())
+        self.assertTrue((out[5:7, 5:15] == 100).all())
+        self.assertEqual(int(project.saved["mask"].sum()), 255 * 9)
+        # The project JSON stays untouched so the Agent package hash survives.
+        self.assertNotIn("saved", project.saved)
+        self.assertNotIn("bits", project.saved)
+
+    def test_agent_guide_exposes_workflow_contract(self) -> None:
+        guide = core.agent_guide()
+        self.assertTrue(guide["ok"])
+        self.assertIn("<project_dir>", guide["loop"][1])
+        workflow = guide["workflow"]
+        self.assertTrue(workflow["phases"])
+        self.assertTrue(workflow["human_checkpoints"])
+        self.assertIn("blocks=0", workflow["phases"][1])
+        self.assertIn("pages >= 4 or total blocks >= 20", workflow["phases"][2])
+        self.assertIn("glossary.md", guide["workdir_docs"]["glossary"])
+        self.assertIn("run_quality.json", guide["monitoring"]["automatic"])
+        self.assertTrue(guide["access"]["surfaces"].startswith("CLI and MCP only"))
+        topic = core.agent_guide("typesetting_norms")
+        self.assertEqual(topic["type"], "agent_typeset_guide_topic")
+        self.assertIn("line_breaks", topic["data"])
+        with self.assertRaises(ValueError):
+            core.agent_guide("no_such_topic")
 
 
 if __name__ == "__main__":

@@ -192,15 +192,63 @@ def _run_full_steps(failures):
     if find_spec("pytest") is None:
         print("⏭  pytest: 未安装，跳过")
     else:
-        r = _run([_py(), "-m", "pytest", "tests/", "-v", "--tb=short"], timeout=600)
+        r = _run([_py(), "-m", "pytest", "tests/", "-q", "--tb=short"], timeout=600)
         if r.returncode == 0:
             print("✅ pytest: tests/ 运行通过（可选项由用例显式跳过）")
         else:
             failures += 1
             print("❌ pytest: 测试失败或未正常完成")
-            _dump(r)
+            output = "\n".join(
+                part for part in (r.stdout, r.stderr) if part and part.strip()
+            ).strip()
+            log_path = ROOT / "tmp" / "verify_pytest.log"
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(output + "\n", encoding="utf-8")
+                print(f"   完整日志：{log_path.relative_to(ROOT)}")
+                lines = output.splitlines()
+                tail = lines[-60:] if len(lines) > 60 else lines
+                if tail:
+                    print("\n".join(tail))
+            except OSError:
+                _dump(r)
 
     return failures
+
+
+def _check_context_budget(untracked):
+    """Keep always-loaded instructions and new source files bounded."""
+    agents = ROOT / "AGENTS.md"
+    if not agents.is_file():
+        print("❌ 上下文预算: 缺少 AGENTS.md")
+        return False
+    text = agents.read_text(encoding="utf-8", errors="replace")
+    lines = len(text.splitlines())
+    size = len(text.encode("utf-8"))
+    if lines > 200 or size > 16 * 1024:
+        print(
+            f"❌ 上下文预算: AGENTS.md 过大（{lines} 行 / {size} 字节；"
+            "上限 200 行 / 16KB）"
+        )
+        return False
+    oversized = []
+    for raw in untracked:
+        path = ROOT / raw
+        if path.suffix not in (".py", ".qml") or not path.is_file():
+            continue
+        try:
+            count = sum(1 for _ in path.open("r", encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if count > 2500:
+            oversized.append(f"{raw}({count})")
+    if oversized:
+        print(
+            "❌ 上下文预算: 新增源码文件过大（>2500 行）：" + ", ".join(oversized)
+        )
+        return False
+    print(f"✅ 上下文预算: AGENTS.md {lines} 行 / {size} 字节，新增源码文件尺寸正常")
+    return True
 
 
 def main():
@@ -245,6 +293,18 @@ def main():
             failures += 1
             print(f"❌ 语法: 失败（{label}）")
             _dump(r)
+
+    # ── 1a. context budget ───────────────────────────────────────────────
+    if not _check_context_budget(untracked):
+        failures += 1
+
+    r = _run([_py(), str(ROOT / "scripts" / "check_dead_code.py")])
+    if r.returncode == 0:
+        print("✅ 死代码: 无同模块重复定义或跨文件复制长函数")
+    else:
+        failures += 1
+        print("❌ 死代码: 检测到重复定义或复制长函数")
+        _dump(r)
 
     # ── 1b. i18n call shape ─────────────────────────────────────────────
     r = _run([_py(), str(ROOT / "scripts" / "check_i18n_syntax.py")])
