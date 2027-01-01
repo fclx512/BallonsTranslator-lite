@@ -6,8 +6,8 @@
 （发版前跑 `scripts/generate_manifest.py` 重新生成）。
 
 **统一入口是 `scripts/verify.py`**：按固定步骤跑代码/文档门禁，成功每步一行，失败
-完整打印；步骤清单以脚本 docstring 与 `--help` 为准。发版前加 `--full` 追加 ruff +
-pytest（未安装时自动跳过）。上游巡检只提醒不阻断。pytest 与独立启动冒烟自动启用
+打印摘要（完整 pytest 日志落 `tmp/verify_pytest.log`）；步骤清单以脚本 docstring 与
+`--help` 为准。发版前加 `--full` 追加 ruff + pytest（未安装时自动跳过）。上游巡检只提醒不阻断。pytest 与独立启动冒烟自动启用
 `scripts/test_config_sandbox.py` 的配置隔离；`scripts/verify.py::_check_config_unchanged`
 还会核对真实 config 目录的内容与修改时间，变化即失败。各脚本的完整参数与行为以
 源码 docstring / `--help` 为准，本表只留用途与不可从代码直接看出的约束。
@@ -16,7 +16,7 @@ pytest（未安装时自动跳过）。上游巡检只提醒不阻断。pytest �
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/verify.py` | 一键门禁入口：语法 → i18n 调用形状 → 文档 → 配置字段 → 原生控件 → Qt 导入 → 快捷键登记 → 审计 → 展示台 → 上游巡检 → i18n → 动画节奏 → 动画光标（按改动触发）→ qm（按改动触发）→ 冒烟（`--smoke` 或启动链改动）；`--all` 全量语法，`--full` 追加 ruff+pytest |
+| `scripts/verify.py` | 一键门禁入口：语法 → 上下文预算（AGENTS 行数/大小、新增源码文件上限）→ 死代码/重复长函数 → i18n 调用形状 → 文档 → 配置字段 → 原生控件 → Qt 导入 → 快捷键登记 → 审计 → 展示台 → 上游巡检 → i18n → 动画节奏 → 动画光标（按改动触发）→ qm（按改动触发）→ 冒烟（`--smoke` 或启动链改动）；`--all` 全量语法，`--full` 追加 ruff+pytest（安静模式，失败写完整日志） |
 | `scripts/test_config_sandbox.py` | 测试配置隔离：pytest 收集前与启动冒烟共用临时配置目录，audit hook 拒绝真实 config 目录写入/替换/删除；非独立入口，由 `tests/conftest.py` 与 `tests/test_startup_imports.py` 启用 |
 | `scripts/check_syntax.py` | 语法检查（编译 + 混合缩进 + UTF-8 BOM） |
 | `scripts/check_i18n_syntax.py` | 检查 `self.tr()` 首参 f-string/运行时拼接/相邻字面量隐式拼接、`QCoreApplication.translate()` 前两参非字面量；跳过 suspended 文件，豁免登记在脚本 `ALLOWED_DYNAMIC` |
@@ -25,6 +25,7 @@ pytest（未安装时自动跳过）。上游巡检只提醒不阻断。pytest �
 | `scripts/check_shortcut_registry.py` | 快捷键三表/`_install_shortcuts()` 注册一致；`ui/` 无新增 `setShortcut()`（存量按文件计数只许降） |
 | `scripts/check_docs.py` | 校验 `AGENTS.md`、`docs/` 与 `scripts/README.md`/`scripts/probes/README.md` 的路径引用（支持点分形式）、符号引用、行号引用、相对链接、`docs/项目概述.md` 文档索引完整、scripts/README 表格登记齐全；跳过 `tmp/` 等运行时路径与 `经验教训.md` |
 | `scripts/check_audit.py` | 审计登记表契约：deprecated 残留引用 / suspended 被主 UI import / dormant_symbols 未接线；未登记删除只告警不阻断 |
+| `scripts/check_dead_code.py` | 活跃 Python 树（`ui_qml`/`tools`/`utils`/`modules`/`scripts`，不含冻结 legacy `ui/`）的同模块顶层重名定义与跨文件复制长函数（≥25 条 AST 语句）门禁 |
 | `scripts/check_showcase.py` | `ui/custom_widget` 导出必须在 `scripts/style_showcase.py` 展示或 `EXCLUDED` 登记（纯 AST） |
 | `scripts/check_upstream_drift.py` | 上游富文本/效果/工程写入契约漂移巡检（纯 AST，只报相对基线新变化；上游不存在自动跳过；`--update-baseline` 重算，`--print` 打印契约面） |
 | `scripts/check_cuda_env.py` | CUDA 索引存活 + 指定解释器 torch/onnxruntime 只读体检（不安装） |

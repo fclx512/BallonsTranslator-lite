@@ -27,7 +27,7 @@ UI 风格紧凑克制、信息清楚；禁止 emoji 当图标/按钮/状态，�
 - 删除文件前先在 `scripts/audit_registry.json` 登记 `deprecated`。
 - 画布取色只走 `ui/canvas.py::enter_color_sample_mode`；不要再往侧栏塞自绘取样视图（`ui/workbench_preview.py::_PreviewCanvas` 只服务审批预览）。
 - 全局样式库是纯模板存储，绝不自动应用到块（`utils/global_styles.py`）。
-- QML 是唯一维护界面（`qml/` + `ui_qml/`）：上游 UI 语义在 QML 重写并过 `scripts/ui_parity.py`、`ui_qml/main_window_demo.py --smoke` 与 `ui_qml/compat_regression`；共享算法/模块改动合入 legacy/shared，不为 legacy QtWidgets 界面新增外观/交互；legacy UI 冻结保留作 worker/逐画面 parity 参考，不排期删除（旧界面基线另存本地分支 `backup/legacy-ui`）。`ui_qml/` 只导入 PySide6，不把 qtpy/PyQt6/QtWidgets 拉进 QML 进程；`utils/shared` 等由 QML 共用的模块按现有 PySide6 兼容路径使用。
+- QML 是唯一维护界面（`qml/` + `ui_qml/`）：上游 UI 语义在 QML 重写并过 `scripts/ui_parity.py`、`ui_qml/main_window_demo.py --smoke` 与 `ui_qml/compat_regression`；共享算法/模块改动合入 legacy/shared，不为 legacy QtWidgets 界面新增外观/交互；legacy UI 冻结保留作 worker/逐画面 parity 参考，不排期删除（旧界面基线另存本地分支 `backup/legacy-ui`）；做 QML 任务时默认只在 `qml/` 与 `ui_qml/` 内搜索定位，legacy 界面文件仅按需打开，大文件先按符号查行。`ui_qml/` 只导入 PySide6，不把 qtpy/PyQt6/QtWidgets 拉进 QML 进程；`utils/shared` 等由 QML 共用的模块按现有 PySide6 兼容路径使用。
 - 工作台/预览/批量的产品口径见 `docs/技术实现/AI辅助功能_设计与实现.md`，不要凭直觉改默认行为。
 
 ## 文档

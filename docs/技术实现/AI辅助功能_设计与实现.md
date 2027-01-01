@@ -2,12 +2,13 @@
 
 > **本文是 AI 辅助功能的唯一设计文档**：框级动作、低置信度标签、菜单工具与泛用工作台。
 > 前身文档已删除并登记于 `scripts/audit_registry.json`，仍有效的内容收进本文。
-> **翻译 agent 的架构基线另见** [翻译agent化_设计方案](翻译agent化_设计方案.md)。
+> **翻译 agent 的退役记录另见** [翻译agent化_设计方案_存档](翻译agent化_设计方案_存档.md)。
 >
-> 状态（2026-12-01）：标签体系收敛为**只有一个程序标签 `ocr_low_conf`**；人工待办、
-> 手写/拟声指示、误识别筛选器、两个待办队列与误识别批量删除**整体退役**；
-> 工作台只保留「合并相邻文本框」「简单背景修复」两个批量任务 + 取色调板 + 翻译准备；
-> 左侧常驻翻译准备侧栏已拆除，翻译准备改由 Tools 工具窗口打开。
+> 状态（2027-01-01）：标签体系收敛为**只有一个程序标签 `ocr_low_conf`**；人工待办、
+> 手写/拟声指示、误识别筛选器、两个待办队列与误识别批量删除、翻译准备（术语/剧情工作台）、
+> `AgentTranslator` 与每页摘要/梗概注入**整体退役**；工作台只保留「合并相邻文本框」
+> 「简单背景修复」两个批量任务 + 取色调板；整书翻译交外部 Agent（CLI/MCP + 工作目录文档），
+> 应用内审校纠偏提供「翻译本句」「翻译本页」（§4.1）。
 > 代码注释里的「设计 §X」即指本文节号。
 
 ---
@@ -21,23 +22,22 @@
 4. **人审查优先。** 除明确可完全放心交由代码处理的事务，都应由用户确认；批量行为一律弹窗告知后果。
 5. **细致调整永远留给人**（措辞语气、单框间距、存疑行取舍），AI 只标注、不代劳。
 
-**已明确不做**（不再重新提议）：外部宿主与 MCP、通用对话／自由探索入口、把置信度分数喂给模型、块标签进右侧文本区。
+**已明确不做**（不再重新提议）：应用内通用对话／自由探索入口、把置信度分数喂给模型、块标签进右侧文本区。
 
 ## 2. 体系总览
 
 ```text
-   项目原文 ──只读工具──▶ 工作台会话 agent ──两个 patch 工具──▶ 草稿表 ──人审＋Apply──▶ 落盘
-   （术语／剧情两个任务）                      （只写草稿，零写盘）        │
-                                                                          ▼
-                                                     术语表 JSON ＋ 项目内每页摘要/全局梗概
-                                                                          │
-                                                       翻译 agent 按页消费：术语命中 + 梗概 + 前页历史
+   图片/项目 ──外部 Agent（CLI / MCP）──▶ prepare/preprocess/typeset ──▶ 审校副本 ──人工审校──▶ 落盘
+                                             │
+                                             ▼
+                          工作目录文档：brief.md / synopsis.md / glossary.md / questions.md / decisions.md
 
    OCR 分数 ──▶ 低置信度程序标签（ocr_low_conf）──▶ 画布徽标
-   人看到可疑块 ──▶ 右键「校对原文／重译」──▶ 单轮 AI 草稿 ──▶ 确认卡 ──▶ 写回（进全局撤销栈）
+   人看到可疑块 ──▶ 右键「校对原文」──▶ 单轮 AI 草稿 ──▶ 确认卡 ──▶ 写回（进全局撤销栈）
+   人工审校译文 ──▶ 右键/右栏「翻译本句」「翻译本页」──▶ 1–4 个候选 ──▶ 选择应用 ──▶ 写入译文（进全局撤销栈）
 ```
 
-三方分工：**程序做筛选（零 AI 消耗）→ AI 做判断（定点单轮）→ 人做取舍（确认／驳回）**。
+三方分工：**程序做筛选（零 AI 消耗）→ AI 做判断（定点单轮/候选）→ 人做取舍（确认／驳回）**。
 
 ## 3. 低置信度标签
 
@@ -46,13 +46,13 @@
 
 | id | 语义 | 来源 | 界面 |
 |---|---|---|---|
-| `ocr_low_conf` | OCR 报的分数低于阈值（条目内带 `score`） | 程序 | 画布徽标（`pcfg.show_tag_badge` 可关） |
+| `ocr_low_conf` | 引擎分数低于阈值（条目可带 `score`）或确定性文本异常规则命中（条目带 `reasons`） | 程序 | 画布徽标（`pcfg.show_tag_badge` 可关） |
 
-- **唯一写入点** `utils/block_tags.py::apply_ocr_confidence_tag`：分数取该块各行的**最差**值，由 `modules/ocr/ocr_onnx.py` 在 OCR 后写入；不覆写旧项目里人工来源的同名条目。
+- **写入点**：引擎分数由 `utils/block_tags.py::apply_ocr_confidence_tag` 写入（`paddleocr_v6_onnx` 阈值 0.8；`paddleocr_vl_1_8_manga_ft` 取 llama-server token logprobs 的最小 token 概率，阈值 0.95）；OCR 完成后 `modules/ocr/base.py` 统一调用 `utils/ocr_quality.py::detect_ocr_text_anomalies` 与 `utils/block_tags.py::apply_ocr_text_anomaly_tag` 追加 `reasons`（行首孤立 `ー`、`ー・`、`・・・`、`…・` 混排），不改原文；不覆写旧项目里人工来源的同名条目。
 - **人工编辑即知情**：原文被改写后清除该块全部程序标签（`utils/block_tags.py::prune_program_tags_after_source_edit`；写原文的框级动作直接调 `utils/block_tags.py::clear_program_tags`）。译文编辑不清。
 - **没有人工打标入口、没有待办队列、没有 `reviewed` 表态**；重跑 OCR 即刷新分数与标签。
 - 旧工程里的历史 id（人工待办、误识别、手写/拟声）**读取时忽略、原样保留不重写**——界面不显示，也不做批量迁移。`utils/block_tags.py::sorted_tag_ids` 只返回 `ocr_low_conf`。
-- 低置信度只在报分数的 OCR 引擎下出现（如 `paddleocr_v6_onnx`）；PaddleOCR-VL 生成式 OCR 没有可信分数，不会产生该标签。
+- 引擎覆盖：`paddleocr_v6_onnx` 有行分数；`paddleocr_vl_1_8_manga_ft` 有 token logprob；官方 `paddleocr_vl_1_8` 与 `llm_ocr` 没有数值置信度，但仍会应用确定性文本异常规则。不同引擎分数口径不可直接比较。
 
 ## 4. 框级动作
 
@@ -68,6 +68,17 @@
 - `BlockActionDef.consumes` 只声明应用后清哪条问题记录：原文校正清 `ocr_low_conf`；重译不清任何记录。
 - 视觉动作依赖 `vision_support` 点亮的 LLM Profile，无可用时明确引导用户配置。
 
+### 4.1 审校期翻译辅助：翻译本句 / 翻译本页（QML，已实现）
+
+QML 主界面在审校纠偏阶段提供两个 LLM 功能项，取代旧画布右键 `translate`（批量翻译只保留运行管线入口）。`AgentTranslator`、术语/剧情工作台与每页摘要/全局梗概注入已退役；应用内翻译引擎对齐上游并精简交互（不再暴露单框翻译模式、历史注入、术语/剧情设置等 UI）。外部 Agent 准备的工作目录文档（`glossary.md`/`synopsis.md`/`brief.md`）是审校期上下文的来源，见 `docs/技术实现/Agent嵌字接口_设计与实现.md` §1.2。
+
+- **入口**：画布右键菜单与右栏文本卡动作区（`qml/typing_prototype/TextListPanel.qml`）；「翻译本句」作用于当前单选块，无原文时禁用；「翻译本页」作用于当前页所有有原文的块。旧的 `translate` 菜单项不再存在，保存的旧菜单顺序在 `ui_qml/main_window_controller.py::_merge_context_menu_order` 中迁移为 `translate_sentence`/`translate_page`。
+- **上下文**：已授权自动读取，无需逐次确认：当前块/整页源文与现有译文、相邻页摘要（`ui_qml/review_translate.py::summarize_neighbor_blocks`）、经 `.ballon_ai_draft.json` 的 `work_dir` 读取的 `glossary.md`（Markdown 表格 `| 原文 | 译名 | 备注 |`）/`synopsis.md`/`brief.md`，以及项目已配置的旧术语表（json/txt/tsv）。`ui_qml/review_translate_worker.py` 按批打包（默认每批 ≤8 块、≤5200 字符）并调用 `LLM_API_Translator` 的 profile/client 链路；无可用 Profile 时返回明确引导配置的错误。
+- **候选契约**：每块 1–4 个候选译文，附界面语言简短理由（`reason_language_name` 由 `displayLang` 映射），不强制填满；结构化 JSON 返回后经 `ui_qml/review_translate.py::normalize_candidates` 去重、丢弃空项、限制上限；提示复用现有断行与全角角括号规范。
+- **翻译本句**：右栏译文编辑区下方就地展开候选卡片（`objectName: sentenceTranslateCard`），保留当前译文对照，点选即应用并收起，支持重试与关闭；Esc 取消/关闭（`MainWindow.qml` 统一快捷键），不阻塞画布；切换选择或页面时关闭并取消未完成请求。
+- **翻译本页**：画布内独立浮层列（`qml/shell/ReviewTranslateOverlay.qml`，复用 `ProtoCard` 卡片形状与层级，位于右栏遮罩层之下、不覆盖右栏，标题区可拖动并夹在画布范围内）；顶部固定页码、进度、取消、关闭；虚拟化 `ListView` 滚动，每块默认紧凑行、点击展开看完整原文/当前译文与候选，行与画布选中同步；worker 逐批发出 `batch` 事件逐行填充候选，失败行可单块重试；候选选择先暂存在浮层内，底部显式「应用」才写回；关闭窗口时若存在未应用改动先弹 `ConfirmDialog` 确认丢弃。
+- **写回与撤销**：应用候选经 `MainWindowController::applySentenceCandidate` / `applyPageCandidates` 写入译文并走现有统一撤销栈（`_TextCommand`，单块/整页各为一步）；沿用 `_apply_rich_text_edit` 保留可映射的 `rich_text`，结构变化清空时在状态栏提示；不自动改字号/框；调用走根目录 Python 的 `ReviewTranslateBridge` 子进程（协议与 `InpaintBridge` 同形），校验项目/页/块快照，过期结果、切换页面/项目或取消产生的旧结果直接丢弃。
+
 ## Part II · 菜单工具
 
 ### 5. 容器与菜单入口
@@ -78,17 +89,9 @@
 
 1. 合并相邻文本框
 2. 简单背景修复
-3. 取色调板
-4. 翻译准备（术语 ＋ 剧情）
+3. 取色调板（翻译准备/术语剧情会话已于 2027-01-01 随 AgentTranslator 退役删除）
 
-菜单归属（`ui/mainwindowbars.py::TitleBar`）：合并与简单修复在「工具 → 批量处理」，翻译准备是「翻译资料」，取色是「取色与角色」。翻译准备不再有左侧常驻侧栏，也不再在侧栏宽度上做动画。
-
-**两类工具机制不同**：
-
-| 工具 | 性质 | 数据侧 | 出口 |
-|---|---|---|---|
-| 合并 / 简单背景修复 | 只读 `plan` ＋ 整批 `apply` ＋ 版本快照 | `ui/workbench_tasks.py::build_batch_tasks` 建出的 `MergeTask`／`SimpleInpaintTask` | 勾选 → D27 告知窗 → 执行（可整批撤回） |
-| 翻译准备 | 一个入口，两块**独立草稿**与显式应用 | `ui/glossary_agent_panel.py::GlossaryAgentWorker` | 同一「应用草稿…」同时提交两份草稿（不进批量撤销池） |
+菜单归属（`ui/mainwindowbars.py::TitleBar`）：合并与简单修复在「工具 → 批量处理」，取色是「取色与角色」。
 
 **队列刷新＝惰性查询**：面板持「标脏任务集」，切到某任务时才跑它的只读 `plan`；批量写回与回滚后重新标脏。过时提示只在已规划过的页上亮灯，出口是各页刷新钮（`ui/workbench_batch_view.py::BatchTaskView`）。
 
@@ -98,34 +101,20 @@
 
 **空态限制**：判据 `ui/glossary_agent_panel.py::has_project`（`proj.directory` 非空）；面板根是 QStackedWidget，page 0 空态、page 1 内容页。
 
-### 6. 术语表与剧情供给链
+### 6. 术语表与剧情供给（已退役）
 
-术语表是**项目级一致性资产**：提取器供给、人工编辑裁决、agent 翻译消费。**agent 不直接写术语表文件**。
+原工作台翻译准备（术语表/剧情草稿、`GlossaryAgentWorker` 会话、每页摘要与全局梗概）已随
+`AgentTranslator` 于 2027-01-01 退役删除。术语表、梗概、角色关系与任务说明改由外部 Agent 在
+AI 工作目录维护人类可编辑的 `glossary.md`/`synopsis.md`/`brief.md`，应用内审校期的
+「翻译本句/翻译本页」经审校副本的 `.ballon_ai_draft.json` 读取它们；详见
+`docs/技术实现/Agent嵌字接口_设计与实现.md` §1.2。项目 JSON 中的 `llm_compact_memory`
+字段按上游兼容原样保留读写，但不再生成或注入。
 
-```text
-词频预填充（零 AI）／agent 会话整合候选 ──▶ 草稿表（带来源标记，只落内存）
-                                                │ 人工编辑／裁决冲突行
-                                                ▼
-                                    「Apply draft…」唯一落盘出口
-                                       ├── 术语 json（ModuleConfig.llm_glossary_path）
-                                       └── 剧情：项目内存（随项目保存）
-```
+### 7. 线程与回调纪律
 
-- **草稿保护**：`modules/context_agent/draft.py` 的 patch 规则——用户手编行（origin=user）与基底行（origin=existing）**受保护**，AI 提议冲突时返回 conflict 行；**不要把「AI 直接覆盖用户行」当优化点**。
-- 两个使用时机：翻译前（通读 src 产候选）；翻译后（基于实际 src/trans 整合）。沉淀回流用频次统计产候选，人工确认才入库。
-- 翻译准备：`ui/glossary_agent_panel.py` 的 `_on_prepare` = 词频 prefill（零 AI）+ AI 指令（补术语 + 补缺失摘要 + 更新梗概）。属耗时/耗费操作，执行前经确认弹窗；「不再询问」写 `workbench_confirm_costly`，恢复入口在设置面板「Workbench」。
-- 剧情数据：每页摘要存 `proj._image_info[页名]["llm_visual_summary"]`，全局梗概存项目 `llm_compact_memory`（键常量在 `modules/context_agent/story.py`）；翻译时是否注入由 `ModuleConfig.llm_story_context` 控制。
-- 已知缺口：全书视野。现有多轮只读工具读完全书需 ≥19 次调用，结构性做不到；修法是启动前预取全书原文注入会话（待办，见 §9）。
-
-### 7. 线程模型（契约，改动前必读）
-
-`ui/glossary_agent_panel.py::GlossaryAgentWorker` 是 QObject，`moveToThread` 到自有 QThread。**只能经信号／槽执行（跨线程 QueuedConnection）**——直接方法调用会在主线程同步执行，长任务冻结 UI。
-
-- 面板 → worker 的入口全部是 `*_requested` 系列信号；**唯一例外**是 `request_stop`（只写取消标志）。
-- worker → UI 是单向信号刷新；UI 永不直接读 worker 状态（busy 判据是布尔字段，GIL 下安全）。
-- **批量/跨页回调按 `(pagename, block_idx)` 寻址，不得持有块对象引用**——跨页期间用户可能切页，块对象会重建。
-- worker 懒创建（面板 showEvent 且已打开项目）；项目切换时先 shutdown 再按需重建。
-- 翻译 agent 跑在管线线程，与本面板无关，不要耦合。
+- 批量任务视图与调板样本都经主线程信号/槽交互；跨页回调按 `(pagename, block_idx)` 寻址，
+  不得持有块对象引用——跨页期间用户可能切页，块对象会重建。
+- 旧 `GlossaryAgentWorker`（术语/剧情会话）已随翻译准备退役删除；面板容器不再持有跨线程草稿。
 
 ### 8. UI 结构与 i18n
 
@@ -195,7 +184,7 @@
 | 误聚阈值 | 设置项 `workbench_merge_oversize_ratio`，默认 **0.85** | 组包围盒任一边超页面对应边 85% 即误聚（默认不勾选 + 警示）。实测仅命中 1 组，阈值不敏感。 |
 | 审批截图外扩量 | `ui/workbench_tasks.py::PREVIEW_EXPAND_RATIO`＝短边 **0.5** | 组到邻框间隙中位 300+ px、p10 约 80~93 px ⇒ 取短边 50%，硬上限「碰到邻框即停」。 |
 | 备份版本数 | 设置项 `batch_backup_versions`，默认 1、上限 5 | 即「可连续撤销的批量操作步数」；像素版只存前图，约 43 MB/版。 |
-| 低置信度阈值 | OCR 模块参数（`ocr_onnx` 的置信度阈值） | 分数只落 `score` 字段、不喂 AI；不同模型分数分布不可横向比较。 |
+| 低置信度阈值 | `modules/ocr/ocr_onnx.py::OCR_CONF_TAG_THRESHOLD` 0.8；`modules/ocr/ocr_vl18_manga_ft.py::GGUF_OCR_CONF_TAG_THRESHOLD` 0.95；异常规则 `utils/ocr_quality.py` | 分数只落 `score`、原因落 `reasons`、不喂 AI；不同模型分数分布不可横向比较。 |
 | 菜单工具窗口 | 初始 680×650，可调整 | 容器与活动记录保留，关闭不销毁草稿；审批预览仍在画布中以 100% 打开。 |
 | 审批截图比例 | **硬约束、不是参数** | 必须 100% 原始比例；打开与换图都回到 100%，不自动缩到适应窗口。 |
 | 单块 Alt 缩放 | `ui/texteditshapecontrol.py::TextBlkShapeControl` | 手动版**不套**「碰到邻框即停」；reshape 走几何控制器，不能直接改 `xyxy`。 |
@@ -206,19 +195,19 @@
 
 | # | 事项 | 状态 |
 |---|---|---|
-| 1 | 全书视野：术语/剧情任务改为启动前预取全书原文注入会话 + 页名归一化 | 待办（用户 2026-09-18 拍板）。规模可行：全书原文实测 8756 字。 |
-| 2 | 置信度分档阈值与设置入口 | 未做（§3）。需按模型实机分数分布定。 |
+| 1 | ~~全书视野：术语/剧情任务改为启动前预取全书原文注入会话 + 页名归一化~~ | 已随翻译准备/AgentTranslator 退役删除；整书阅读与工作目录文档由外部 Agent 承担。 |
+| 2 | 置信度分档阈值与设置入口 | 阈值已按样张校准（ONNX 0.8 / GGUF min token prob 0.95）并接入确定性文本异常规则；设置入口未做。 |
 | 3 | 单块 Alt 拖拽手感 | 只能人验。 |
 | 4 | 设置页「工作台」页唯一的数值项（误聚阈值）是否即时生效 | 只能实机验。 |
-| 5 | 术语/剧情侧薄弱点 | 表格全量重建（上千行可能卡顿）；流式降级只覆盖报错含 stream 的端点；`llm_glossary_path` 为空时 Apply 走文件对话框，取消会连剧情草稿一起不应用。 |
-| 6 | ~~修的两段式翻译~~ | 设计冻结，见 `docs/技术实现/翻译agent化_设计方案.md` §15；不要当已落地能力引用。 |
+| 5 | ~~术语/剧情侧薄弱点~~ | 翻译准备已退役删除；审校翻译改读工作目录 `glossary.md`（见 §4.1）。 |
+| 6 | ~~修的两段式翻译~~ | 随 AgentTranslator 退役删除，见 `docs/技术实现/翻译agent化_设计方案_存档.md`。 |
 | 7 | 误识别/人工待办退役后的旧数据 | 旧工程里的历史标签原样保留、界面不显示；如需彻底清理须另做一次性迁移（当前不做）。 |
 
 ### 13. 易错点与纪律
 
 1. **`updateTextBlkList` 是 UI→数据方向**，会用面板旧值覆盖数据、并把 `blk.text` 折叠成单元素 ⇒ 批量写回后**禁止再调它**（§10 第 ⑤ 步）。
 2. **数据一致性检查只比长度与对象身份、不比内容** ⇒ 换新块对象后若不同步重建视觉层，后续任何框级动作都会用旧视觉层整页覆盖新数据。
-3. **`set_tag` 是覆盖写**、`remove_tag` 是整条删除 ⇒ 给标签加持久状态必须先保证条目存在。当前唯一程序写入点是 `utils/block_tags.py::apply_ocr_confidence_tag`。
+3. **`set_tag` 是覆盖写**、`remove_tag` 是整条删除 ⇒ 给标签加持久状态必须先保证条目存在。程序写入点是 `utils/block_tags.py::apply_ocr_confidence_tag`（引擎分数）与 `utils/block_tags.py::apply_ocr_text_anomaly_tag`（确定性文本原因）。
 4. **worker 只能经信号/槽调用**；唯一例外是 `request_stop`。
 5. **`utils/io_utils.py::imread` 走 PIL 返回 RGB（不是 BGR）**，文件不存在返回 `None` ⇒ 批量截图须自检并兜底。
 6. **`TextBlock.vertical` ≠ `src_is_vertical`**：前者是渲染方向（用户可改）、后者是检测产物（原文方向）⇒ 判「竖排」一律取后者。
@@ -230,7 +219,7 @@
 
 ### 14. 关联文档
 
-- [翻译agent化_设计方案](翻译agent化_设计方案.md)：翻译 agent 架构基线（护栏/回退链/工具面/编排注入），本体系的下游消费者。
+- [翻译agent化_设计方案_存档](翻译agent化_设计方案_存档.md)：翻译 agent/术语剧情工作台退役记录（2027-01-01）。
 - [设置面板概述](设置面板概述.md)：管线选项与「工作台」页（`workbench_temp`）的接线现状。
 - [区域再检测_设计与实现_存档](区域再检测_设计与实现_存档.md)：同期的另一条「画布内局部 AI 处理」链路（不是工作台任务）。
 - [气泡自动排版_规划](气泡自动排版_规划.md)：气泡轮廓内流式排版与锚点编辑。

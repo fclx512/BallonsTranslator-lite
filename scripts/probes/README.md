@@ -160,3 +160,19 @@ QFontInfo 解析结果不落回自身或同归并组，另有 >20% 失配的环�
 | 脚本 | 做什么 | 期望值（2026-10-07 实测） |
 |---|---|---|
 | `font_ghost_probe.py` | 用生产判据复算本机幽灵字体并列明细（解析到哪、有无 styles、是否在 `LEGACY_FONTS`） | 221 个显示家族中幽灵 1 个：`'Courier'` 解析到 `'Courier New'`（有 GDI styles 但渲染是替代字体）；本地化双名零误判。报「某字体是幽灵」时先跑这个核对 |
+
+## 十一、LG 模型栈实测（2027-01-01）
+
+neavo（LinguaGacha）当日发布的三件 ONNX 权重接入实测，设计与结论见
+`docs/技术实现/LG模型栈_接入与实测.md`。**不要为提速多开 ORT CUDA 会话**：
+曾因按形状分桶会话池把 12GB 机器顶到 GPU 驱动 `0x116` TDR 重启；修复后每模型
+单会话、TextMask 固定 640 方形输入，探针峰值 GPU 显存 2.2–3.1GB。
+
+```bash
+./ballontrans_pylibs_win/python.exe scripts/probes/lg_models_probe.py --section all
+./ballontrans_pylibs_win/python.exe scripts/probes/lg_models_probe.py --section smoke --device cpu
+```
+
+| 脚本 | 做什么 | 期望值（2027-01-01 实测） |
+|---|---|---|
+| `lg_models_probe.py` | `smoke` GPU/CPU 冒烟 + 模块 CPU 跑通；`layout` LGLayout 容器覆盖率与 `LGLayoutDetector` 全链路；`textmask` 黑白归档取色/方向/擦除掩膜 + 彩色页取色对照；`inpaint` LGInpaint vs LaMa 在 exact/over/shift/under 下的时间、色偏、过遮线稿保留与欠遮残留 | 布局覆盖 163/170=95.9%；TextMask 黑白取色 166/166 一致、彩色页 30/30 一致、单块 19ms；LGInpaint 过遮 ring 差 1.26/4.68、欠遮残留 0.000/0.000/0.269 vs LaMa 全 1.000、0.57–0.62s/页 vs LaMa 1.0s/页 |
