@@ -1,12 +1,8 @@
 """静态校验:pcfg 属性引用与 Config 类声明一致(防"字段没声明"类回归)。
 
-回归背景(已三度翻车):
-- glossary_dock_open 未声明进 ProgramConfig → 嵌字页 getattr 崩溃;
-- agent_translation_debug_log 声明在 ProgramConfig,而 trans_agent 读
-  pcfg.module.agent_translation_debug_log → agent loop 每轮 AttributeError,
-  永远静默回退直译;
-- glossary_agent_panel 读 pcfg.source_lang/target_lang(ProgramConfig 从无
-  此字段)→ 工作台会话轮必崩。
+回归背景:
+- 配置字段未声明进 Config 类 → 运行期 getattr 崩溃或静默回退;
+- 模块读错 Config 层级(ModuleConfig vs ProgramConfig)→ 会话轮必崩。
 
 本测试 AST 扫描 live 代码中 utils.config.pcfg 全部导入别名的属性链,逐级
 核对声明:成员(字段/方法)存在于该 Config 类则通过,注解指向另一个

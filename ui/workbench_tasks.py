@@ -56,16 +56,11 @@ from .batch_merge import (
 from .batch_ops import BatchOperation
 
 # 任务 id。导航顺序定在 ``ui/glossary_agent_panel.py::WORKBENCH_ORDER``
-# （扁平四项：合并 → 简单背景修复 → 取色调板 → 翻译准备）。
+# （扁平三项：合并 → 简单背景修复 → 取色调板）。
 MERGE = "merge"
 SIMPLE_INPAINT = "simple_inpaint"
-# 取色调板＝工具页（非任务）：人工采样各角色文字色，检测取色按最近原则吸附；
-# 后续计划给色加角色标签，翻译时作为角色线索喂给翻译 agent。
+# 取色调板＝工具页（非任务）：人工采样各角色文字色，检测取色按最近原则吸附。
 FG_PALETTE = "fg_palette"
-# 翻译准备＝一个导航入口下的术语／剧情两块草稿（子页 id 仍分列，见面板）
-TRANSLATION_PREP = "translation_prep"
-GLOSSARY = "glossary"
-STORY = "story"
 
 # 批量任务（``BatchTask`` ＋ ``ui/workbench_batch_view.py::BatchTaskView``）：
 # 只读 ``plan`` ＋ 整批 ``apply`` ＋ ``utils/batch_versions.py`` 快照，**撤销池

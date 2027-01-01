@@ -1,7 +1,6 @@
-"""框级 AI 动作测试（批次 C 纯逻辑层）。
+"""框级 AI 动作测试（纯逻辑层）。
 
-覆盖 utils/block_actions.py 与 modules/translators/agent/prompts.py 的
-任务消息契约。
+覆盖 utils/block_actions.py 的 OCR 校正载荷与回复解析契约。
 
 Run from the repo root:
     ./ballontrans_pylibs_win/python.exe tests/test_block_actions.py
@@ -33,9 +32,7 @@ from utils.textblock import TextBlock  # noqa: E402
 class TestActionRegistry(unittest.TestCase):
     def test_registry_complete(self):
         self.assertIn("act_ocr_fix", ACTION_REGISTRY)
-        self.assertIn("act_retranslate", ACTION_REGISTRY)
         self.assertTrue(ACTION_REGISTRY["act_ocr_fix"].needs_vision)
-        self.assertFalse(ACTION_REGISTRY["act_retranslate"].needs_vision)
 
     def test_consumes_declares_the_problems_each_action_resolves(self):
         """``consumes`` ＝「应用这一份草稿后哪条问题算处理完了」。"""
@@ -44,7 +41,6 @@ class TestActionRegistry(unittest.TestCase):
         self.assertEqual(
             set(ACTION_REGISTRY["act_ocr_fix"].consumes), {LOW_CONF_ID}
         )
-        self.assertEqual(ACTION_REGISTRY["act_retranslate"].consumes, ())
 
 
 class TestContextAssembly(unittest.TestCase):
@@ -216,26 +212,6 @@ class TestParseOcrFixReply(unittest.TestCase):
         self.assertEqual(parse_ocr_fix_reply("a\nb\nc", 2), [])
         self.assertEqual(parse_ocr_fix_reply("", 2), [])
         self.assertEqual(parse_ocr_fix_reply("a", 0), [])
-
-
-class TestPromptInjection(unittest.TestCase):
-    def test_user_task_message_without_tags(self):
-        from modules.translators.agent.prompts import build_user_task_message
-
-        msg = build_user_task_message(["a", "b"], "Page 1", "")
-        self.assertIn('"id": 1', msg)
-        self.assertNotIn("instructions", msg)
-        self.assertNotIn("per-block", msg)
-
-    def test_user_task_message_with_hint(self):
-        from modules.translators.agent.prompts import build_user_task_message
-
-        msg = build_user_task_message(["a"], "Page 1", "", hint="语气更冲")
-        self.assertIn("Additional requirement from the user", msg)
-        self.assertIn("语气更冲", msg)
-        # 纯空白视作没有补充要求
-        blank = build_user_task_message(["a"], "Page 1", "", hint="   ")
-        self.assertNotIn("Additional requirement from the user", blank)
 
 
 if __name__ == "__main__":

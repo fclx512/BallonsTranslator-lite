@@ -30,9 +30,6 @@ import numpy as np  # noqa: E402
 from qtpy.QtCore import QPointF, QSizeF  # noqa: E402
 from qtpy.QtWidgets import QApplication  # noqa: E402
 
-from modules.translators.agent.prompts import (  # noqa: E402
-    build_user_task_message,
-)
 from ui.canvas import page_pixel_from_scene  # noqa: E402
 from utils.proj_imgtrans import (  # noqa: E402
     ProjImgTrans,
@@ -171,24 +168,6 @@ class SpeakerHintsTest(unittest.TestCase):
             [None],
         )
 
-    def test_task_message_section_assembly(self):
-        src = ["あ", "い", "う", "え"]
-        hints = ["Speaker A", None, "Alice", None]
-        msg = build_user_task_message(src, "Page 1", "", speaker_hints=hints)
-        self.assertIn("Speaker hints", msg)
-        self.assertIn("- id 1: Speaker A", msg)
-        self.assertIn("- id 3: Alice", msg)
-        self.assertNotIn("id 2", msg)
-        self.assertNotIn("id 4", msg)
-        # 全员未命中 → 整节省略（宁缺毋滥）
-        none_msg = build_user_task_message(
-            src, "Page 1", "", speaker_hints=[None] * 4
-        )
-        self.assertNotIn("Speaker hints", none_msg)
-        # 未传参数 → 同样无小节
-        plain_msg = build_user_task_message(src, "Page 1", "")
-        self.assertNotIn("Speaker hints", plain_msg)
-
 
 class PalettePageUiTest(unittest.TestCase):
     """离屏实跑：画布取色入板 → 行内改真名 → 落盘往返 → 删除报影响面。
@@ -308,18 +287,6 @@ class PalettePageUiTest(unittest.TestCase):
         self.assertTrue(
             any("Speaker A" in text and "1" in text for text, _ in self.notifies)
         )
-
-    def test_hint_section_end_to_end(self):
-        """调板角色 → speaker_hints（与 src_list 对齐）→ 任务消息小节。"""
-        page = self._page()
-        page.accept_canvas_sample("a.png", 12, 12)
-        hints = speaker_hints_for_blocks(
-            self.proj.pages["a.png"], self.proj.fg_palette
-        )
-        msg = build_user_task_message(
-            ["こんにちは"], "Page 1", "", speaker_hints=hints
-        )
-        self.assertIn("- id 1: Speaker A", msg)
 
     def test_sampling_state_reflects_canvas(self):
         """画布侧状态回流（set_sampling_state）只改开关，不回发 sampling_toggled。"""

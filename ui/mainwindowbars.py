@@ -535,7 +535,6 @@ class TitleBar(Widget):
             FG_PALETTE,
             MERGE,
             SIMPLE_INPAINT,
-            TRANSLATION_PREP,
         )
         self.workbench_tool_actions = {}
 
@@ -550,7 +549,6 @@ class TitleBar(Widget):
         batch = toolsMenu.addMenu(self.tr("Batch processing"))
         tool(batch, self.tr("Merge adjacent text blocks…"), MERGE)
         tool(batch, self.tr("Fill simple backgrounds…"), SIMPLE_INPAINT)
-        tool(toolsMenu, self.tr("Translation materials…"), TRANSLATION_PREP)
         tool(toolsMenu, self.tr("Colors and speakers…"), FG_PALETTE)
         toolsMenu.addSeparator()
         text_tools = toolsMenu.addMenu(self.tr("Text and styles"))

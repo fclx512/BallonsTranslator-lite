@@ -830,16 +830,12 @@ def run_smoke(args: argparse.Namespace) -> int:
     snapshot_fields = (
         "keep_exist_textlines",
         "check_need_inpaint",
-        "single_blk_translate_mode",
         "translate_source",
         "translate_target",
         "enable_detect",
         "enable_ocr",
         "enable_translate",
         "enable_inpaint",
-        "llm_translate_context",
-        "llm_story_context",
-        "llm_prior_context_token_budget",
         "llm_glossary_path",
         "llm_glossary_mode",
         "render_after_pipeline",
@@ -923,7 +919,7 @@ def run_smoke(args: argparse.Namespace) -> int:
             if mode == "translate":
                 assert bool(_find(window, "overwriteCheck").property("visible")) is True
                 assert bool(_find(window, "languageRow").property("visible")) is True
-                assert controller.property("hasAdvancedOptions") is True
+                assert controller.property("hasAdvancedOptions") is False
             else:
                 assert bool(_find(window, "overwriteCheck").property("visible")) is False
         passed.append("task modes stage visibility/summary/start labels")
@@ -989,19 +985,10 @@ def run_smoke(args: argparse.Namespace) -> int:
         assert bool(_find(window, "advancedOptions").property("visible")) is False
         passed.append("More options expand/collapse + keep-existing-lines QTest")
 
-        # 6. Translate advanced options (language, context, token) + inpaint option.
+        # 6. Translate language row + inpaint option (agent context options retired).
         controller.setTaskIndex(1)
         _wait(100)
-        _click(window, "moreOptionsButton")  # expand (was collapsed in step 5)
-        assert controller.property("advancedExpanded") is True
-        assert bool(_find(window, "translateOptions").property("visible")) is True
-        old_history = bool(pcfg.module.llm_translate_context)
-        _click(window, "historyCheck")
-        assert bool(pcfg.module.llm_translate_context) is (not old_history)
-        assert bool(_find(window, "tokenBudgetLabel").property("visible")) is (not old_history)
-        _click(window, "historyCheck")
-        assert bool(pcfg.module.llm_translate_context) is old_history
-
+        assert controller.property("hasAdvancedOptions") is False
         src_model = controller.property("sourceLanguages")
         english_index = src_model.index_of_value("English")
         assert english_index >= 0
@@ -1014,20 +1001,17 @@ def run_smoke(args: argparse.Namespace) -> int:
         controller.setTargetLanguageIndex(tgt_model.index_of_value("English"))
         assert pcfg.module.translate_target == "English"
         assert signals["target"][-1] == "English"
-
-        controller.setSingleBlockModeIndex(1)
-        assert pcfg.module.single_blk_translate_mode == "context"
-        controller.setTokenBudget(8192)
-        assert int(pcfg.module.llm_prior_context_token_budget) == 8192
         controller.setTaskIndex(2)
         _wait(100)
+        assert bool(_find(window, "inpaintOptions").property("visible")) is False
+        _click(window, "moreOptionsButton")
         assert bool(_find(window, "inpaintOptions").property("visible")) is True
         old_skip = bool(pcfg.module.check_need_inpaint)
         _click(window, "skipSimpleCheck")
         assert bool(pcfg.module.check_need_inpaint) is (not old_skip)
         _click(window, "skipSimpleCheck")
         assert bool(pcfg.module.check_need_inpaint) is old_skip
-        passed.append("translate context/language/token + inpaint option")
+        passed.append("translate language + inpaint option")
 
         # 7. Page range / scope behavior via QTest + controller slots.
         controller.setTaskIndex(0)

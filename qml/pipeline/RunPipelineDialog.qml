@@ -128,7 +128,7 @@ ApplicationWindow {
                         width: parent.width - 5
                         text: qsTranslate("PipelineRunDialog", "Translation pipeline")
                         font.family: Theme.fontFamily
-                        font.pixelSize: 17
+                        font.pixelSize: Theme.fontSizePageTitle
                         font.weight: Font.DemiBold
                         color: Theme.textPrimary
                         wrapMode: Text.WordWrap
@@ -457,75 +457,9 @@ ApplicationWindow {
 
                     ColumnLayout {
                         objectName: "translateOptions"
-                        visible: Pipeline.showTranslateOptions
+                        visible: false
                         Layout.fillWidth: true
                         spacing: Theme.space2
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTranslate("RunPipelineDialog", "Single-Block Translation")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textPrimary
-                            wrapMode: Text.WordWrap
-                        }
-
-                        PipelineComboBox {
-                            objectName: "singleBlockCombo"
-                            Layout.preferredWidth: Theme.comboWidthShort
-                            Layout.alignment: Qt.AlignLeft
-                            model: Pipeline.singleBlockModes
-                            currentIndex: Pipeline.singleBlockModeIndex
-                            onActivated: function(index) {
-                                Pipeline.setSingleBlockModeIndex(index)
-                            }
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTranslate("RunPipelineDialog", "Context")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            font.weight: Font.DemiBold
-                            color: Theme.textPrimary
-                            wrapMode: Text.WordWrap
-                        }
-
-                        AppCheckBox {
-                            objectName: "historyCheck"
-                            Layout.fillWidth: true
-                            text: qsTranslate("RunPipelineDialog", "Inject Prior-Page History")
-                            checked: Pipeline.llmTranslateContext
-                            onClicked: Pipeline.setLlmTranslateContext(checked)
-                        }
-
-                        Text {
-                            objectName: "tokenBudgetLabel"
-                            visible: Pipeline.llmTranslateContext
-                            Layout.fillWidth: true
-                            text: qsTranslate("RunPipelineDialog", "Token Budget")
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.textPrimary
-                            wrapMode: Text.WordWrap
-                        }
-
-                        NumberField {
-                            objectName: "tokenBudgetField"
-                            visible: Pipeline.llmTranslateContext
-                            Layout.preferredWidth: Theme.space10 * 2
-                            Layout.preferredHeight: visible ? Theme.controlHeightSm : 0
-                            Layout.alignment: Qt.AlignLeft
-                            value: Pipeline.tokenBudget
-                            from: 512
-                            to: 16384
-                            stepSize: 512
-                            showSteppers: false
-                            onValueModified: function(newValue) {
-                                Pipeline.setTokenBudget(newValue)
-                            }
-                        }
-
                     }
 
                 }

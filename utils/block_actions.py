@@ -1,9 +1,9 @@
-"""框级 AI 动作（批次 C）：注册表 + 上下文组装 + 单轮无工具 LLM 调用。
+"""框级 AI 动作：注册表 + 上下文组装 + 单轮无工具 LLM 调用。
 
-设计见 docs/技术实现/AI辅助功能_设计与实现.md 的「框级动作」：调用结构比 AgentTranslator
-的收敛式 loop 更轻一级——无工具、单轮、代码预组装上下文、固定出口；
-边界靠"根本没有工具"结构保证。AI 只出草稿，写回由用户在确认卡片
-显式「应用」（人工在环总纲）。
+设计见 docs/技术实现/AI辅助功能_设计与实现.md 的「框级动作」：无工具、
+单轮、代码预组装上下文、固定出口；边界靠"根本没有工具"结构保证。AI 只出
+草稿，写回由用户在确认卡片显式「应用」（人工在环总纲）。旧单块重译动作
+已随 AgentTranslator 退役，由 QML 审校期的「翻译本句/翻译本页」替代。
 
 **载荷在主线程、按前端观感组装**（2026-09-13 重构）：画布合并只改视觉层，
 数据层要等 `ui/scenetext_manager.py::updateTextBlkList` 才重建，所以动作
@@ -50,7 +50,7 @@ class BlockActionDef:
     id: str
     name: str  # 已翻译显示名
     short_label: str  # 工具栏紧凑钮短标签（已翻译）
-    kind: str  # "ocr_fix"（写原文，需 vision） / "retranslate"（写译文）
+    kind: str  # "ocr_fix"（写原文，需 vision）
     consumes: Tuple[str, ...]  # 确认后清除的问题标签（含旧 ID，见下）
     needs_vision: bool
 
@@ -65,12 +65,6 @@ BLOCK_ACTIONS = [
         QCoreApplication.translate("BlockActions", "Vision OCR Fix"),
         QCoreApplication.translate("BlockActions", "Fix OCR"),
         "ocr_fix", (LOW_CONF_ID,), True,
-    ),
-    BlockActionDef(
-        "act_retranslate",
-        QCoreApplication.translate("BlockActions", "Contextual Retranslate"),
-        QCoreApplication.translate("BlockActions", "Retranslate"),
-        "retranslate", (), False,
     ),
 ]
 

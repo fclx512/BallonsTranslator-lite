@@ -56,7 +56,7 @@ _STAGE_LABELS = {
 
 _NO_DOWNLOAD_LIST_KEYS = frozenset(
     {"none", "none_ocr", "None", "llm_ocr", "LLMInpaint",
-     "LLM_API_Translator", "LLM_Agent_Translator"}
+     "LLM_API_Translator"}
 )
 _PACKAGE_STAGE_ORDER = ("textdetector", "ocr", "translator", "inpainter")
 

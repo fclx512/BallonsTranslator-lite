@@ -541,7 +541,6 @@ class LLM_API_Translator(BaseTranslator):
             history=(),
             glossary=glossary,
             glossary_mode=pcfg.module.llm_glossary_mode,
-            history_budget=int(pcfg.module.llm_prior_context_token_budget),
         )
 
     # --- API Call ---

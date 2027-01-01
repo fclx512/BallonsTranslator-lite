@@ -28,10 +28,8 @@ from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 from ui.batch_ops import BatchOperation  # noqa: E402
 from ui.workbench_tasks import (  # noqa: E402
     CLEANUP_TASK_IDS,
-    GLOSSARY,
     MERGE,
     SIMPLE_INPAINT,
-    STORY,
     build_batch_tasks,
 )
 from utils.block_tags import LOW_CONF_ID, set_tag  # noqa: E402
@@ -112,11 +110,8 @@ class _WorkbenchTestCase(unittest.TestCase):
         panel = GlossaryAgentPanel(self.proj, self.window)
         panel.resize(460, 800)
         if show:
-            # show 会 `_ensure_worker` 起 QThread；addCleanup 保证它被收掉，
-            # 否则解释器退出时残留线程会崩（替换 _worker 的用例改用 show=False）
             panel.show()
         self.app.processEvents()
-        self.addCleanup(panel._shutdown)
         return panel
 
     def _texts(self, pagename):
@@ -192,7 +187,7 @@ class TaskAdapterTest(_WorkbenchTestCase):
 
 class PanelTest(_WorkbenchTestCase):
     def test_nav_order_and_default_task(self):
-        """四项导航：一行一个任务，顺序＝用户工作流顺序。"""
+        """三项导航：一行一个任务，顺序＝用户工作流顺序。"""
         from ui.glossary_agent_panel import WORKBENCH_ORDER
 
         panel = self._panel()
@@ -200,10 +195,8 @@ class PanelTest(_WorkbenchTestCase):
             MERGE, SIMPLE_INPAINT,
             # 取色调板＝翻译侧工具页（后续给色加角色标签辅译）
             "fg_palette",
-            # 翻译准备是一个入口（术语与剧情是它的两个子页）
-            "translation_prep",
         ))
-        self.assertEqual(panel.pages.count(), 4)
+        self.assertEqual(panel.pages.count(), 3)
         self.assertEqual(panel.current_task(), MERGE)
         self.assertTrue(panel.nav._buttons[MERGE].isChecked())
         # 组标题只是视觉分段：每个任务都有自己的钮，没有两级选择
@@ -237,16 +230,15 @@ class PanelTest(_WorkbenchTestCase):
             self.assertIn(nav._buttons[task_id].text(), nav._buttons[task_id].toolTip())
 
     def test_activity_is_scoped_and_history_is_plain_text(self):
-        from ui.workbench_tasks import TRANSLATION_PREP
         panel = self._panel()
         panel._append_log("deleted 2 blocks", MERGE)
-        panel._append_log("<b>draft</b>\nsecond line", TRANSLATION_PREP)
+        panel._append_log("<b>draft</b>\nsecond line", SIMPLE_INPAINT)
         self.assertEqual(panel._latest_status.text(), "deleted 2 blocks")
         self.assertIn("<b>draft</b>", panel._log_view.toPlainText())
         self.assertTrue(panel._log_view.isHidden())
         panel._activity_toggle.click()
         self.assertFalse(panel._log_view.isHidden())
-        panel.nav.select(TRANSLATION_PREP)
+        panel.nav.select(SIMPLE_INPAINT)
         self.assertEqual(panel._latest_status.text(), "<b>draft</b>")
         self.assertIn("second line", panel._latest_status.toolTip())
         panel._activity_toggle.click()
@@ -268,12 +260,11 @@ class PanelTest(_WorkbenchTestCase):
 
     def test_palette_notifications_belong_to_palette(self):
         from unittest.mock import patch
-        from ui.workbench_tasks import FG_PALETTE, TRANSLATION_PREP
+        from ui.workbench_tasks import FG_PALETTE
         panel = self._panel(show=False)
         panel.nav.select(FG_PALETTE)
         panel._palette_view.notify_requested.emit("palette warning", "warning")
         self.assertEqual(panel._latest_activity[FG_PALETTE], "palette warning")
-        self.assertNotIn(TRANSLATION_PREP, panel._latest_activity)
         with patch.object(panel, "_canvas", return_value=None), patch.object(panel, "_toast") as toast:
             self.assertFalse(panel.set_palette_sampling(True))
             self.assertEqual(toast.call_args.args[2], FG_PALETTE)
@@ -291,11 +282,10 @@ class PanelTest(_WorkbenchTestCase):
         self.assertEqual(panel._page_scroll.verticalScrollBar().maximum(), 0)
 
     def test_switch_task_resets_page_scroll(self):
-        from ui.workbench_tasks import TRANSLATION_PREP
         panel = self._panel()
         panel.resize(420, 500)
         panel._activity_toggle.setChecked(True)
-        panel.nav.select(TRANSLATION_PREP)
+        panel.nav.select(MERGE)
         self.app.processEvents()
         bar = panel._page_scroll.verticalScrollBar()
         self.assertGreater(bar.maximum(), 0)
@@ -323,7 +313,7 @@ class PanelTest(_WorkbenchTestCase):
             self.app.removeTranslator(translator)
 
     def test_nav_order_and_default_task(self):
-        """四项导航（批次 C/D 基础上增取色调板）：chip 流按需换行，顺序＝用户工作流顺序。"""
+        """三项导航：chip 流按需换行，顺序＝用户工作流顺序。"""
         from ui.glossary_agent_panel import WORKBENCH_ORDER
 
         panel = self._panel()
@@ -331,10 +321,8 @@ class PanelTest(_WorkbenchTestCase):
             MERGE, SIMPLE_INPAINT,
             # 取色调板＝翻译侧工具页（后续给色加角色标签辅译）
             "fg_palette",
-            # 翻译准备是一个入口（术语与剧情是它的两个子页）
-            "translation_prep",
         ))
-        self.assertEqual(panel.pages.count(), 4)
+        self.assertEqual(panel.pages.count(), 3)
         self.assertEqual(panel.current_task(), MERGE)
         self.assertTrue(panel.nav._buttons[MERGE].isChecked())
         # 组标题只是视觉分段：每个任务都有自己的钮，没有两级选择
@@ -384,7 +372,7 @@ class PanelTest(_WorkbenchTestCase):
         self.assertFalse(panel._preview_panel.is_open())
 
     def test_nav_order_and_default_task(self):
-        """四项导航：一行一个任务，顺序＝用户工作流顺序。"""
+        """三项导航：一行一个任务，顺序＝用户工作流顺序。"""
         from ui.glossary_agent_panel import WORKBENCH_ORDER
 
         panel = self._panel()
@@ -392,10 +380,8 @@ class PanelTest(_WorkbenchTestCase):
             MERGE, SIMPLE_INPAINT,
             # 取色调板＝翻译侧工具页（后续给色加角色标签辅译）
             "fg_palette",
-            # 翻译准备是一个入口（术语与剧情是它的两个子页）
-            "translation_prep",
         ))
-        self.assertEqual(panel.pages.count(), 4)
+        self.assertEqual(panel.pages.count(), 3)
         self.assertEqual(panel.current_task(), MERGE)
         self.assertTrue(panel.nav._buttons[MERGE].isChecked())
         # 组标题只是视觉分段：每个任务都有自己的钮，没有两级选择
@@ -413,7 +399,6 @@ class PanelTest(_WorkbenchTestCase):
         from ui.glossary_agent_panel import GlossaryAgentPanel
 
         hidden = GlossaryAgentPanel(self.proj, self.window)  # 不 show＝工作台还没开
-        self.addCleanup(hidden._shutdown)
         hidden.refresh_project_state()
         self.assertIn(MERGE, hidden._dirty_tasks)  # 没规划过就不能算规划过
         hidden.show()
@@ -486,26 +471,6 @@ class PanelTest(_WorkbenchTestCase):
         self.assertFalse(hasattr(panel, "input_edit"))
         panel._append_log("hello from worker")
         self.assertIn("hello from worker", panel._log_view.toPlainText())
-
-    def test_prepare_emits_instruction_without_bubble(self):
-        """D19：翻译准备不再经 Chat 气泡链路，指令直接入队。"""
-        from ui.glossary_agent_panel import GlossaryAgentWorker
-
-        panel = self._panel(show=False)
-        worker = GlossaryAgentWorker(self.proj)
-        panel._worker = worker
-        panel._wire_worker(worker)
-        sent = []
-        worker.instruction_requested.disconnect(worker.run_instruction)
-        worker.instruction_requested.connect(sent.append)
-        old = pcfg.workbench_confirm_costly
-        pcfg.workbench_confirm_costly = False
-        try:
-            panel._on_prepare()
-        finally:
-            pcfg.workbench_confirm_costly = old
-        self.assertEqual(len(sent), 1)
-        self.assertIn("Prepare the drafts", sent[0])
 
     def test_no_project_keeps_empty_state(self):
         from ui.glossary_agent_panel import GlossaryAgentPanel

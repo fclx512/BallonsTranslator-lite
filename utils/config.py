@@ -36,18 +36,6 @@ class LLMGlossaryMode:
     Valid = (Matching, All)
 
 
-class SingleBlkTranslateMode:
-    """单框翻译策略(设计方案 §9):plain = 单条直译,context = 轻量 agent 注入本页块。
-
-    >>> SingleBlkTranslateMode.Plain
-    'plain'
-    """
-
-    Plain = 'plain'
-    Context = 'context'
-    Valid = (Plain, Context)
-
-
 @nested_dataclass
 class ModuleConfig(Config):
     # 默认检测器取 ysgyolo：它刻意忽略难以识别的拟声词、只认清晰的气泡文本，
@@ -68,18 +56,8 @@ class ModuleConfig(Config):
     inpainter_params: Dict = field(default_factory=lambda: dict())
     translate_source: str = "日本語"
     translate_target: str = "简体中文"
-    # 是否注入前页历史(设计方案 §12:阶段 4 由 page/history 枚举简化为开关,默认开)
-    llm_translate_context: bool = True
-    llm_prior_context_token_budget: int = 4096
     llm_glossary_path: str = ''
     llm_glossary_mode: str = LLMGlossaryMode.Matching
-    single_blk_translate_mode: str = SingleBlkTranslateMode.Plain
-    # 剧情注入开关(工作台阶段 3):全局梗概进 agent system 稳定前缀,
-    # 强制注入项可驱逐可选历史页;仅影响翻译注入,不影响工作台本身
-    llm_story_context: bool = True
-    # agent 翻译每轮状态写 utils/debug_log.py(阶段 5 F 类;原 beta 的
-    # context_translation_debug_log 已合并进此开关)
-    agent_translation_debug_log: bool = False
     # 「跳过简单情况」默认关闭：它只是省一次修复模型的提速，半透明气泡
     # 仍有被整只涂平的风险（#1364）。在运行对话框显式勾选后才启用。
     check_need_inpaint: bool = False
@@ -147,26 +125,12 @@ class ModuleConfig(Config):
         ) is False
 
     def __post_init__(self):
-        if not isinstance(self.llm_translate_context, bool):
-            self.llm_translate_context = True
-        if not isinstance(self.llm_story_context, bool):
-            self.llm_story_context = True
-        if not isinstance(self.agent_translation_debug_log, bool):
-            self.agent_translation_debug_log = False
         if not isinstance(self.llm_glossary_path, str):
             self.llm_glossary_path = ''
         if not isinstance(self.default_profile, str):
             self.default_profile = ''
         if self.llm_glossary_mode not in LLMGlossaryMode.Valid:
             self.llm_glossary_mode = LLMGlossaryMode.Matching
-        if self.single_blk_translate_mode not in SingleBlkTranslateMode.Valid:
-            self.single_blk_translate_mode = SingleBlkTranslateMode.Plain
-        if (
-            not isinstance(self.llm_prior_context_token_budget, int)
-            or isinstance(self.llm_prior_context_token_budget, bool)
-            or self.llm_prior_context_token_budget <= 0
-        ):
-            self.llm_prior_context_token_budget = 4096
         self.update_finish_code()
 
     def update_finish_code(self):

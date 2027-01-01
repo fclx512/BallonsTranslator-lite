@@ -23,7 +23,6 @@ from ui.pipeline_tasks import PipelineTasks
 from utils.config import pcfg, RunStatus
 from utils.proj_imgtrans import ProjImgTrans
 from utils.textblock import TextBlock
-from modules.translators.agent.validator import validate_submission
 
 
 @pytest.fixture(scope="module")
@@ -57,9 +56,10 @@ class Translator:
     def set_status_callback(self, callback):
         self._status_cb = callback
 
-    def translate_selection_with_context(self, blocks, **kwargs):
+    def translate_textblk_lst(self, blocks, **kwargs):
         self.calls.append((blocks, kwargs))
-        return ["translated " + block.get_text() for block in blocks]
+        for block in blocks:
+            block.translation = "translated " + block.get_text()
 
 
 def make_runner(project, **kwargs):
@@ -84,10 +84,11 @@ def test_cancel_in_flight_discards_late_result_and_next_page(app, project):
     translator = Translator()
     runner = make_runner(project, translator=translator)
     def request(blocks, **kwargs):
-        translator.calls.append(kwargs)
+        translator.calls.append((blocks, kwargs))
         runner.cancel()
-        return ["late"] * len(blocks)
-    translator.translate_selection_with_context = request
+        for block in blocks:
+            block.translation = "late"
+    translator.translate_textblk_lst = request
     ready = []
     runner.page_ready.connect(ready.append)
     runner.run()
@@ -97,9 +98,9 @@ def test_cancel_in_flight_discards_late_result_and_next_page(app, project):
     assert runner.report["completed"] == []
 
 
-def test_incomplete_submission_is_failure_not_completion(app, project):
+def test_empty_translation_is_failure_not_completion(app, project):
     translator = Translator()
-    translator.translate_selection_with_context = lambda *args, **kwargs: []
+    translator.translate_textblk_lst = lambda *args, **kwargs: None
     runner = make_runner(project, translator=translator)
     ready = []
     runner.page_ready.connect(ready.append)
@@ -142,17 +143,6 @@ def test_page_signature_allows_identical_image_save_but_rejects_changes(project)
     assert page_signature(project, "a.png") == before
     path.write_bytes(b"new pixels")
     assert page_signature(project, "a.png") != before
-
-
-@pytest.mark.parametrize("payload", [
-    {"1": "ok", "3": "foreign"},
-    [{"id": 1, "translation": "first"}, {"id": 1, "translation": "second"}],
-    {"1": None},
-])
-def test_strict_submission_rejects_mixed_invalid_or_duplicate_ids(payload):
-    accepted, _, _, _, rejected = validate_submission({"translations": payload}, frozenset({1}), strict_ids=True)
-    assert accepted is None
-    assert rejected == []
 
 
 class Canvas(QObject):

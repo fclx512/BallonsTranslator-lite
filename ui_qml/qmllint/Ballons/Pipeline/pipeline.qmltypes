@@ -29,17 +29,12 @@ Module {
         Property { name: "inpainterModules"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
         Property { name: "sourceLanguages"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
         Property { name: "targetLanguages"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "singleBlockModes"; type: "QObject"; isReadonly: true; notify: "stateChanged" }
         Property { name: "hasAdvancedOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "showDetectOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "showInpaintOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "showTranslateOptions"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "advancedExpanded"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "keepExistingLines"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "checkNeedInpaint"; type: "bool"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "singleBlockModeIndex"; type: "int"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "llmTranslateContext"; type: "bool"; isReadonly: true; notify: "stateChanged" }
-        Property { name: "tokenBudget"; type: "int"; isReadonly: true; notify: "stateChanged" }
         Property { name: "renderAfterPipeline"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "overwriteExisting"; type: "bool"; isReadonly: true; notify: "stateChanged" }
         Property { name: "sourceLanguage"; type: "QString"; isReadonly: true; notify: "stateChanged" }
@@ -160,18 +155,6 @@ Module {
         Method {
             name: "setCheckNeedInpaint"
             Parameter { name: "arg0"; type: "bool" }
-        }
-        Method {
-            name: "setSingleBlockModeIndex"
-            Parameter { name: "arg0"; type: "int" }
-        }
-        Method {
-            name: "setLlmTranslateContext"
-            Parameter { name: "arg0"; type: "bool" }
-        }
-        Method {
-            name: "setTokenBudget"
-            Parameter { name: "arg0"; type: "int" }
         }
         Method {
             name: "setRenderAfterPipeline"

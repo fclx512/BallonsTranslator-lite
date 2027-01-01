@@ -58,7 +58,7 @@ HIDDEN_INPAINTERS = frozenset({"LLMInpaint"})
 # GET_MISSING_MODEL_FILES 对它单独按通配判断。）
 _NO_DOWNLOAD_LIST_KEYS = frozenset(
     {"none", "none_ocr", "None", "llm_ocr", "LLMInpaint",
-     "LLM_API_Translator", "LLM_Agent_Translator"}
+     "LLM_API_Translator"}
 )
 
 

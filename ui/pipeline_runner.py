@@ -14,11 +14,14 @@ import time
 
 from qtpy.QtCore import QThread, Signal
 
-from modules.translators.agent.loop import AgentTaskCancelled
 from utils.config import RunStatus
 from utils.font_size_estimate import apply_mask_font_sizes_from_detector
 from utils.proj_imgtrans import TextBlkEncoder
 from utils.textblock import sort_regions
+
+
+class TaskCancelled(Exception):
+    """Raised inside a stage worker when the user cancels the task."""
 
 
 def block_signature(block):
@@ -106,7 +109,7 @@ class PipelineRunner(QThread):
 
     def _check_cancel(self):
         if self.cancel_event.is_set():
-            raise AgentTaskCancelled("Task cancelled")
+            raise TaskCancelled("Task cancelled")
 
     def _stage(self, page, stage, state, **extra):
         """报告某阶段的开始/结束。
@@ -156,7 +159,7 @@ class PipelineRunner(QThread):
                                 self._check_cancel()
                         self._check_cancel()
                         self.report["completed"].append(page)
-                except AgentTaskCancelled:
+                except TaskCancelled:
                     raise
                 except Exception as error:
                     self.report["failed"][page] = str(error)
@@ -166,7 +169,7 @@ class PipelineRunner(QThread):
                     # Context always comes from the input snapshot, including
                     # pages whose result is still queued for UI acceptance.
                     self.project.pages[page] = self._accepted_blocks if self._accepted_blocks is not None else original_blocks
-        except AgentTaskCancelled:
+        except TaskCancelled:
             self.report["cancelled"] = True
         except Exception as error:
             self.report["failed"]["task"] = str(error)
@@ -219,21 +222,11 @@ class PipelineRunner(QThread):
             translator = self.modules["translator"]
             self._stage(page, "translate", "running", total=len(selected))
             started = time.monotonic()
-            if hasattr(translator, "translate_selection_with_context"):
-                texts = translator.translate_selection_with_context(
-                    selected, project=self.project, page_key=page,
-                    cancel_check=self.cancel_event.is_set,
-                )
-                if len(texts) != len(selected) or any(not text.strip() for text in texts):
-                    raise RuntimeError("Translation did not cover every selected block")
-                for block, text in zip(selected, texts):
-                    block.translation = text
-            else:
-                for block in selected:
-                    block.translation = ""
-                translator.translate_textblk_lst(selected, project=self.project, page_key=page)
-                if any(not block.translation.strip() for block in selected):
-                    raise RuntimeError("Translation returned empty text")
+            for block in selected:
+                block.translation = ""
+            translator.translate_textblk_lst(selected, project=self.project, page_key=page)
+            if any(not block.translation.strip() for block in selected):
+                raise RuntimeError("Translation returned empty text")
             self._check_cancel()
             for block in selected:
                 block.rich_text = ""

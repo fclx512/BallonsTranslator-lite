@@ -64,14 +64,13 @@ from modules import (
     GET_VALID_TRANSLATORS,
     HIDDEN_INPAINTERS,
 )
-from utils.config import SingleBlkTranslateMode, pcfg
+from utils.config import pcfg
 from utils.design_tokens import SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_HALF
 
 from .custom_widget import (
     ConfigCheckBox,
     ConfigComboBox,
     ExpandingToolButton,
-    NoArrowsSpinBox,
     PageRangeProgressWidget,
 )
 from .icon_rendering import render_svg_pixmap
@@ -621,28 +620,6 @@ class RunPipelineDialog(QDialog):
         lang_layout.addStretch(1)
         body.addWidget(lang_row)
 
-        mode_row = QWidget()
-        mode_layout = QHBoxLayout(mode_row)
-        mode_layout.setContentsMargins(0, 0, 0, 0)
-        mode_layout.setSpacing(SPACE_2)
-        mode_layout.addWidget(self._setting_label(self.tr("Single-Block Translation")))
-        self.single_blk_combo = ConfigComboBox()
-        self.single_blk_combo.setFixedWidth(MODULE_SELECTOR_WIDTH)
-        self.single_blk_combo.addItem(self.tr("plain"), SingleBlkTranslateMode.Plain)
-        self.single_blk_combo.addItem(self.tr("context"), SingleBlkTranslateMode.Context)
-        index = self.single_blk_combo.findData(pcfg.module.single_blk_translate_mode)
-        self.single_blk_combo.setCurrentIndex(max(index, 0))
-        self.single_blk_combo.currentIndexChanged.connect(
-            lambda: setattr(
-                pcfg.module,
-                "single_blk_translate_mode",
-                self.single_blk_combo.currentData(),
-            )
-        )
-        mode_layout.addWidget(self.single_blk_combo)
-        mode_layout.addStretch(1)
-        body.addWidget(mode_row)
-
         self._build_llm_context(body)
 
     def _setting_label(self, text: str) -> QLabel:
@@ -651,44 +628,10 @@ class RunPipelineDialog(QDialog):
         return label
 
     def _build_llm_context(self, layout: QVBoxLayout) -> None:
-        """LLM context injection + glossary, as in the old inline dialog."""
+        """Glossary settings for the LLM translator."""
         header = QLabel(self.tr("Context"))
         header.setObjectName("RunPipelineSubsectionHeader")
         layout.addWidget(header)
-
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(8)
-
-        self.history_cb = ConfigCheckBox(self.tr("Inject Prior-Page History"))
-        self.history_cb.setChecked(bool(pcfg.module.llm_translate_context))
-        self.history_cb.toggled.connect(
-            lambda checked: setattr(pcfg.module, "llm_translate_context", checked)
-        )
-        row_layout.addWidget(self.history_cb)
-        self.story_cb = ConfigCheckBox(self.tr("Inject Story Context"))
-        self.story_cb.setChecked(bool(pcfg.module.llm_story_context))
-        self.story_cb.toggled.connect(
-            lambda checked: setattr(pcfg.module, "llm_story_context", checked)
-        )
-        row_layout.addWidget(self.story_cb)
-        row_layout.addStretch(1)
-
-        self.token_label = self._setting_label(self.tr("Token Budget"))
-        row_layout.addWidget(self.token_label)
-        self.token_spin = NoArrowsSpinBox()
-        self.token_spin.setRange(512, 16384)
-        self.token_spin.setSingleStep(512)
-        self.token_spin.setValue(pcfg.module.llm_prior_context_token_budget)
-        self.token_spin.valueChanged.connect(
-            lambda value: setattr(
-                pcfg.module, "llm_prior_context_token_budget", value
-            )
-        )
-        self.token_spin.setFixedWidth(80)
-        row_layout.addWidget(self.token_spin)
-        layout.addWidget(row)
 
         self.glossary_cb = ConfigCheckBox(
             self.tr("Enforce Term Consistency (Glossary)")
@@ -736,8 +679,6 @@ class RunPipelineDialog(QDialog):
 
         self._refresh_glossary()
         self.glossary_cb.toggled.connect(self._refresh_glossary)
-        self._refresh_token_visibility(self.history_cb.isChecked())
-        self.history_cb.toggled.connect(self._refresh_token_visibility)
 
     def _refresh_glossary(self, *_args) -> None:
         enabled = self.glossary_cb.isChecked()
@@ -757,11 +698,6 @@ class RunPipelineDialog(QDialog):
             self.glossary_status.setStyleSheet(
                 f"color: {get_theme_color(key='@disabledForegroundColor').name()};"
             )
-        self._resize_to_fit()
-
-    def _refresh_token_visibility(self, enabled: bool) -> None:
-        self.token_label.setVisible(enabled)
-        self.token_spin.setVisible(enabled)
         self._resize_to_fit()
 
     def _browse_glossary(self) -> None:
@@ -916,7 +852,6 @@ class PipelineRunDialog(RunPipelineDialog):
 
     复用各阶段参数表单，保留任务、范围与折叠状态；不承载翻译准备草稿。
     """
-    materials_requested = Signal()
 
     def tr(self, source, disambiguation=None, n=-1):
         # 共用表单仍使用基类的翻译；桌面运行配置的文案独立登记。
@@ -1049,8 +984,7 @@ class PipelineRunDialog(RunPipelineDialog):
         form.addWidget(language_row)
 
         # 长路径与低频选项保持纵向，较小屏幕也能滚动到全部控件。
-        for control in (self.single_blk_combo, self.history_cb,
-                        self.glossary_status, self.glossary_mode_combo):
+        for control in (self.glossary_status, self.glossary_mode_combo):
             row_layout = control.parentWidget().layout()
             if isinstance(row_layout, QBoxLayout):
                 row_layout.setDirection(QBoxLayout.Direction.TopToBottom)
@@ -1065,9 +999,6 @@ class PipelineRunDialog(RunPipelineDialog):
         form.addWidget(self.overwrite_cb)
         form.addWidget(self.render_after_cb)
         form.addWidget(self.more_btn)
-        self.materials_btn = QPushButton(self.tr("Manage translation materials…"), self.advanced)
-        self.materials_btn.clicked.connect(self.materials_requested.emit)
-        advanced_layout.addWidget(self.materials_btn)
         self.more_btn.toggled.connect(self.advanced.setVisible)
         self.advanced.hide()
         form.addWidget(self.advanced)
@@ -1158,7 +1089,6 @@ class PipelineRunDialog(RunPipelineDialog):
         self.stages_label.setVisible(self.task_mode() == "recognize")
         self.overwrite_cb.setVisible(self.task_mode() == "translate")
         self.language_row.setVisible(self.task_mode() == "translate")
-        self.materials_btn.setVisible(self.task_mode() == "translate")
         self.render_after_cb.setVisible(not self.is_render_only())
         self.more_btn.setVisible(not self.is_render_only())
         self.advanced.setVisible(not self.is_render_only() and self.more_btn.isChecked())
@@ -1247,22 +1177,16 @@ class PipelineRunDialog(RunPipelineDialog):
         """打开窗口时静默回显设置页改过的配置，保留本次任务与范围。"""
         for control, value in ((self.keep_lines_cb, pcfg.module.keep_exist_textlines),
                                (self.skip_simple_cb, pcfg.module.check_need_inpaint),
-                               (self.history_cb, pcfg.module.llm_translate_context),
-                               (self.story_cb, pcfg.module.llm_story_context),
                                (self.glossary_cb, bool(pcfg.module.llm_glossary_path)),
                                (self.render_after_cb, pcfg.module.render_after_pipeline)):
             control.blockSignals(True)
             control.setChecked(bool(value))
             control.blockSignals(False)
-        self.token_spin.blockSignals(True)
-        self.token_spin.setValue(pcfg.module.llm_prior_context_token_budget)
-        self.token_spin.blockSignals(False)
-        for combo, value in ((self.single_blk_combo, pcfg.module.single_blk_translate_mode),
-                              (self.glossary_mode_combo, pcfg.module.llm_glossary_mode)):
-            combo.blockSignals(True)
-            combo.setCurrentIndex(max(0, combo.findData(value)))
-            combo.blockSignals(False)
-        self._refresh_token_visibility(self.history_cb.isChecked())
+        self.glossary_mode_combo.blockSignals(True)
+        self.glossary_mode_combo.setCurrentIndex(
+            max(0, self.glossary_mode_combo.findData(pcfg.module.llm_glossary_mode))
+        )
+        self.glossary_mode_combo.blockSignals(False)
         self._refresh_glossary()
 
     def _resize_to_fit(self):

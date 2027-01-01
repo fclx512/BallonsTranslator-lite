@@ -490,7 +490,6 @@ class MainWindow(mainwindow_cls):
         self.run_pipeline_dialog.module_selected.connect(self.on_run_module_selected)
         self.run_pipeline_dialog.translate_source_changed.connect(self.on_trans_src_changed)
         self.run_pipeline_dialog.translate_target_changed.connect(self.on_trans_tgt_changed)
-        self.run_pipeline_dialog.materials_requested.connect(self.open_translation_materials)
 
         self.titleBar = TitleBar(self)
         self.titleBar.closebtn_clicked.connect(self.on_closebtn_clicked)
@@ -1122,35 +1121,6 @@ class MainWindow(mainwindow_cls):
             self.blockActionRunner.start_ocr_fix(
                 pagename, blk_idx, profile, payload.messages
             )
-        else:
-            translator = self.module_manager.translator
-            if translator is None or not hasattr(
-                translator, "translate_with_context"
-            ):
-                notification.toast(
-                    self.tr(
-                        "Retranslate is not available for the current translator module."
-                    ),
-                    anchor="bottom-left",
-                    key="block_action",
-                )
-                return
-            self._block_action_ctx = (action_id, blk_idx)
-            self._block_action_payload = None
-            self.blockActionCard.begin(
-                action.name,
-                blkitem,
-                src_text,
-                context_items=context_items,
-            )
-            self.blockActionRunner.start_retranslate(
-                translator,
-                self.imgtrans_proj,
-                pagename,
-                blk_idx,
-                src_text,
-                hint=hint,
-            )
 
     def on_block_action_retry(self, hint: str) -> None:
         """「补充要求」重跑：按当前选中块重新组装载荷（数据可能已变）。"""
@@ -1612,14 +1582,6 @@ class MainWindow(mainwindow_cls):
     def _on_page_list_hidden(self):
         if self.leftBar.showPageListLabel.isChecked():
             self.leftBar.showPageListLabel.setChecked(False)
-
-    def open_translation_materials(self):
-        """打开工具窗口的翻译准备页（原左栏常驻面板的唯一入口替代）。"""
-        if self.pipeline_tasks.guard():
-            return
-        from .workbench_tasks import TRANSLATION_PREP
-
-        self.open_workbench_tool(TRANSLATION_PREP)
 
     def open_color_palette(self):
         from .workbench_tasks import FG_PALETTE

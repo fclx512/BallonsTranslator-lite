@@ -1,8 +1,6 @@
 """Simple file-based debug logger for development use.
 
-Agent translation per-turn status messages are written here when
-pcfg.module.agent_translation_debug_log is True (merged from the beta's
-context_translation_debug_log, design stage 5 F).
+Development debug output is written here when explicitly started by a caller.
 """
 
 import os

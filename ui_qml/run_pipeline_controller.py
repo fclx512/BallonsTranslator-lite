@@ -102,7 +102,6 @@ _NO_DOWNLOAD_LIST_KEYS = frozenset(
         "llm_ocr",
         "LLMInpaint",
         "LLM_API_Translator",
-        "LLM_Agent_Translator",
     }
 )
 
@@ -708,13 +707,6 @@ class RunPipelineController(QObject):
 
         self._source_languages = ChoiceListModel(parent=self)
         self._target_languages = ChoiceListModel(parent=self)
-        self._single_block_modes = ChoiceListModel(
-            [
-                _choice_row(QCoreApplication.translate("RunPipelineDialog", "plain"), "plain"),
-                _choice_row(QCoreApplication.translate("RunPipelineDialog", "context"), "context"),
-            ],
-            parent=self,
-        )
         self._pages_model = PageListModel(parent=self)
         self._stage_model = StageListModel(
             [
@@ -1080,18 +1072,12 @@ class RunPipelineController(QObject):
     def targetLanguages(self):
         return self._target_languages
 
-    @Property("QVariant", notify=stateChanged)
-    def singleBlockModes(self):
-        return self._single_block_modes
-
     @Property(bool, notify=stateChanged)
     def hasAdvancedOptions(self) -> bool:
         if self._task_mode == "render":
             return False
         if self._task_mode == "recognize":
             return bool(self._stage_checked.get(STAGE_DETECT, False))
-        if self._task_mode == "translate":
-            return bool(self._stage_checked.get(STAGE_TRANSLATE, False))
         if self._task_mode == "inpaint":
             return bool(self._stage_checked.get(STAGE_INPAINT, False))
         return False
@@ -1105,10 +1091,6 @@ class RunPipelineController(QObject):
         return self._task_mode == "inpaint" and bool(self._stage_checked.get(STAGE_INPAINT, False))
 
     @Property(bool, notify=stateChanged)
-    def showTranslateOptions(self) -> bool:
-        return self._task_mode == "translate" and bool(self._stage_checked.get(STAGE_TRANSLATE, False))
-
-    @Property(bool, notify=stateChanged)
     def advancedExpanded(self) -> bool:
         return self._advanced_expanded
 
@@ -1119,18 +1101,6 @@ class RunPipelineController(QObject):
     @Property(bool, notify=stateChanged)
     def checkNeedInpaint(self) -> bool:
         return bool(pcfg.module.check_need_inpaint)
-
-    @Property(int, notify=stateChanged)
-    def singleBlockModeIndex(self) -> int:
-        return max(0, self._single_block_modes.index_of_value(pcfg.module.single_blk_translate_mode))
-
-    @Property(bool, notify=stateChanged)
-    def llmTranslateContext(self) -> bool:
-        return bool(pcfg.module.llm_translate_context)
-
-    @Property(int, notify=stateChanged)
-    def tokenBudget(self) -> int:
-        return int(pcfg.module.llm_prior_context_token_budget)
 
     @Property(bool, notify=stateChanged)
     def renderAfterPipeline(self) -> bool:
@@ -1326,33 +1296,6 @@ class RunPipelineController(QObject):
             return
         pcfg.module.check_need_inpaint = enabled
         self._apply_inpaint_class_attr(enabled)
-        self._save()
-        self.stateChanged.emit()
-
-    @Slot(int)
-    def setSingleBlockModeIndex(self, index: int) -> None:
-        value = self._single_block_modes.value_at(int(index))
-        if not value or value == str(pcfg.module.single_blk_translate_mode):
-            return
-        pcfg.module.single_blk_translate_mode = value
-        self._save()
-        self.stateChanged.emit()
-
-    @Slot(bool)
-    def setLlmTranslateContext(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if bool(pcfg.module.llm_translate_context) == enabled:
-            return
-        pcfg.module.llm_translate_context = enabled
-        self._save()
-        self.stateChanged.emit()
-
-    @Slot(int)
-    def setTokenBudget(self, value: int) -> None:
-        value = max(512, min(int(value), 16384))
-        if int(pcfg.module.llm_prior_context_token_budget) == value:
-            return
-        pcfg.module.llm_prior_context_token_budget = value
         self._save()
         self.stateChanged.emit()
 

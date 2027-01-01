@@ -1,6 +1,87 @@
 {
     "_comment": "AI 审计登记表。机制见 scripts/check_audit.py。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
+        "modules/translators/trans_agent.py": {
+            "note": "2027-01-01：AgentTranslator 退役删除——整书翻译改由外部 Agent 承担，应用内翻译对齐上游并精简交互；其 agent 式多轮 loop 与单框 context 模式一并退役。",
+            "allowed_mentions": [
+                "docs/技术实现/翻译agent化_设计方案_存档.md",
+                "docs/技术实现/AI辅助功能_设计与实现.md",
+                "docs/技术实现/Agent嵌字接口_设计与实现.md",
+                "docs/技术实现/模型说明卡片_实现说明.md"
+            ]
+        },
+        "modules/translators/agent/__init__.py": {
+            "note": "2027-01-01：AgentTranslator 退役删除，随附的 loop/prompts/tools/validator 包一并移除。",
+            "allowed_mentions": []
+        },
+        "modules/translators/agent/loop.py": {
+            "note": "2027-01-01：AgentTranslator 退役删除，随附的 loop/prompts/tools/validator 包一并移除。",
+            "allowed_mentions": []
+        },
+        "modules/translators/agent/prompts.py": {
+            "note": "2027-01-01：AgentTranslator 退役删除，随附的 loop/prompts/tools/validator 包一并移除。",
+            "allowed_mentions": []
+        },
+        "modules/translators/agent/tools.py": {
+            "note": "2027-01-01：AgentTranslator 退役删除，随附的 loop/prompts/tools/validator 包一并移除。",
+            "allowed_mentions": []
+        },
+        "modules/translators/agent/validator.py": {
+            "note": "2027-01-01：AgentTranslator 退役删除，随附的 loop/prompts/tools/validator 包一并移除。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/__init__.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除，工作目录文档改由外部 Agent 维护。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/draft.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/precollect.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/prompts.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/session.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/story.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除。",
+            "allowed_mentions": []
+        },
+        "modules/context_agent/tools.py": {
+            "note": "2027-01-01：翻译准备（术语/剧情与每页摘要）随 AgentTranslator 退役删除。",
+            "allowed_mentions": []
+        },
+        "tests/test_agent_translator.py": {
+            "note": "2027-01-01：随 AgentTranslator 退役删除的契约测试。",
+            "allowed_mentions": []
+        },
+        "tests/test_agent_single_block.py": {
+            "note": "2027-01-01：随 AgentTranslator 单框策略退役删除的契约测试。",
+            "allowed_mentions": []
+        },
+        "tests/test_story_injection.py": {
+            "note": "2027-01-01：随 AgentTranslator 与梗概/每页摘要注入退役删除的契约测试。",
+            "allowed_mentions": []
+        },
+        "tests/test_context_agent_draft.py": {
+            "note": "2027-01-01：随翻译准备（context_agent）退役删除的契约测试。",
+            "allowed_mentions": []
+        },
+        "tests/test_context_agent_session.py": {
+            "note": "2027-01-01：随翻译准备（context_agent）退役删除的契约测试。",
+            "allowed_mentions": []
+        },
+        "tests/test_glossary_agent_panel.py": {
+            "note": "2027-01-01：随工作台翻译准备页退役删除的契约测试。",
+            "allowed_mentions": []
+        },
         "qml/dialogs/TranslationPrepDialog.qml": {
             "note": "2026-12-31：QML 主界面退役翻译资料（术语表/剧情）对话框；翻译前准备交由外部 Agent 对话完成，运行管线同步移除术语表选项。",
             "allowed_mentions": []
@@ -167,9 +248,9 @@
             ]
         },
         "modules/translators/context_batch.py": {
-            "note": "翻译 agent 化（docs/技术实现/翻译agent化_设计方案.md §11）合一删 beta：ContextBatchTranslator 2026-08-23 删除，agent 为唯一 LLM 翻译路径",
+            "note": "翻译 agent 化（原设计方案 §11，存档见 docs/技术实现/翻译agent化_设计方案_存档.md）合一删 beta：ContextBatchTranslator 2026-08-23 删除，agent 为唯一 LLM 翻译路径",
             "allowed_mentions": [
-                "docs/技术实现/翻译agent化_设计方案.md"
+                "docs/技术实现/翻译agent化_设计方案_存档.md"
             ]
         },
         "ui/glossary_dialog.py": {
@@ -254,7 +335,7 @@
             "note": "2026-09-02 删除：修复已随 8b45049 落地并经实机验收（2026-08-28），行为由 tests/test_page_list_dirty_click.py 锁定；blockSignals 范围硬约束摘录至 docs/基础速查/经验教训.md §3.2"
         },
         "docs/技术实现/翻译管线现状调研.md": {
-            "note": "2026-09-02 删除：agent 化重构已全部收官，其描述的前 agent 管线现状（含已删 beta 翻译器）整体过时；架构基线见 docs/技术实现/翻译agent化_设计方案.md"
+            "note": "2026-09-02 删除：agent 化重构已全部收官，其描述的前 agent 管线现状（含已删 beta 翻译器）整体过时；原架构基线见 docs/技术实现/翻译agent化_设计方案_存档.md"
         },
         "docs/技术实现/图像修复区_审计与优化讨论.md": {
             "note": "2026-09-02 删除：2026-08-26 三档修复分级方向定稿并全部实现（AI 修图独立图标/画笔移除/面板控件统一），审计+讨论稿使命完成，现状以代码与 tests/test_drawing_cursor.py 为准"
@@ -475,9 +556,9 @@
             "allowed_mentions": []
         },
         "docs/技术实现/翻译两段式_设计方案.md": {
-            "note": "设计冻结（2026-11-22 清理）：无代码/无配置/无测试，94 页实测 592/592 与初译逐字相同、多耗 50.5% tokens；要点已压缩进 docs/技术实现/翻译agent化_设计方案.md §15 与 git 历史。",
+            "note": "设计冻结（2026-11-22 清理）：无代码/无配置/无测试，94 页实测 592/592 与初译逐字相同、多耗 50.5% tokens；随 AgentTranslator 退役，已在 docs/技术实现/翻译agent化_设计方案_存档.md 与 git 历史留档。",
             "allowed_mentions": [
-                "docs/技术实现/翻译agent化_设计方案.md"
+                "docs/技术实现/翻译agent化_设计方案_存档.md"
             ]
         },
         "docs/技术实现/模型说明卡片_规划.md": {
@@ -491,6 +572,10 @@
             "allowed_mentions": [
                 "ui_qml/typing_prototype_qtest.py"
             ]
+        },
+        "docs/技术实现/翻译agent化_设计方案.md": {
+            "note": "2027-01-01：AgentTranslator 与翻译准备退役后压缩为 docs/技术实现/翻译agent化_设计方案_存档.md，原设计全文留 git 历史。",
+            "allowed_mentions": []
         }
     },
     "dormant_symbols": {

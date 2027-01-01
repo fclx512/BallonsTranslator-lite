@@ -1,9 +1,8 @@
 """翻译请求上下文快照（阶段 4 起：历史窗口状态机已废弃，仅保留 RequestContext）。
 
 历史窗口（HistoryWindow / eligible_history_for_request / recover_context_length
-等）随翻译 agent 化重构删除——直译路径降为回退，前页历史注入由 agent loop 的
-编排片段承担（docs/技术实现/翻译agent化_设计方案.md §11）。token 计数在
-token_usage.py。
+等）已删除；前页历史注入随 AgentTranslator 于 2027-01-01 退役清理一并移除。
+token 计数在 token_usage.py。
 """
 
 from dataclasses import dataclass

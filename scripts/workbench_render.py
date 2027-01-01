@@ -197,7 +197,6 @@ def main() -> int:
     app = build_app(args.scale, args.theme, args.language)
 
     from ui.glossary_agent_panel import WORKBENCH_ORDER, GlossaryAgentPanel
-    from ui.workbench_tasks import FG_PALETTE
     from utils.proj_imgtrans import ProjImgTrans
 
     out = args.out
@@ -257,55 +256,12 @@ def main() -> int:
     print("nav:", [(t, b.text()) for t, b in panel.nav._buttons.items()])
     print("current task:", panel.current_task(), "page:", panel.pages.currentIndex())
 
-    # 翻译准备是**一个入口两个子页**：两块草稿各截一张，否则只看到术语那一页
-    from ui.workbench_tasks import GLOSSARY, STORY
-
-    for label, sub_id in (("glossary", GLOSSARY), ("story", STORY)):
-        panel.select_prep_tab(sub_id)
-        app.processEvents()
-        app.processEvents()
-        name = f"05b_prep_{label}.png"
-        host.grab().save(osp.join(out, name))
-        print("saved", osp.join(out, name))
-
-    # 富内容状态只写视图，不提交草稿、不触发模型调用。
-    from qtpy.QtTest import QTest
-    from modules.context_agent.draft import ORIGIN_AI, ORIGIN_USER
-    from ui.workbench_tasks import MERGE, TRANSLATION_PREP
-    QTest.qWait(40)  # 等 worker 的初始空草稿同步完成
-    panel._sync_glossary_table([
-        ("千尋", "千寻", "人物名，统一用此译法", ORIGIN_USER),
-        ("ハク", "白龙", "人物名", ORIGIN_AI),
-        ("湯屋", "澡堂", "场所名称；较长备注用来检查列宽与全文提示", ORIGIN_AI),
-    ])
-    panel._sync_story_tab("少女来到陌生世界，与白龙相遇，开始寻找回家的办法。", [
-        (PAGE_A, "白龙让千寻在原地等待，并承诺很快回来。", ORIGIN_AI),
-        (PAGE_B, "两人继续前往澡堂。", ORIGIN_USER),
-    ])
+    from ui.workbench_tasks import MERGE
     panel._append_log("删除完成：2 个文本框，图像与修复层保留。", MERGE)
-    panel.select_prep_tab(GLOSSARY)
-    panel._append_log("角色建议：A 可对应千寻。请核对台词后在取色调板修改角色名。\n这是一条合成回复，用于检查多行活动记录。", TRANSLATION_PREP)
     panel._activity_toggle.setChecked(True)
     app.processEvents()
-    current = panel.pages.currentWidget()
-    print("prep geometry:", {
-        "viewport": panel._page_scroll.viewport().height(),
-        "pages": panel.pages.height(), "page": current.height(),
-        "min_hint": current.minimumSizeHint().height(),
-        "hfw": current.heightForWidth(current.width()),
-        "minimum": current.minimumHeight(),
-        "tabs_min": panel._prep_tabs.minimumSizeHint().height(),
-        "scroll": panel._page_scroll.verticalScrollBar().maximum(),
-    })
-    host.grab().save(osp.join(out, "08_prep_activity.png"))
-    panel.grab().save(osp.join(out, "panel_08_prep_activity.png"))
-    panel.select_prep_tab(STORY)
-    app.processEvents()
-    host.grab().save(osp.join(out, "09_story_activity.png"))
-    panel._on_busy_changed(True)
-    app.processEvents()
-    host.grab().save(osp.join(out, "10_prep_busy.png"))
-    panel._on_busy_changed(False)
+    host.grab().save(osp.join(out, "08_activity.png"))
+    panel.grab().save(osp.join(out, "panel_08_activity.png"))
     panel._activity_toggle.setChecked(False)
     panel.nav.select(MERGE)
     panel._last_version_seq = 1  # 只显示撤销入口，不执行
@@ -316,8 +272,6 @@ def main() -> int:
                        "nav_rows": len({b.y() for b in panel.nav._buttons.values()}),
                        "body_scroll": panel._page_scroll.verticalScrollBar().maximum()})
 
-    # 退出前收掉 worker 线程（否则解释器退出时残留线程会崩）
-    panel._shutdown()
     tmp.cleanup()
     print("DONE", out)
     os._exit(0)

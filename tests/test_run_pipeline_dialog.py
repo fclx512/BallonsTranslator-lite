@@ -2,7 +2,7 @@
 
 The dialog is where the pipeline's run-time options live now: keep-existing
 lines (detect), skip-simple-cases (inpaint), source/target language and the
-single-block strategy (translate).
+glossary (translate).
 
 Run from the repo root:
     ./ballontrans_pylibs_win/python.exe tests/test_run_pipeline_dialog.py
@@ -21,7 +21,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from qtpy.QtWidgets import QApplication  # noqa: E402
 
-from utils.config import SingleBlkTranslateMode, pcfg  # noqa: E402
+from utils.config import pcfg  # noqa: E402
 
 PAGE_NAMES = ["%03d.jpg" % i for i in range(1, 11)]
 
@@ -51,16 +51,12 @@ class RunPipelineDialogTest(unittest.TestCase):
         keys = (
             "keep_exist_textlines",
             "check_need_inpaint",
-            "single_blk_translate_mode",
             "translate_source",
             "translate_target",
             "enable_detect",
             "enable_ocr",
             "enable_translate",
             "enable_inpaint",
-            "llm_translate_context",
-            "llm_story_context",
-            "llm_prior_context_token_budget",
             "llm_glossary_path",
             "llm_glossary_mode",
             "render_after_pipeline",
@@ -142,13 +138,6 @@ class RunPipelineDialogTest(unittest.TestCase):
         self.assertFalse(InpainterBase.check_need_inpaint)
         self.dialog.skip_simple_cb.setChecked(True)
         self.assertTrue(InpainterBase.check_need_inpaint)
-
-    def test_single_block_mode_writes_config(self):
-        combo = self.dialog.single_blk_combo
-        combo.setCurrentIndex(combo.findData(SingleBlkTranslateMode.Context))
-        self.assertEqual(
-            pcfg.module.single_blk_translate_mode, SingleBlkTranslateMode.Context
-        )
 
     def test_language_change_emits(self):
         seen = []
@@ -312,7 +301,7 @@ class RunPipelineDialogTest(unittest.TestCase):
         dialog.show()
         dialog.more_btn.setChecked(True)
         for mode, stages, option in (
-            ("translate", {self.STAGE_TRANSLATE}, dialog.history_cb),
+            ("translate", {self.STAGE_TRANSLATE}, dialog.glossary_cb),
             ("inpaint", {self.STAGE_INPAINT}, dialog.skip_simple_cb),
             ("recognize", {self.STAGE_DETECT, self.STAGE_OCR}, dialog.keep_lines_cb),
             ("render", set(), None),

@@ -1,10 +1,8 @@
 """
-Read-only project exploration executors shared by the agent tool faces.
+Read-only project exploration executors.
 
-The translation agent (modules/translators/agent/tools.py::execute_agent_tool)
-and the glossary workbench (modules/context_agent/tools.py) dispatch only the
-four read-only tools through execute_tool. Tool *definitions* live with each
-tool face; this module only executes them. The write-style tools of the old
+Tool *definitions* live with each caller; this module only executes the
+four read-only tools through execute_tool. The write-style tools of the old
 AI assistant were removed with the workbench stage-4 cleanup.
 """
 

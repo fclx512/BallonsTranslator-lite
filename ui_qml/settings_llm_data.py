@@ -245,7 +245,6 @@ def set_default_profile(name: str) -> None:
 
 _PROFILE_REF_SLOTS = (
     ("translator_params", "LLM_API_Translator", "active_profile"),
-    ("translator_params", "LLM_Agent_Translator", "active_profile"),
     ("ocr_params", "llm_ocr", "profile"),
     ("inpainter_params", "LLMInpaint", "profile"),
 )
