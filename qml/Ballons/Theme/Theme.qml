@@ -12,6 +12,16 @@ QtObject {
         return Qt.rgba(color.r, color.g, color.b, alpha)
     }
 
+    // Linear blend between two colors (t=0 → a, t=1 → b).
+    function mix(a: color, b: color, t: real): color {
+        return Qt.rgba(
+            a.r + (b.r - a.r) * t,
+            a.g + (b.g - a.g) * t,
+            a.b + (b.b - a.b) * t,
+            a.a + (b.a - a.a) * t
+        )
+    }
+
     readonly property bool isDark: ThemeBridge.isDark
     readonly property string themeName: ThemeBridge.themeName
     readonly property bool animationEnabled: ThemeBridge.animationEnabled
@@ -25,8 +35,12 @@ QtObject {
     readonly property color bgHover: ThemeBridge.bgHover
     readonly property color bgPressed: ThemeBridge.bgPressed
     readonly property color bgRecessed: ThemeBridge.bgRecessed
+    readonly property color bgRaised: ThemeBridge.bgRaised
     readonly property color border: ThemeBridge.border
     readonly property color cardBorder: ThemeBridge.cardBorder
+    readonly property color overlayScrim: ThemeBridge.overlayScrim
+    readonly property color shadowSoft: ThemeBridge.shadowSoft
+    readonly property color shadowStrong: ThemeBridge.shadowStrong
 
     // Text and accents
     readonly property color textPrimary: ThemeBridge.textPrimary
@@ -44,8 +58,17 @@ QtObject {
     readonly property color danger: ThemeBridge.danger
     readonly property color success: ThemeBridge.success
     readonly property color warning: ThemeBridge.warning
+    readonly property color successSoft: ThemeBridge.successSoft
+    readonly property color successInk: ThemeBridge.successInk
+    readonly property color warningSoft: ThemeBridge.warningSoft
+    readonly property color warningInk: ThemeBridge.warningInk
+    readonly property color dangerSoft: ThemeBridge.dangerSoft
+    readonly property color dangerInk: ThemeBridge.dangerInk
+    readonly property color infoSoft: ThemeBridge.infoSoft
+    readonly property color infoInk: ThemeBridge.infoInk
     readonly property color iconActive: ThemeBridge.iconActive
     readonly property color iconNormal: ThemeBridge.iconNormal
+    readonly property color iconHover: ThemeBridge.iconHover
     readonly property color sliderHandle: ThemeBridge.sliderHandle
 
     // Spacing (4px grid; spaceHalf is only for hairlines/icon optics)
@@ -68,14 +91,20 @@ QtObject {
     readonly property int radiusSm: ThemeBridge.radiusSm
     readonly property int radiusMd: ThemeBridge.radiusMd
     readonly property int radiusLg: ThemeBridge.radiusLg
+    readonly property int radiusXl: ThemeBridge.radiusXl
+    readonly property int focusRingWidth: ThemeBridge.focusRingWidth
     readonly property int controlHeight: ThemeBridge.controlHeight
     readonly property int controlHeightSm: ThemeBridge.controlHeightSm
     readonly property int navItemHeight: ThemeBridge.navItemHeight
     readonly property int configLabelWidth: ThemeBridge.configLabelWidth
     readonly property int iconSizeSm: ThemeBridge.iconSizeSm
     readonly property int iconSize: ThemeBridge.iconSize
+    readonly property int iconSizeLg: ThemeBridge.iconSizeLg
     readonly property int checkboxSize: ThemeBridge.checkboxSize
     readonly property int sidebarWidth: ThemeBridge.sidebarWidth
+    readonly property int panelWidthPageList: ThemeBridge.panelWidthPageList
+    readonly property int panelWidthSearch: ThemeBridge.panelWidthSearch
+    readonly property int panelWidthRight: ThemeBridge.panelWidthRight
     readonly property int comboWidthShort: ThemeBridge.comboWidthShort
     readonly property int comboWidthMedium: ThemeBridge.comboWidthMedium
     readonly property int comboWidthLong: ThemeBridge.comboWidthLong
@@ -83,9 +112,12 @@ QtObject {
     // Typography
     readonly property string fontFamily: ThemeBridge.fontFamily
     readonly property int fontSizePageTitle: ThemeBridge.fontSizePageTitle
+    readonly property int fontSizeSubheading: ThemeBridge.fontSizeSubheading
+    readonly property int fontSizeLeading: ThemeBridge.fontSizeLeading
     readonly property int fontSizeCardTitle: ThemeBridge.fontSizeCardTitle
     readonly property int fontSizeBody: ThemeBridge.fontSizeBody
     readonly property int fontSizeSmall: ThemeBridge.fontSizeSmall
+    readonly property int fontSizeMicro: ThemeBridge.fontSizeMicro
 
     // Motion
     readonly property int motionFast: ThemeBridge.motionFast

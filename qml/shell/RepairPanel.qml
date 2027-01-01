@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Effects
 import QtQuick.Layouts
 import Ballons.Theme 1.0
@@ -62,48 +61,6 @@ Item {
         font.weight: Font.DemiBold
         color: Theme.textPrimary
         elide: Text.ElideRight
-    }
-
-    component SegmentButton: Rectangle {
-        id: segment
-
-        property string label: ""
-        property bool selected: false
-        property string tip: ""
-        signal clicked()
-
-        Layout.fillWidth: true
-        Layout.preferredHeight: Theme.controlHeightSm
-        radius: Theme.radiusSm
-        color: segment.selected ? Theme.accent
-             : segmentMouse.containsMouse ? Theme.bgHover : Theme.bgInput
-        border.width: 1
-        border.color: segment.selected ? Theme.accent : Theme.border
-        opacity: enabled ? 1.0 : 0.45
-
-        Text {
-            anchors.centerIn: parent
-            text: segment.label
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: segment.selected ? Theme.inverseText : Theme.textPrimary
-            elide: Text.ElideRight
-        }
-        MouseArea {
-            id: segmentMouse
-            anchors.fill: parent
-            enabled: segment.enabled
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: segment.clicked()
-        }
-        ToolTip.visible: segmentMouse.containsMouse && segment.tip.length > 0
-        ToolTip.text: segment.tip
-        ToolTip.delay: 450
-        Behavior on color {
-            enabled: Theme.animationEnabled
-            ColorAnimation { duration: Theme.motionFast }
-        }
     }
 
     component ThicknessRow: RowLayout {
@@ -375,34 +332,42 @@ Item {
                         spacing: Theme.space2
                         enabled: root.editing
 
-                        RowLayout {
+                        Shared.SegmentedControl {
+                            id: repairToolSegments
+                            objectName: "repairToolSegments"
                             Layout.fillWidth: true
-                            spacing: Theme.space1
-
-                            SegmentButton {
-                                objectName: "drawingHandButton"
-                                label: qsTranslate("DrawingPanel", "Hand")
-                                tip: "H"
-                                selected: MainWindow.drawingTool === "hand"
-                                onClicked: MainWindow.setDrawingTool("hand")
-                            }
-                            SegmentButton {
-                                objectName: "drawingInpaintButton"
-                                label: qsTranslate("DrawingPanel", "Brush")
-                                selected: MainWindow.repairSelectionMode === "brush"
-                                onClicked: MainWindow.setRepairSelection("brush")
-                            }
-                            SegmentButton {
-                                objectName: "drawingRectButton"
-                                label: qsTranslate("DrawingPanel", "Rect")
-                                selected: MainWindow.repairSelectionMode === "rect"
-                                onClicked: MainWindow.setRepairSelection("rect")
-                            }
-                            SegmentButton {
-                                objectName: "drawingWandButton"
-                                label: qsTranslate("DrawingPanel", "Wand")
-                                selected: MainWindow.repairSelectionMode === "wand"
-                                onClicked: MainWindow.setRepairSelection("wand")
+                            compact: true
+                            options: [
+                                {
+                                    "text": qsTranslate("DrawingPanel", "Hand"),
+                                    "objectName": "drawingHandButton",
+                                    "tip": "H"
+                                },
+                                {
+                                    "text": qsTranslate("DrawingPanel", "Brush"),
+                                    "objectName": "drawingInpaintButton"
+                                },
+                                {
+                                    "text": qsTranslate("DrawingPanel", "Rect"),
+                                    "objectName": "drawingRectButton"
+                                },
+                                {
+                                    "text": qsTranslate("DrawingPanel", "Wand"),
+                                    "objectName": "drawingWandButton"
+                                }
+                            ]
+                            currentIndex: MainWindow.drawingTool === "hand" ? 0
+                                : MainWindow.repairSelectionMode === "rect" ? 2
+                                : MainWindow.repairSelectionMode === "wand" ? 3 : 1
+                            onActivated: function(index) {
+                                if (index === 0)
+                                    MainWindow.setDrawingTool("hand")
+                                else if (index === 1)
+                                    MainWindow.setRepairSelection("brush")
+                                else if (index === 2)
+                                    MainWindow.setRepairSelection("rect")
+                                else
+                                    MainWindow.setRepairSelection("wand")
                             }
                         }
 
@@ -1284,23 +1249,26 @@ Item {
         }
     }
 
-    ColorDialog {
+    Shared.ColorPicker {
         id: penColorDialog
+        objectName: "penColorDialog"
         title: qsTranslate("PenConfigPanel", "Color")
-        selectedColor: MainWindow.penColor
-        onAccepted: MainWindow.setPenColor(selectedColor)
+        currentColor: MainWindow.penColor
+        onAccepted: function(color) { MainWindow.setPenColor(color) }
     }
-    ColorDialog {
+    Shared.ColorPicker {
         id: shapeFillColorDialog
+        objectName: "shapeFillColorDialog"
         title: qsTranslate("ShapeFillPanel", "Fill Color")
-        selectedColor: MainWindow.shapeFillColor
-        onAccepted: MainWindow.setShapeFillColor(selectedColor)
+        currentColor: MainWindow.shapeFillColor
+        onAccepted: function(color) { MainWindow.setShapeFillColor(color) }
     }
-    ColorDialog {
+    Shared.ColorPicker {
         id: shapeBorderColorDialog
+        objectName: "shapeBorderColorDialog"
         title: qsTranslate("ShapeFillPanel", "Border Color")
-        selectedColor: MainWindow.shapeBorderColor
-        onAccepted: MainWindow.setShapeBorderColor(selectedColor)
+        currentColor: MainWindow.shapeBorderColor
+        onAccepted: function(color) { MainWindow.setShapeBorderColor(color) }
     }
 
     Connections {

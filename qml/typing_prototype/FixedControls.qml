@@ -1,12 +1,12 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Effects
 import QtQuick.Layouts
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
 import Ballons.Prototype 1.0
 import "../shell/panels" as Panels
+import "../components" as Shared
 import "."
 
 Item {
@@ -659,12 +659,12 @@ Item {
         }
     }
 
-    ColorDialog {
+    Shared.ColorPicker {
         id: colorDialog
         objectName: "textColorDialog"
         title: qsTranslate("FontFormatPanel", "Text Color")
-        selectedColor: MainWindow.selectedTextColor
-        onAccepted: MainWindow.setSelectedTextColor(colorDialog.selectedColor)
+        currentColor: MainWindow.selectedTextColor
+        onAccepted: function(color) { MainWindow.setSelectedTextColor(color) }
     }
 
     Component.onCompleted: {

@@ -125,13 +125,6 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
                 color: Theme.textPrimary
             }
-            AppButton {
-                id: helpButton
-                objectName: "workbenchSimpleInpaintHelpButton"
-                checkable: true
-                selected: checked
-                text: qsTranslate("BatchTaskView", "How this task works")
-            }
             RefreshIconButton {
                 objectName: "workbenchSimpleInpaintRefreshButton"
                 onClicked: {
@@ -141,14 +134,19 @@ ApplicationWindow {
             }
         }
 
-        Text {
+        CollapsibleCard {
             Layout.fillWidth: true
-            visible: helpButton.checked
-            text: qsTranslate("WorkbenchTasks", "Fills near-flat balloon interiors with their background colour; complex backgrounds are left alone (no model is loaded). Writes the inpainted layer only. Click a row to preview the original image above the canvas.")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.textSecondary
-            wrapMode: Text.WordWrap
+            expanded: false
+            title: qsTranslate("BatchTaskView", "How this task works")
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTranslate("WorkbenchTasks", "Fills near-flat balloon interiors with their background colour; complex backgrounds are left alone (no model is loaded). Writes the inpainted layer only. Click a row to preview the original image above the canvas.")
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
         }
 
         Text {

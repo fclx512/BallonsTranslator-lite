@@ -7,15 +7,15 @@ CheckBox {
     id: control
 
     property string tip: ""
-    implicitHeight: 24
-    spacing: 10
+    implicitHeight: Theme.space6
+    spacing: Theme.space2
     leftPadding: 0
     rightPadding: 0
     topPadding: 0
     bottomPadding: 0
     hoverEnabled: true
     font.family: Theme.fontFamily
-    font.pixelSize: 16
+    font.pixelSize: Theme.fontSizeLeading
 
     indicator: Rectangle {
         id: box
@@ -25,10 +25,10 @@ CheckBox {
         y: control.topPadding + (control.availableHeight - height) / 2
         radius: Theme.radiusSm
         color: control.enabled ? Theme.bgInput : Theme.bgRecessed
-        border.width: 1
+        border.width: control.activeFocus ? Theme.focusRingWidth : 1
         border.color: !control.enabled
                       ? Theme.border
-                      : control.checked || control.hovered
+                      : control.activeFocus || control.checked || control.hovered
                         ? Theme.accent
                         : Theme.textMuted
 

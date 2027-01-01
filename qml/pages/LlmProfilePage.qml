@@ -514,6 +514,7 @@ ColumnLayout {
                     }
                     AppComboBox {
                         objectName: "llmModelCombo_" + card.name
+                        searchable: true
                         Layout.preferredWidth: Theme.comboWidthShort
                         model: card.modelOptionsModel
                         currentIndex: card.modelIndex
@@ -563,6 +564,7 @@ ColumnLayout {
                     }
                     AppComboBox {
                         objectName: "llmImageModelCombo_" + card.name
+                        searchable: true
                         Layout.preferredWidth: Theme.comboWidthShort
                         model: card.imageModelOptionsModel
                         currentIndex: card.imageModelIndex

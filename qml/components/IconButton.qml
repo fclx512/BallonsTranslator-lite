@@ -21,7 +21,7 @@ Button {
         color: control.pressed ? Theme.bgPressed
              : control.selected ? Theme.accentSelected
              : control.hovered ? Theme.bgHover : Theme.withAlpha(Theme.bgHover, 0)
-        border.width: control.selected || control.activeFocus ? 1 : 0
+        border.width: control.activeFocus ? Theme.focusRingWidth : (control.selected ? 1 : 0)
         border.color: Theme.accent
     }
 

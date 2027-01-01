@@ -24,7 +24,7 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusSm
         color: root.menuOpen ? Theme.accent : (mouse.containsMouse ? Theme.accent : Theme.withAlpha(Theme.accent, 0))
-        border.width: root.activeFocus ? 1 : 0
+        border.width: root.activeFocus ? Theme.focusRingWidth : 0
         border.color: Theme.accent
         Behavior on color {
             enabled: Theme.animationEnabled

@@ -57,10 +57,14 @@ TextField {
 
     background: Rectangle {
         radius: Theme.radiusMd
-        color: Theme.bgInput
-        border.width: 1
+        color: control.activeFocus ? Theme.bgCard : Theme.bgInput
+        border.width: control.activeFocus ? Theme.focusRingWidth : 1
         border.color: control.activeFocus ? Theme.accent : Theme.border
         opacity: control.enabled ? 1.0 : 0.6
+        Behavior on color {
+            enabled: Theme.animationEnabled
+            ColorAnimation { duration: Theme.motionFast }
+        }
         Behavior on border.color {
             enabled: Theme.animationEnabled
             ColorAnimation { duration: Theme.motionFast }

@@ -13,7 +13,7 @@ Rectangle {
     radius: Theme.radiusSm
     color: input.activeFocus ? Theme.bgCard
          : mouse.containsMouse ? Theme.bgHover : Theme.bgInput
-    border.width: input.activeFocus ? 1 : 0
+    border.width: input.activeFocus ? Theme.focusRingWidth : 0
     border.color: Theme.accent
     implicitHeight: Theme.space6
     opacity: enabled ? 1 : 0.4

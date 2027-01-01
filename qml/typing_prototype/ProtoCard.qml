@@ -17,7 +17,7 @@ Item {
         width: parent.width
         height: parent.height
         radius: root.radius
-        color: Qt.rgba(0, 0, 0, Theme.isDark ? 0.14 : 0.04)
+        color: Theme.shadowSoft
     }
 
     Rectangle {
@@ -26,7 +26,7 @@ Item {
         width: parent.width
         height: parent.height
         radius: root.radius
-        color: Qt.rgba(0, 0, 0, Theme.isDark ? 0.24 : 0.07)
+        color: Theme.shadowStrong
     }
 
     Rectangle {

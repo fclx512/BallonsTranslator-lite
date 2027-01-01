@@ -6,6 +6,7 @@ import Ballons.Theme 1.0
 import Ballons.Shell 1.0
 import "../components"
 import "../dialogs"
+import "components" as ShellParts
 
 // Global search panel (legacy GlobalSearchWidget, width 300): find/replace
 // editors, case/whole-word/regex toggles, range selector, format condition
@@ -448,6 +449,36 @@ Rectangle {
             Item { Layout.fillWidth: true }
         }
 
+        RowLayout {
+            id: activeFormatChips
+            Layout.fillWidth: true
+            spacing: Theme.space1
+            visible: Object.keys(MainWindow.searchFindFormat).length > 0
+                || Object.keys(MainWindow.searchReplaceFormat).length > 0
+
+            AppChip {
+                objectName: "findFormatChip"
+                visible: Object.keys(MainWindow.searchFindFormat).length > 0
+                text: root.findFormatLabel
+                tone: "info"
+                selected: true
+                removable: true
+                onClicked: findFormatPopup.open()
+                onRemoved: MainWindow.clearSearchFindFormat()
+            }
+            AppChip {
+                objectName: "replaceFormatChip"
+                visible: Object.keys(MainWindow.searchReplaceFormat).length > 0
+                text: root.replaceFormatLabel
+                tone: "info"
+                selected: true
+                removable: true
+                onClicked: replaceFormatPopup.open()
+                onRemoved: MainWindow.clearSearchReplaceFormat()
+            }
+            Item { Layout.fillWidth: true }
+        }
+
         Text {
             Layout.fillWidth: true
             Layout.preferredHeight: 24
@@ -582,9 +613,9 @@ Rectangle {
                 ? Math.max(Theme.controlHeight, rollbackLabel.implicitHeight) + Theme.space2
                 : 0
             radius: Theme.radiusSm
-            color: Theme.bgRecessed
+            color: Theme.warningSoft
             border.width: 1
-            border.color: Theme.border
+            border.color: Theme.withAlpha(Theme.warning, 0.35)
 
             RowLayout {
                 anchors.fill: parent
@@ -599,7 +630,7 @@ Rectangle {
                     text: MainWindow.searchReplaceSummary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.textPrimary
+                    color: Theme.warningInk
                     wrapMode: Text.Wrap
                     verticalAlignment: Text.AlignVCenter
                 }
@@ -614,33 +645,29 @@ Rectangle {
             }
         }
 
-        AppButton {
-            id: replaceOneButton
-            objectName: "replaceOneButton"
+        SplitButton {
+            id: replaceSplitButton
+            objectName: "replaceSplitButton"
             Layout.fillWidth: true
             Layout.preferredHeight: 32
-            enabled: MainWindow.searchResultCount > 0
-                     && !MainWindow.searchInvalidRegex
             text: qsTranslate("GlobalSearchWidget", "Replace")
-            variant: "secondary"
-            onClicked: MainWindow.replaceCurrentSearch()
-        }
-
-        AppButton {
-            id: replaceAllButton
-            objectName: "replaceAllButton"
-            Layout.fillWidth: true
-            Layout.preferredHeight: 32
             enabled: MainWindow.searchResultCount > 0
                      && !MainWindow.searchInvalidRegex
-            text: qsTranslate("GlobalSearchWidget", "Replace All")
-            variant: "secondary"
-            background: Rectangle {
-                radius: Theme.radiusMd
-                color: replaceAllButton.pressed ? Theme.bgPressed
-                     : replaceAllButton.hovered ? Theme.bgHover : Theme.bgButton
+            onClicked: MainWindow.replaceCurrentSearch()
+            onMenuRequested: {
+                var pos = replaceSplitButton.mapToItem(root, 0, replaceSplitButton.height)
+                replaceMenu.x = pos.x
+                replaceMenu.y = pos.y
+                replaceMenu.open()
             }
-            onClicked: replaceConfirm.open()
+        }
+    }
+
+    ShellParts.ShellMenu {
+        id: replaceMenu
+        ShellParts.ShellMenuItem {
+            text: qsTranslate("GlobalSearchWidget", "Replace All")
+            onTriggered: replaceConfirm.open()
         }
     }
 
@@ -784,6 +811,7 @@ Rectangle {
             AppComboBox {
                 id: baseStyleCombo
                 objectName: "replaceBaseStyleCombo"
+                searchable: true
                 Layout.fillWidth: true
                 Layout.preferredHeight: Theme.controlHeightSm
                 visible: MainWindow.searchReplaceMode === 1

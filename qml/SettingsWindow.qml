@@ -63,7 +63,7 @@ ApplicationWindow {
 
     RowLayout {
         anchors.fill: parent
-        spacing: 3
+        spacing: Theme.space1
 
         // ── Navigation rail ──────────────────────────────────
         // Legacy ConfigNavRail is 180px wide, body inset 8px, group title
@@ -179,10 +179,41 @@ ApplicationWindow {
                 ColorAnimation { duration: Theme.motionNormal }
             }
 
+            // Sticky page header: the title stays visible while the page scrolls.
+            Item {
+                id: pageHeader
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: Theme.space6 + 47
+
+                Text {
+                    id: pageTitleText
+                    x: Theme.space6 + 4
+                    y: Theme.space6 + 6
+                    text: window.currentPageTitle
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizePageTitle
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: pageHeader.bottom
+                height: 1
+                color: Theme.cardBorder
+            }
+
             ScrollView {
                 id: pageScroll
                 objectName: "pageScroll"
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: pageHeader.bottom
+                anchors.bottom: parent.bottom
                 clip: true
                 contentWidth: availableWidth
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -209,24 +240,8 @@ ApplicationWindow {
                     width: pageScroll.width - 8
                     spacing: 0
 
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.space6
-                        Layout.preferredHeight: 47
-
-                        Text {
-                            id: pageTitleText
-                            x: Theme.space6 + 4
-                            y: 6
-                            text: window.currentPageTitle
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizePageTitle
-                            font.weight: Font.DemiBold
-                            color: Theme.textPrimary
-                        }
-                    }
-
                     ColumnLayout {
+                        Layout.topMargin: Theme.space4
                         Layout.leftMargin: Theme.space6
                         Layout.rightMargin: Theme.space6
                         Layout.bottomMargin: Theme.space6

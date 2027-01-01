@@ -40,8 +40,10 @@ Button {
 
     background: Rectangle {
         radius: Theme.radiusMd
-        border.width: 1
+        border.width: control.activeFocus ? Theme.focusRingWidth : 1
         border.color: {
+            if (control.activeFocus)
+                return control.variant === "primary" ? Theme.inverseText : Theme.accent
             if (control.variant === "primary")
                 return control.pressed ? Theme.withAlpha(control.primaryColor, 0.82)
                      : control.hovered ? Theme.withAlpha(control.primaryColor, 0.88)
@@ -50,7 +52,7 @@ Button {
                 return "transparent"
             if (control.selected)
                 return Theme.accent
-            return control.activeFocus ? Theme.accent : Theme.border
+            return Theme.border
         }
         color: {
             if (control.variant === "primary")

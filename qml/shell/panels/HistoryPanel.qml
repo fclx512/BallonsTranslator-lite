@@ -21,37 +21,25 @@ Item {
         anchors.top: parent.top
         spacing: Theme.space2
 
-        Rectangle {
+        RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: stateInfo.implicitHeight + 2 * Theme.space2
-            color: Theme.bgRecessed
-            radius: Theme.radiusSm
+            spacing: Theme.space1
 
-            ColumnLayout {
-                id: stateInfo
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: Theme.space2
-                spacing: Theme.space1
-
-                Text {
-                    Layout.fillWidth: true
-                    text: qsTranslate("TextPanel", "Undo available: ")
-                        + (MainWindow.canUndo ? qsTranslate("TextPanel", "yes") : qsTranslate("TextPanel", "no"))
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.textPrimary
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: qsTranslate("TextPanel", "Redo available: ")
-                        + (MainWindow.canRedo ? qsTranslate("TextPanel", "yes") : qsTranslate("TextPanel", "no"))
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.textPrimary
-                }
+            Shared.StatusPill {
+                objectName: "historyUndoState"
+                compact: true
+                tone: MainWindow.canUndo ? "success" : "neutral"
+                text: qsTranslate("TextPanel", "Undo available: ")
+                    + (MainWindow.canUndo ? qsTranslate("TextPanel", "yes") : qsTranslate("TextPanel", "no"))
             }
+            Shared.StatusPill {
+                objectName: "historyRedoState"
+                compact: true
+                tone: MainWindow.canRedo ? "success" : "neutral"
+                text: qsTranslate("TextPanel", "Redo available: ")
+                    + (MainWindow.canRedo ? qsTranslate("TextPanel", "yes") : qsTranslate("TextPanel", "no"))
+            }
+            Item { Layout.fillWidth: true }
         }
 
         RowLayout {

@@ -91,7 +91,7 @@ Item {
         color: popup.opened ? Theme.bgCard
              : pickerMouse.containsMouse ? Theme.bgHover
              : Theme.bgInput
-        border.width: root.activeFocus || popup.opened ? 1 : 0
+        border.width: popup.opened ? 1 : (root.activeFocus ? Theme.focusRingWidth : 0)
         border.color: Theme.accent
 
         Behavior on color {
@@ -263,7 +263,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: "Aa 永 あ 아"
                         font.family: optionRow.modelData
-                        font.pixelSize: 16
+                        font.pixelSize: Theme.fontSizeLeading
                         color: optionRow.current ? Theme.accent : Theme.textPrimary
                         elide: Text.ElideRight
                         maximumLineCount: 1

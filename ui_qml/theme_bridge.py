@@ -299,6 +299,80 @@ class ThemeBridge(QObject):
     def warning(self) -> QColor:
         return self._color("@warningColor", "#f39c12")
 
+    # ── semantic soft surfaces (status pills / toasts / badges) ──
+
+    def _soft_tint(self, key: str, fallback: str) -> QColor:
+        alpha = 0.26 if self._is_dark else 0.16
+        return _mix_over(
+            self._raw(key) or fallback,
+            self._raw("@cardBackgroundColor") or "#ffffff",
+            alpha,
+        )
+
+    def _soft_ink(self, key: str, fallback: str) -> QColor:
+        if self._is_dark:
+            return _mix_over(self._raw(key) or fallback, "#ffffff", 0.56)
+        return _mix_over(self._raw(key) or fallback, "#2b2d31", 0.72)
+
+    @Property(QColor, notify=changed)
+    def successSoft(self) -> QColor:
+        return self._soft_tint("@successColor", "#27ae60")
+
+    @Property(QColor, notify=changed)
+    def successInk(self) -> QColor:
+        return self._soft_ink("@successColor", "#27ae60")
+
+    @Property(QColor, notify=changed)
+    def warningSoft(self) -> QColor:
+        return self._soft_tint("@warningColor", "#f39c12")
+
+    @Property(QColor, notify=changed)
+    def warningInk(self) -> QColor:
+        return self._soft_ink("@warningColor", "#f39c12")
+
+    @Property(QColor, notify=changed)
+    def dangerSoft(self) -> QColor:
+        return self._soft_tint("@dangerColor", "#e74c3c")
+
+    @Property(QColor, notify=changed)
+    def dangerInk(self) -> QColor:
+        return self._soft_ink("@dangerColor", "#e74c3c")
+
+    @Property(QColor, notify=changed)
+    def infoSoft(self) -> QColor:
+        return self._soft_tint("@accentPrimary", "#1e93e5")
+
+    @Property(QColor, notify=changed)
+    def infoInk(self) -> QColor:
+        return self._soft_ink("@accentPrimary", "#1e93e5")
+
+    # ── overlays & elevation ─────────────────────────────────
+
+    @Property(QColor, notify=changed)
+    def bgRaised(self) -> QColor:
+        # Selected/raised pill inside input-gray tracks (segmented controls,
+        # active tabs): near-white in light, slightly lifted card in dark.
+        alpha = 0.10 if self._is_dark else 0.82
+        return _mix_over("#ffffff", self._raw("@cardBackgroundColor") or "#282c34", alpha)
+
+    @Property(QColor, notify=changed)
+    def overlayScrim(self) -> QColor:
+        return QColor(0, 0, 0, 140 if self._is_dark else 82)
+
+    @Property(QColor, notify=changed)
+    def shadowSoft(self) -> QColor:
+        return QColor(0, 0, 0, 36 if self._is_dark else 12)
+
+    @Property(QColor, notify=changed)
+    def shadowStrong(self) -> QColor:
+        return QColor(0, 0, 0, 62 if self._is_dark else 20)
+
+    @Property(QColor, notify=changed)
+    def iconHover(self) -> QColor:
+        if self._is_dark:
+            return _mix_over(self._raw("_iconFillActive") or "#96a4cd", "#ffffff", 0.78)
+        return _mix_over(self._raw("_iconFillActive") or "#96a4cd", "#2b2d31", 0.72)
+
     @Property(QColor, notify=changed)
     def iconActive(self) -> QColor:
         return QColor(self._raw("_iconFillActive") if isinstance(self._raw("_iconFillActive"), str) else "#96a4cd")
@@ -384,6 +458,14 @@ class ThemeBridge(QObject):
         return tokens.RADIUS_LG
 
     @Property(int, constant=True)
+    def radiusXl(self) -> int:
+        return tokens.RADIUS_XL
+
+    @Property(int, constant=True)
+    def focusRingWidth(self) -> int:
+        return tokens.FOCUS_RING_WIDTH
+
+    @Property(int, constant=True)
     def controlHeight(self) -> int:
         return tokens.CONTROL_HEIGHT
 
@@ -408,6 +490,10 @@ class ThemeBridge(QObject):
         return tokens.ICON_SIZE
 
     @Property(int, constant=True)
+    def iconSizeLg(self) -> int:
+        return tokens.ICON_SIZE_LG
+
+    @Property(int, constant=True)
     def checkboxSize(self) -> int:
         return tokens.CHECKBOX_SIZE
 
@@ -430,6 +516,30 @@ class ThemeBridge(QObject):
     @Property(int, constant=True)
     def fontSizeSmall(self) -> int:
         return tokens.FONT_SIZE_SMALL
+
+    @Property(int, constant=True)
+    def fontSizeMicro(self) -> int:
+        return tokens.FONT_SIZE_MICRO
+
+    @Property(int, constant=True)
+    def fontSizeSubheading(self) -> int:
+        return tokens.FONT_SIZE_SUBHEADING
+
+    @Property(int, constant=True)
+    def fontSizeLeading(self) -> int:
+        return tokens.FONT_SIZE_LEADING
+
+    @Property(int, constant=True)
+    def panelWidthPageList(self) -> int:
+        return tokens.PANEL_WIDTH_PAGE_LIST
+
+    @Property(int, constant=True)
+    def panelWidthSearch(self) -> int:
+        return tokens.PANEL_WIDTH_SEARCH
+
+    @Property(int, constant=True)
+    def panelWidthRight(self) -> int:
+        return tokens.PANEL_WIDTH_RIGHT
 
     @Property(str, constant=True)
     def fontFamily(self) -> str:

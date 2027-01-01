@@ -39,7 +39,7 @@ Item {
                 maximumLineCount: 2
                 elide: Text.ElideRight
                 font.family: Theme.fontFamily
-                font.pixelSize: 16
+                font.pixelSize: Theme.fontSizeLeading
                 color: Theme.textPrimary
             }
         }

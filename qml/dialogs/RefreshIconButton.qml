@@ -15,7 +15,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: 6
+        radius: Theme.radiusMd
         color: hover.hovered ? Theme.bgHover : "transparent"
         border.width: hover.hovered ? 1 : 0
         border.color: Theme.border

@@ -1,8 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import Ballons.Theme 1.0
 import Ballons.Shell 1.0
 import "components"
+import "../components" as Shared
 
 // Left page list panel: same raised card surface as the right-panel cards
 // (radiusLg, card border, soft elevation) so both side columns read as one
@@ -13,6 +15,7 @@ Item {
     objectName: "leftPanel"
     property alias color: card.color
     property int contextPageIndex: -1
+    property string contextPageName: ""
 
     Rectangle {
         x: card.x
@@ -20,7 +23,7 @@ Item {
         width: card.width
         height: card.height
         radius: Theme.radiusLg
-        color: Qt.rgba(0, 0, 0, Theme.isDark ? 0.14 : 0.04)
+        color: Theme.shadowSoft
     }
 
     Rectangle {
@@ -29,7 +32,7 @@ Item {
         width: card.width
         height: card.height
         radius: Theme.radiusLg
-        color: Qt.rgba(0, 0, 0, Theme.isDark ? 0.24 : 0.07)
+        color: Theme.shadowStrong
     }
 
     Rectangle {
@@ -84,6 +87,16 @@ Item {
                     }
                 }
 
+                Shared.SkeletonBlock {
+                    x: thumbImage.x
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: root.thumbSize
+                    height: root.thumbSize
+                    active: pageDelegate.thumbUrl.length > 0
+                        && thumbImage.status !== Image.Ready
+                        && thumbImage.status !== Image.Error
+                }
+
                 Image {
                     id: thumbImage
                     x: Theme.space1
@@ -115,7 +128,7 @@ Item {
                 Text {
                     anchors.left: thumbImage.right
                     anchors.leftMargin: Theme.space2
-                    anchors.right: parent.right
+                    anchors.right: pageKebab.left
                     anchors.rightMargin: Theme.space1
                     anchors.verticalCenter: parent.verticalCenter
                     text: pageDelegate.name
@@ -126,6 +139,52 @@ Item {
                     maximumLineCount: 1
                 }
 
+                Item {
+                    id: pageKebab
+                    visible: pageMouse.containsMouse || kebabMouse.containsMouse
+                             || (pageContextMenu.opened && root.contextPageIndex === pageDelegate.index)
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.space1
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.controlHeightSm - Theme.space1
+                    height: Theme.controlHeightSm - Theme.space1
+                    z: 2
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusSm
+                        color: kebabMouse.containsMouse ? Theme.bgHover : "transparent"
+                    }
+                    Image {
+                        id: kebabImage
+                        anchors.centerIn: parent
+                        source: "../components/assets/kebab.svg"
+                        sourceSize.width: Theme.iconSize
+                        sourceSize.height: Theme.iconSize
+                        visible: false
+                    }
+                    MultiEffect {
+                        anchors.fill: kebabImage
+                        source: kebabImage
+                        colorization: 1.0
+                        colorizationColor: kebabMouse.containsMouse ? Theme.iconHover : Theme.iconNormal
+                    }
+                    MouseArea {
+                        id: kebabMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                            root.contextPageIndex = pageDelegate.index
+                            root.contextPageName = pageDelegate.name
+                            var pos = kebabMouse.mapToItem(root, kebabMouse.width / 2, kebabMouse.height)
+                            pageContextMenu.x = pos.x
+                            pageContextMenu.y = pos.y
+                            pageContextMenu.open()
+                        }
+                    }
+                }
+
                 MouseArea {
                     id: pageMouse
                     anchors.fill: parent
@@ -134,8 +193,10 @@ Item {
                     onClicked: function(mouse) {
                         if (mouse.button === Qt.RightButton) {
                             root.contextPageIndex = pageDelegate.index
-                            pageContextMenu.x = mouse.x
-                            pageContextMenu.y = mouse.y
+                            root.contextPageName = pageDelegate.name
+                            var pos = pageMouse.mapToItem(root, mouse.x, mouse.y)
+                            pageContextMenu.x = pos.x
+                            pageContextMenu.y = pos.y
                             pageContextMenu.open()
                             return
                         }
@@ -149,6 +210,20 @@ Item {
 
     ShellMenu {
         id: pageContextMenu
+        ShellMenuItem {
+            text: qsTranslate("PageListView", "Go to This Page")
+            onTriggered: {
+                if (root.contextPageIndex >= 0)
+                    MainWindow.selectPage(root.contextPageIndex)
+            }
+        }
+        ShellMenuItem {
+            text: qsTranslate("PageListView", "Copy Page Name")
+            onTriggered: {
+                if (root.contextPageName.length > 0)
+                    MainWindow.copyText(root.contextPageName)
+            }
+        }
         ShellMenuItem {
             text: qsTranslate("PageListView", "Reveal in File Explorer")
             onTriggered: {

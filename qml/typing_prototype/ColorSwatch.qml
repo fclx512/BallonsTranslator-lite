@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import Ballons.Theme 1.0
+import "../components" as Shared
 
 Item {
     id: root
 
     property color currentColor: "#000000"
+    property bool alphaEnabled: false
     property string tip: ""
     signal colorPicked(string value)
 
@@ -44,11 +45,12 @@ Item {
     ToolTip.text: root.tip
     ToolTip.delay: 450
 
-    ColorDialog {
+    Shared.ColorPicker {
         id: dialog
         objectName: root.objectName.length > 0 ? root.objectName + "Dialog" : ""
+        alphaEnabled: root.alphaEnabled
+        currentColor: root.currentColor
         title: root.tip
-        selectedColor: root.currentColor
-        onAccepted: root.colorPicked(root.colorHex(dialog.selectedColor))
+        onAccepted: function(color) { root.colorPicked(root.colorHex(color)) }
     }
 }

@@ -32,7 +32,7 @@ Button {
         color: control.selected ? Theme.accent
              : control.down ? Theme.bgPressed
              : control.hovered ? Theme.bgHover : "transparent"
-        border.width: control.visualFocus ? 1 : 0
+        border.width: control.visualFocus ? Theme.focusRingWidth : 0
         border.color: Theme.accent
     }
 }

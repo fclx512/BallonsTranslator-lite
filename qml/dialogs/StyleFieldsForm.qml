@@ -16,6 +16,55 @@ ColumnLayout {
 
     spacing: Theme.space2
 
+    // Color hex field with a swatch that opens the shared ColorPicker.
+    component ColorHexField: RowLayout {
+        id: colorField
+        property string fieldValue: "#000000"
+        property string textFieldObjectName: ""
+        signal edited(string newValue)
+
+        function hexFromColor(c) {
+            function comp(v) {
+                var s = Math.max(0, Math.min(255, Math.round(Number(v) * 255))).toString(16)
+                return s.length < 2 ? "0" + s : s
+            }
+            return "#" + comp(c.r) + comp(c.g) + comp(c.b)
+        }
+
+        Layout.fillWidth: true
+        spacing: Theme.space1
+
+        Rectangle {
+            Layout.preferredWidth: Theme.controlHeight
+            Layout.preferredHeight: Theme.controlHeight
+            radius: Theme.radiusMd
+            color: colorField.fieldValue
+            border.width: 1
+            border.color: Theme.border
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: colorPickerDialog.open()
+            }
+        }
+        AppTextField {
+            objectName: colorField.textFieldObjectName
+            Layout.fillWidth: true
+            fieldValue: colorField.fieldValue
+            onEdited: function(newValue) {
+                colorField.edited(newValue)
+            }
+        }
+        ColorPicker {
+            id: colorPickerDialog
+            currentColor: colorField.fieldValue
+            onAccepted: function(color) {
+                colorField.edited(colorField.hexFromColor(color))
+            }
+        }
+    }
+
     Text {
         text: qsTranslate("StyleFormatEditor", "Font Family")
         font.family: Theme.fontFamily
@@ -175,9 +224,8 @@ ColumnLayout {
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.textSecondary
             }
-            AppTextField {
-                objectName: "fontStyleTextColorField"
-                Layout.fillWidth: true
+            ColorHexField {
+                textFieldObjectName: "fontStyleTextColorField"
                 fieldValue: String(form.fields.textColor || "#000000")
                 onEdited: function(newValue) {
                     form.fieldEdited("textColor", newValue)
@@ -193,9 +241,8 @@ ColumnLayout {
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.textSecondary
             }
-            AppTextField {
-                objectName: "fontStyleStrokeColorField"
-                Layout.fillWidth: true
+            ColorHexField {
+                textFieldObjectName: "fontStyleStrokeColorField"
                 fieldValue: String(form.fields.strokeColor || "#000000")
                 onEdited: function(newValue) {
                     form.fieldEdited("strokeColor", newValue)

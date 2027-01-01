@@ -25,11 +25,11 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: 32
-        anchors.rightMargin: 32
-        anchors.topMargin: 24
-        anchors.bottomMargin: 24
-        spacing: 16
+        anchors.leftMargin: Theme.space8
+        anchors.rightMargin: Theme.space8
+        anchors.topMargin: Theme.space6
+        anchors.bottomMargin: Theme.space6
+        spacing: Theme.space4
 
         Rectangle {
             Layout.fillWidth: true
@@ -40,7 +40,7 @@ ApplicationWindow {
                 anchors.centerIn: parent
                 text: "BallonsTranslator-lite"
                 font.family: Theme.fontFamily
-                font.pixelSize: 18
+                font.pixelSize: Theme.fontSizePageTitle
                 font.weight: Font.Bold
                 color: Theme.textPrimary
             }

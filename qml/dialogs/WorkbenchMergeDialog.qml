@@ -220,13 +220,6 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
                 color: Theme.textPrimary
             }
-            AppButton {
-                id: helpButton
-                objectName: "workbenchMergeHelpButton"
-                checkable: true
-                selected: checked
-                text: qsTranslate("BatchTaskView", "How this task works")
-            }
             RefreshIconButton {
                 objectName: "workbenchMergeRefreshButton"
                 onClicked: {
@@ -236,14 +229,19 @@ ApplicationWindow {
             }
         }
 
-        Text {
+        CollapsibleCard {
             Layout.fillWidth: true
-            visible: helpButton.checked
-            text: qsTranslate("WorkbenchTasks", "One row per candidate group. Suspected false groupings start unchecked. Click a row to preview the original image above the canvas.")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSizeSmall
-            color: Theme.textSecondary
-            wrapMode: Text.WordWrap
+            expanded: false
+            title: qsTranslate("BatchTaskView", "How this task works")
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTranslate("WorkbenchTasks", "One row per candidate group. Suspected false groupings start unchecked. Click a row to preview the original image above the canvas.")
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
         }
 
         Text {

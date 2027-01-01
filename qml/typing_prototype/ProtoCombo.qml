@@ -44,7 +44,7 @@ Item {
         color: root.popupOpen || field.activeFocus
                ? Theme.bgCard
                : root.hovered ? Theme.bgHover : Theme.bgInput
-        border.width: root.popupOpen || field.activeFocus ? 1 : 0
+        border.width: root.popupOpen ? 1 : (field.activeFocus ? Theme.focusRingWidth : 0)
         border.color: Theme.accent
     }
 
