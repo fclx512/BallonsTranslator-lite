@@ -459,6 +459,76 @@ class TestModuleMetadataQueries(unittest.TestCase):
         self.assertEqual(package["display_name"], "PaddleOCR-VL-1.8")
 
 
+class TestLgModelDeclarations(unittest.TestCase):
+    """LG 模型栈（lg_layout / lg_inpaint）的下载与包描述声明可被静态读到。"""
+
+    @classmethod
+    def setUpClass(cls):
+        modules.init_module_registries()
+
+    def test_model_packages_declared(self):
+        entries = {e["key"]: e for e in modules.GET_MODEL_PACKAGES()}
+        self.assertIn("lg_layout", entries)
+        self.assertIn("lg_inpaint", entries)
+        layout = entries["lg_layout"]
+        self.assertEqual(layout["package_dir"], "data/models/lg_layout")
+        self.assertEqual(
+            layout["files"],
+            [
+                "data/models/lg_layout/config.json",
+                "data/models/lg_layout/onnx/model.onnx",
+                "data/models/lg_layout/text_mask/config.json",
+                "data/models/lg_layout/text_mask/model.onnx",
+                "data/models/ysgyolo_yolo26_2.0.pt",
+                "data/models/ppocrv6_onnx/medium/det.onnx",
+            ],
+        )
+        inpaint = entries["lg_inpaint"]
+        self.assertEqual(inpaint["package_dir"], "data/models/lg_inpaint")
+        self.assertEqual(
+            inpaint["files"],
+            [
+                "data/models/lg_inpaint/config.json",
+                "data/models/lg_inpaint/onnx/model.onnx",
+            ],
+        )
+        self.assertFalse(layout["requires_gpu"])
+        self.assertFalse(inpaint["requires_gpu"])
+
+    def test_lazy_metadata_has_values_and_no_warnings(self):
+        from utils.lazy_registry import _scan_file
+
+        specs = {
+            spec.key: spec
+            for spec in _scan_file(
+                osp.join(APP_ROOT, "modules", "textdetector", "detector_lg.py"),
+                "textdetector",
+            )
+        }
+        self.assertIn("lg_layout", specs)
+        self.assertEqual(specs["lg_layout"].metadata_warnings, [])
+        specs = {
+            spec.key: spec
+            for spec in _scan_file(
+                osp.join(APP_ROOT, "modules", "inpaint", "inpaint_lg.py"),
+                "inpainter",
+            )
+        }
+        self.assertIn("lg_inpaint", specs)
+        self.assertEqual(specs["lg_inpaint"].metadata_warnings, [])
+
+    def test_missing_file_detection_uses_whitelist(self):
+        from utils import model_files
+
+        with mock.patch.object(
+            model_files,
+            "missing_declared_files",
+            return_value=["data/models/lg_inpaint/onnx/model.onnx"],
+        ):
+            missing = modules.GET_MISSING_MODEL_FILES("inpainter", "lg_inpaint")
+        self.assertEqual(missing, ["data/models/lg_inpaint/onnx/model.onnx"])
+
+
 class TestLazyScanOfNewModule(unittest.TestCase):
     """惰性扫描必须读到新声明 —— 读不到就是静默失效（缺文件检查整体失灵）"""
 

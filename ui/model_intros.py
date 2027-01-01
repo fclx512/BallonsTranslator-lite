@@ -29,6 +29,10 @@ INTRO_TEXTS = {
         "ModelIntros",
         "Koharu Layout HighRes segmentation detector\nFinds dialogue, sound effects and speech bubbles in one pass. Each bubble is then passed to the selected rectangular detector (ysgyolo by default) to recover line boxes for the existing OCR pipeline, and the traced bubble outline is stored as a text-flow constraint.\nTrained on Japanese manga; about 178 MB of model files; a GPU is recommended.",
     ),
+    "textdetector:lg_layout": QCoreApplication.translate(
+        "ModelIntros",
+        "LG Layout + TextMask ONNX detector\nFinds speech bubbles (with outline masks), unframed text blocks and panels in one pass, then runs the selected line detector inside each region for line boxes. LGTextMask refines the erase mask (shadows, glow and ruby included), extracts font colors and estimates block orientation.\nPure ONNX stack, about 72 MB of weights; CPU-capable, a GPU is recommended.",
+    ),
     "textdetector:none": QCoreApplication.translate(
         "ModelIntros",
         "Skips text detection entirely.",
@@ -40,11 +44,11 @@ INTRO_TEXTS = {
     ),
     "ocr:paddleocr_vl_1_8": QCoreApplication.translate(
         "ModelIntros",
-        "PaddleOCR-VL-1.8 multilingual recognition, one detected text block at a time.\nGPU recommended; about 1.9 GB of model files. Use a matching complete package for offline recognition.\nTo compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.\nModel files: Settings > Models > Model files. Keep the output limit at 256 for dialogue; raise it if dense text is cut off. Generative OCR does not provide reliable confidence scores.",
+        "PaddleOCR-VL-1.8 multilingual recognition, one detected text block at a time.\nGPU recommended; about 1.9 GB of model files. Use a matching complete package for offline recognition.\nTo compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.\nModel files: Settings > Models > Model files. Keep the output limit at 256 for dialogue; raise it if dense text is cut off. This engine exposes no numeric confidence score; deterministic source-text anomaly hints still apply to its output.",
     ),
     "ocr:paddleocr_vl_1_8_manga_ft": QCoreApplication.translate(
         "ModelIntros",
-        "PaddleOCR-VL-1.8 manga-ft (GGUF) recognition, one detected text block at a time.\nManga-fine-tuned checkpoint run by a bundled llama.cpp Vulkan server; about 1.4 GB of model files; GPU required.\nTo compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.\nModel files: Settings > Models > Model files. Output normalization may turn full-width punctuation into ASCII; generative OCR does not provide reliable confidence scores.",
+        "PaddleOCR-VL-1.8 manga-ft (GGUF) recognition, one detected text block at a time.\nManga-fine-tuned checkpoint run by a bundled llama.cpp Vulkan server; about 1.4 GB of model files; GPU required.\nTo compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.\nModel files: Settings > Models > Model files. Output normalization may turn full-width punctuation into ASCII. Token logprobs from the local server flag low-confidence blocks for review.",
     ),
     "ocr:llm_ocr": QCoreApplication.translate(
         "ModelIntros",
@@ -63,6 +67,10 @@ INTRO_TEXTS = {
         "ModelIntros",
         "LaMa Large 512px neural inpainting: better results; needs torch and VRAM, suits complex backgrounds and screentone.",
     ),
+    "inpainter:lg_inpaint": QCoreApplication.translate(
+        "ModelIntros",
+        "LGInpaint dirty-mask tolerant text removal (ONNX Runtime)\nCleans residual strokes, shadows and glow just outside a coarse mask while keeping line art covered by the mask; tolerates imperfect masks from automatic detection.\nAbout 104 MB of weights; no torch needed, CPU-capable, a GPU is recommended.",
+    ),
     "inpainter:none": QCoreApplication.translate(
         "ModelIntros",
         "Skips inpainting: original lettering stays in place and translated text is drawn over it.",
@@ -76,13 +84,9 @@ INTRO_TEXTS = {
         "Qwen-Image 2.1 Turbo local inpainting: prompted erasing and redrawing of masked regions with a bundled GGUF pipeline; about 11 GB of model files; needs torch/diffusers and a GPU.\nRuns only when triggered manually, never in the automatic pipeline.",
     ),
     # ── 翻译 ─────────────────────────────────────────────────
-    "translator:LLM_Agent_Translator": QCoreApplication.translate(
-        "ModelIntros",
-        "Translation agent (recommended): multi-turn tool calls plus a whole-story overview, with glossary, speaker hints and batch draft review for consistent names and tone; the slowest and most expensive option.",
-    ),
     "translator:LLM_API_Translator": QCoreApplication.translate(
         "ModelIntros",
-        "Single-turn translation straight through the LLM API: fast and cheap, but without global context or the review workflow; prefer the translation agent for new projects.",
+        "Single-turn translation straight through the LLM API: fast and cheap. Whole-book translation now runs through the external Agent CLI; in-app translation focuses on review corrections (translate sentence/page).",
     ),
     "translator:None": QCoreApplication.translate(
         "ModelIntros",

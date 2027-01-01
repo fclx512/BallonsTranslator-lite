@@ -43,7 +43,8 @@ class ModuleConfig(Config):
     # 它需要 ultralytics，缺依赖或缺模型文件时 launch.py 会按既有兜底降级。
     textdetector: str = "ysgyolo"
     ocr: str = "paddleocr_v6_onnx"
-    inpainter: str = "lama_large_512px"
+    # 默认修复引擎先定为 LGInpaint（低显存、速度快），后续按长期实测再评估。
+    inpainter: str = "lg_inpaint"
     translator: str = "None"
     enable_detect: bool = True
     keep_exist_textlines: bool = False
