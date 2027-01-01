@@ -650,6 +650,106 @@ class LLM_API_Translator(BaseTranslator):
 
         return raw_content
 
+    def request_review_json(
+        self,
+        messages: List[Dict],
+        *,
+        schema: Optional[Dict] = None,
+        usage_page_key=None,
+    ):
+        """Send one chat completion for review-time candidate generation.
+
+        Uses the same active profile, client setup, rate limit and error
+        mapping as the regular translation request, with an arbitrary JSON
+        schema (or json_object) response contract.
+        """
+        current_api_key = self._select_api_key()
+        if not current_api_key:
+            from utils.profile_manager import profile_usage_hint
+
+            raise ConnectionError(
+                "No available API key. "
+                + profile_usage_hint(self._active_profile.get("name", ""))
+                + ". Configure it in Model Management."
+            )
+        if not self.client or self.client.api_key != current_api_key:
+            if not self._initialize_client(current_api_key):
+                raise ConnectionError("Failed to initialize API client.")
+
+        self._respect_delay()
+        profile = self._active_profile
+        model = self._effective_model
+        api_args = {
+            "model": model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+        }
+        if self.max_tokens is not None:
+            api_args["max_tokens"] = self.max_tokens
+        reasoning_kw = profile.get("reasoning_effort", "")
+        if reasoning_kw:
+            from utils.reasoning_params import build_reasoning_kwargs
+
+            api_args.update(
+                build_reasoning_kwargs(
+                    api_host=profile.get("api_host", ""),
+                    effort=reasoning_kw,
+                    model=model,
+                )
+            )
+        if schema is not None and (
+            self.return_json_schema or self._is_local_endpoint
+        ):
+            api_args["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "review_translation", "schema": schema},
+            }
+        else:
+            api_args["response_format"] = {"type": "json_object"}
+        fp = profile.get("frequency_penalty")
+        if fp:
+            api_args["frequency_penalty"] = float(fp)
+        pp = profile.get("presence_penalty")
+        if pp:
+            api_args["presence_penalty"] = float(pp)
+
+        try:
+            completion = self.client.chat.completions.create(**api_args)
+        except openai.AuthenticationError as e:
+            from modules.exceptions import LLMApiKeyRequiredError
+
+            raise LLMApiKeyRequiredError(
+                profile.get("name", ""), profile.get("name", "")
+            ) from e
+        except openai.APIStatusError as e:
+            message = provider_error_message(e)
+            if is_context_length_error(e):
+                raise ContextLengthError(message) from e
+            raise RuntimeError(message) from e
+        except Exception as e:
+            self.logger.error(f"API request failed: {e}")
+            raise
+
+        if completion.usage:
+            self.token_count += completion.usage.total_tokens
+            self.token_count_last = completion.usage.total_tokens
+            summary = format_completion_token_usage(completion)
+            if summary:
+                details = []
+                if usage_page_key is not None:
+                    safe_key = str(usage_page_key).replace('\r', ' ').replace('\n', ' ')
+                details.append(f'page={safe_key or "-"}')
+                details.append(summary)
+                self.logger.debug(f'LLM token usage: {", ".join(details)}')
+
+        raw_content = (
+            completion.choices[0].message.content
+            if completion.choices and completion.choices[0].message
+            else ""
+        )
+        return raw_content or None
+
     def _parse_response(self, raw_content: str, expected: int) -> List[str]:
         json_to_parse = raw_content.strip()
         match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", json_to_parse, re.DOTALL)
