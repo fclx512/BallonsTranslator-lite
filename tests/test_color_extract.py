@@ -33,6 +33,7 @@ from utils.color_extract import (  # noqa: E402
     ColorSample,
     cluster_font_colors,
     extract_block_colors,
+    extract_outline_hint,
     scan_project_colors,
 )
 
@@ -86,6 +87,24 @@ class FillColorPickingTest(unittest.TestCase):
         img = np.full((60, 60, 3), (30, 30, 30), np.uint8)
         for res in self._extract_both(img, None, [0, 0, 3, 3]):
             self.assertIsNone(res)
+
+
+class OutlineHintTest(unittest.TestCase):
+    """Deterministic outline hint is advisory metadata (never written to style)."""
+
+    def test_black_text_white_stroke_gets_hint(self):
+        img, prob = _page((128, 128, 128), (0, 0, 0), (255, 255, 255))
+        hint = extract_outline_hint(img, [20, 40, 220, 200], prob=prob)
+        self.assertIsNotNone(hint)
+        self.assertEqual(hint["light_rgb"], [255, 255, 255])
+        self.assertEqual(hint["dark_rgb"], [0, 0, 0])
+        self.assertGreater(hint["light_share"], 0.0)
+        self.assertGreater(hint["dark_share"], 0.0)
+
+    def test_plain_black_on_white_has_no_hint(self):
+        img = np.full((120, 120, 3), 255, np.uint8)
+        img[35:85, 35:85] = 0
+        self.assertIsNone(extract_outline_hint(img, [20, 20, 100, 100]))
 
 
 class ChannelOrderTest(unittest.TestCase):

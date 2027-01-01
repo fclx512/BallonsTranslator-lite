@@ -33,6 +33,7 @@ Behaviour notes:
 import atexit
 import base64
 import io
+import math
 import os
 import os.path as osp
 import socket
@@ -43,6 +44,8 @@ from typing import List
 import numpy as np
 import requests
 
+from utils.block_tags import apply_ocr_confidence_tag
+
 from .base import register_OCR
 from .ocr_vl_manga import PaddleOCRVLBase
 
@@ -52,6 +55,35 @@ _MMPROJ_FILE = "PaddleOCR-VL-1.8-manga-ft-mmproj-BF16.gguf"
 _SERVER_REL = "llama/llama-server.exe"
 _STARTUP_TIMEOUT = 120.0
 _REQUEST_TIMEOUT = 300.0
+
+# llama-server token logprobs: min per-token probability below this threshold
+# flags the block. 2027-01 样张 27 块实测 normal >0.97, suspicious 0.28-0.92;
+# kept next to the request code so model-card/docs can reference one number.
+GGUF_OCR_CONF_TAG_THRESHOLD = 0.95
+
+
+def min_token_probability(payload) -> float | None:
+    """Extract the minimum token probability from a chat-completion payload."""
+    try:
+        content = payload["choices"][0]["logprobs"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(content, list):
+        return None
+    probs: list[float] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        logprob = item.get("logprob")
+        if isinstance(logprob, bool) or not isinstance(logprob, (int, float)):
+            continue
+        value = float(logprob)
+        if not math.isfinite(value):
+            continue
+        probs.append(math.exp(max(-50.0, min(0.0, value))))
+    if not probs:
+        return None
+    return float(max(0.0, min(1.0, min(probs))))
 
 
 def _free_port() -> int:
@@ -147,7 +179,14 @@ class _LlamaServer:
         except OSError:
             return "(no log)"
 
-    def recognize(self, image: np.ndarray, prompt: str, max_tokens: int) -> List[str]:
+    def recognize(
+        self,
+        image: np.ndarray,
+        prompt: str,
+        max_tokens: int,
+        *,
+        with_confidence: bool = False,
+    ):
         if self.session is None or self.process is None:
             raise RuntimeError("llama-server is not running.")
         from PIL import Image
@@ -172,6 +211,9 @@ class _LlamaServer:
             "max_tokens": int(max_tokens),
             "stream": False,
         }
+        if with_confidence:
+            payload["logprobs"] = True
+            payload["top_logprobs"] = 1
         try:
             response = self.session.post(
                 f"{self.base_url}/v1/chat/completions",
@@ -186,13 +228,17 @@ class _LlamaServer:
                 f"{response.text[:300]}"
             )
         try:
-            content = response.json()["choices"][0]["message"]["content"]
+            data = response.json()
+            content = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise RuntimeError(
                 f"Unexpected llama-server response: {response.text[:300]}"
             ) from exc
         lines = [line.strip() for line in (content or "").splitlines()]
-        return [line for line in lines if line]
+        lines = [line for line in lines if line]
+        if with_confidence:
+            return lines, min_token_probability(data)
+        return lines
 
     def close(self) -> None:
         if self._closed:
@@ -365,11 +411,14 @@ class PaddleOCRVL18MangaFT(PaddleOCRVLBase):
             raise ValueError("PaddleOCR-VL-1.8 manga-ft expects one text block per call.")
         if self.model is None:
             raise RuntimeError(f"{self._model_name} is not loaded.")
-        lines = self.model.recognize(
+        self._last_batch_scores = []
+        lines, score = self.model.recognize(
             images[0],
             prompt="OCR:",
             max_tokens=int(self.get_param_value("max_new_tokens")),
+            with_confidence=True,
         )
+        self._last_batch_scores = [score]
         return [lines]
 
     def _ocr_blk_list(self, img, blk_list, *args, **kwargs):
@@ -377,6 +426,7 @@ class PaddleOCRVL18MangaFT(PaddleOCRVLBase):
             return
         if not self.all_model_loaded():
             self.load_model()
+        self._last_batch_scores = []
         recognized = []
         for index, block in enumerate(blk_list):
             crop = self.crop_block(img, block)
@@ -384,6 +434,10 @@ class PaddleOCRVL18MangaFT(PaddleOCRVLBase):
                 self.logger.warning(f"Block {index} has no usable quadrilateral, skipped.")
                 continue
             lines = self._run_batch([crop])[0]
-            recognized.append((block, lines))
-        for block, lines in recognized:
+            scores = getattr(self, "_last_batch_scores", None) or []
+            score = scores.pop(0) if scores else None
+            recognized.append((block, lines, score))
+        for block, lines, score in recognized:
             block.text = lines
+            if score is not None:
+                apply_ocr_confidence_tag(block, score, GGUF_OCR_CONF_TAG_THRESHOLD)

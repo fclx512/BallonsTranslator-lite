@@ -17,9 +17,11 @@ import numpy as np
 from modules.ocr.base import DEVICE_SELECTOR, OCRBase, TextBlock, register_OCR
 from utils.block_tags import apply_ocr_confidence_tag
 
-# 「OCR 置信度低」自动挂标阈值：onnx score 语义，初版保守取值，
-# 待实机分数分布后调整（设计 §4；勿调高收录过滤阈值 0.3——那会丢行缺字）
-OCR_CONF_TAG_THRESHOLD = 0.6
+# 「OCR 置信度低」自动挂标阈值：onnx score 语义。2027-01 样张复测 27 块：
+# 已确认误读分数 0.4588/0.7404/0.7788/0.8463/0.9419，初版 0.6 仅命中 1 处；
+# 调到 0.80 可命中 3 处且该样张 0 误报（另由 utils/ocr_quality.py 文本异常规则兜底）。
+# 勿调高收录过滤阈值 0.3——那会丢行缺字。
+OCR_CONF_TAG_THRESHOLD = 0.8
 
 # ── Paths ────────────────────────────────────────────────────────────────────
 

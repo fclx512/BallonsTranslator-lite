@@ -5,7 +5,8 @@
 - 标签 = 块的持久属性 ``TextBlock.tags``（dict，键为类型 id），随
   ``TextBlock.to_dict``（vars 全量导出）自动随项目 JSON 保存；
 - 唯一写入点 ``apply_ocr_confidence_tag``（报分数的 OCR 引擎按阈值自动挂/
-  摘），人工没有打标入口；
+  摘）与 ``apply_ocr_text_anomaly_tag``（确定性文本异常规则追加 ``reasons``）；
+  人工没有打标入口；
 - **人工编辑原文即知情**：原文被改写后清除全部程序标签
   （``prune_program_tags_after_source_edit`` 供原文面板链路用，写原文的
   框级动作命令直接调 ``clear_program_tags``）；
@@ -107,6 +108,13 @@ def _program_entry_writable(blk: TextBlock, tag_id: str) -> bool:
     return isinstance(entry, dict) and entry.get("source") == "program"
 
 
+def clear_program_ocr_confidence_tag(blk: TextBlock) -> None:
+    """Clear the program-owned low-confidence tag before a fresh OCR pass."""
+    entry = blk.tags.get(LOW_CONF_ID)
+    if isinstance(entry, dict) and entry.get("source") == "program":
+        remove_tag(blk, LOW_CONF_ID)
+
+
 def apply_ocr_confidence_tag(
     blk: TextBlock, score: Optional[float], threshold: float
 ) -> None:
@@ -122,3 +130,66 @@ def apply_ocr_confidence_tag(
         set_tag(blk, LOW_CONF_ID, "program", score=round(float(score), 4))
     else:
         remove_tag(blk, LOW_CONF_ID)
+
+
+def apply_ocr_text_anomaly_tag(blk: TextBlock, reasons: List[str]) -> None:
+    """Attach/refresh deterministic text-anomaly reasons on ``ocr_low_conf``.
+
+    The score-based tag written by the OCR engine is preserved; a reasons-only
+    entry is also valid when an engine exposes no numeric confidence.  An empty
+    reason list removes a stale reason-only entry.  Manual legacy entries are
+    never overwritten.
+    """
+    if not _program_entry_writable(blk, LOW_CONF_ID):
+        return
+    current = blk.tags.get(LOW_CONF_ID)
+    score: Optional[float] = None
+    if isinstance(current, dict) and current.get("source") == "program":
+        raw_score = current.get("score")
+        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+            score = round(float(raw_score), 4)
+    clean: List[str] = []
+    for reason in reasons or ():
+        text = str(reason or "").strip()
+        if text and text not in clean:
+            clean.append(text)
+    if not clean:
+        if score is not None:
+            set_tag(blk, LOW_CONF_ID, "program", score=score)
+        else:
+            remove_tag(blk, LOW_CONF_ID)
+        return
+    extra = {"reasons": clean}
+    if score is not None:
+        extra["score"] = score
+    set_tag(blk, LOW_CONF_ID, "program", **extra)
+
+
+def merge_ocr_low_conf_tags(entries) -> Dict[str, dict]:
+    """Merge member low-confidence entries for a merged block.
+
+    Keeps the worst numeric score and the union of deterministic reason codes;
+    history/manual entries are ignored (same policy as block merge).
+    """
+    scores: List[float] = []
+    reasons: List[str] = []
+    seen: set = set()
+    for entry in entries or ():
+        if not isinstance(entry, dict) or entry.get("source") != "program":
+            continue
+        score = entry.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            scores.append(float(score))
+        for reason in entry.get("reasons") or ():
+            text = str(reason or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                reasons.append(text)
+    if not scores and not reasons:
+        return {}
+    payload = {"source": "program"}
+    if scores:
+        payload["score"] = round(min(scores), 4)
+    if reasons:
+        payload["reasons"] = reasons
+    return {LOW_CONF_ID: payload}

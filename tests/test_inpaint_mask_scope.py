@@ -113,5 +113,35 @@ class FlatFillMaskScopeTest(unittest.TestCase):
         self.assertEqual(len(inpainter.calls), 1)
 
 
+class ResidualMaskPassTest(unittest.TestCase):
+    """分割检测器的蒙版会盖住没有文本块的文字；按块修复后剩余蒙版必须补修。"""
+
+    def test_leftover_mask_without_block_is_inpainted(self):
+        inpainter = DummyInpainter()
+        inpainter.check_need_inpaint = False
+        img = np.full((120, 120, 3), 120, np.uint8)
+        mask = np.zeros((120, 120), np.uint8)
+        mask[10:14, 10:40] = 255
+        img[10:14, 10:40] = 10
+        mask[84:88, 84:88] = 255
+        img[84:88, 84:88] = 10
+        blocks = [TextBlock(xyxy=[80, 80, 100, 100])]
+        result = inpainter.inpaint(img, mask.copy(), blocks)
+        self.assertTrue((result[84:88, 84:88] == 255).all())
+        self.assertTrue((result[10:14, 10:40] == 255).all())
+        self.assertGreaterEqual(len(inpainter.calls), 2)
+        self.assertTrue((result[0:5, 0:5] == 120).all())
+
+    def test_specks_below_min_area_are_dropped_without_model_call(self):
+        inpainter = DummyInpainter()
+        inpainter.check_need_inpaint = False
+        img = np.full((60, 60, 3), 120, np.uint8)
+        mask = np.zeros((60, 60), np.uint8)
+        mask[5:8, 5:7] = 255
+        result = inpainter.inpaint(img, mask.copy(), [])
+        self.assertEqual(inpainter.calls, [])
+        np.testing.assert_array_equal(result, img)
+
+
 if __name__ == "__main__":
     unittest.main()

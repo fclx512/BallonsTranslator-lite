@@ -142,6 +142,8 @@ class InpainterBase(BaseModule):
     promptable_inpainter = False
     inpaint_by_block = True
     check_need_inpaint = True
+    # Leftover mask components smaller than this many pixels are mask noise.
+    residual_min_area = 12
 
     _postprocess_hooks = OrderedDict()
     _preprocess_hooks = OrderedDict()
@@ -295,6 +297,13 @@ class InpainterBase(BaseModule):
 
                 mask[xyxy[1] : xyxy[3], xyxy[0] : xyxy[2]] = 0
 
+            # Segmentation detectors (Koharu instance masks, LGTextMask erase
+            # masks) also cover text that has no text block, e.g. lines the
+            # line detector dropped. The block loop only touches windows around
+            # blocks, so inpaint what is left of the mask per component.
+            if np.any(mask):
+                self._inpaint_residual_mask(inpainted, mask, **kwargs)
+
             # Recombine with alpha if original was RGBA
             if original_alpha is not None:
                 result_alpha = inpaint_handle_alpha_channel(
@@ -302,6 +311,33 @@ class InpainterBase(BaseModule):
                 )
                 return np.concatenate([inpainted, result_alpha], axis=2)
             return inpainted
+
+    def _inpaint_residual_mask(self, inpainted: np.ndarray, mask: np.ndarray, **kwargs):
+        """Inpaint mask components that no text block window covered.
+
+        Nearby leftovers are grouped by a small dilation so one hand-lettered
+        word becomes one model call; specks below ``residual_min_area`` px are
+        treated as mask noise and dropped without a model call.
+        """
+        im_h, im_w = inpainted.shape[:2]
+        grouped = cv2.dilate((mask > 127).astype(np.uint8), np.ones((9, 9), np.uint8))
+        count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+            grouped, connectivity=8
+        )
+        for index in range(1, count):
+            x, y, bw, bh = (int(v) for v in stats[index][:4])
+            wx1, wy1, wx2, wy2 = enlarge_window(
+                [x, y, x + bw, y + bh], im_w, im_h, ratio=1.7
+            )
+            crop_mask = mask[wy1:wy2, wx1:wx2]
+            live = crop_mask > 127
+            if int(live.sum()) < int(self.residual_min_area):
+                mask[wy1:wy2, wx1:wx2] = 0
+                continue
+            inpainted[wy1:wy2, wx1:wx2] = self.memory_safe_inpaint(
+                inpainted[wy1:wy2, wx1:wx2], crop_mask, **kwargs
+            )
+            mask[wy1:wy2, wx1:wx2] = 0
 
     def _inpaint(
         self, img: np.ndarray, mask: np.ndarray, textblock_list: List[TextBlock] = None

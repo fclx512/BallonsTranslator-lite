@@ -48,12 +48,31 @@ class OCRBase(BaseModule):
         for blk in blk_list:
             if self.name != "none_ocr":
                 blk.text = []
+                from utils.block_tags import clear_program_ocr_confidence_tag
+
+                clear_program_ocr_confidence_tag(blk)
 
         self._ocr_blk_list(img, blk_list, *args, **kwargs)
+        if self.name != "none_ocr":
+            self._apply_text_anomaly_tags(blk_list)
         for callback_name, callback in self._postprocess_hooks.items():
             callback(textblocks=blk_list, img=img, ocr_module=self)
 
         return blk_list
+
+    @staticmethod
+    def _apply_text_anomaly_tags(blk_list: List[TextBlock]) -> None:
+        """Merge model-independent OCR text anomaly reasons into the tag."""
+        from utils.block_tags import apply_ocr_text_anomaly_tag
+        from utils.ocr_quality import detect_ocr_text_anomalies
+
+        for blk in blk_list:
+            text = getattr(blk, "text", "")
+            if isinstance(text, (list, tuple)):
+                joined = chr(10).join(str(line or "") for line in text)
+            else:
+                joined = str(text or "")
+            apply_ocr_text_anomaly_tag(blk, detect_ocr_text_anomalies(joined))
 
     def _ocr_blk_list(
         self, img: np.ndarray, blk_list: List[TextBlock], *args, **kwargs

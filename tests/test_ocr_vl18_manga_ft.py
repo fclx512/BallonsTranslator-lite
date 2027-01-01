@@ -1,7 +1,6 @@
 """Regression tests for the PaddleOCR-VL-1.8 manga-ft (GGUF) OCR engine."""
 import os
 import os.path as osp
-import sys
 import tempfile
 import types
 import unittest
@@ -159,6 +158,39 @@ class EngineBehaviourTest(unittest.TestCase):
                 self.module._ocr_blk_list(object(), blocks)
         self.assertEqual([block.text for block in blocks], [["before"], ["before"]])
 
+    def test_low_token_probability_tags_block(self):
+        from utils.textblock import TextBlock
+
+        block = TextBlock(text=[])
+        self.module.model = mock.Mock()
+        self.module.model.recognize.return_value = (["recognized"], 0.5)
+        with mock.patch.object(self.module, "all_model_loaded", return_value=True), \
+             mock.patch.object(
+                 self.module,
+                 "crop_block",
+                 return_value=np.zeros((4, 4, 3), dtype=np.uint8),
+             ):
+            self.module._ocr_blk_list(object(), [block])
+        self.assertEqual(block.text, ["recognized"])
+        self.assertEqual(block.tags["ocr_low_conf"]["score"], 0.5)
+        self.assertTrue(self.module.model.recognize.call_args.kwargs["with_confidence"])
+
+    def test_high_token_probability_does_not_tag_block(self):
+        from utils.textblock import TextBlock
+
+        block = TextBlock(text=[])
+        self.module.model = mock.Mock()
+        self.module.model.recognize.return_value = (["recognized"], 0.99)
+        with mock.patch.object(self.module, "all_model_loaded", return_value=True), \
+             mock.patch.object(
+                 self.module,
+                 "crop_block",
+                 return_value=np.zeros((4, 4, 3), dtype=np.uint8),
+             ):
+            self.module._ocr_blk_list(object(), [block])
+        self.assertEqual(block.text, ["recognized"])
+        self.assertNotIn("ocr_low_conf", block.tags)
+
     def test_unload_closes_the_server_process(self):
         server = mock.Mock()
         self.module.model = server
@@ -253,6 +285,54 @@ class LlamaServerProtocolTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
             server.recognize(np.zeros((8, 8, 3), dtype=np.uint8), "OCR:", 128)
         server.close()
+
+    def test_recognize_requests_logprobs_when_confidence_requested(self):
+        import math
+
+        server = _LlamaServer("llama-server.exe", "model.gguf", "mmproj.gguf", "unused")
+        server.port = 18080
+        response = _FakeResponse(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {"content": "abc\n"},
+                        "logprobs": {
+                            "content": [
+                                {"logprob": -0.01},
+                                {"logprob": -0.4},
+                                {"logprob": -0.02},
+                            ]
+                        },
+                    }
+                ]
+            },
+        )
+        server.session = _FakeSession(post_response=response)
+        server.process = _FakeProcess()
+        lines, score = server.recognize(
+            np.zeros((8, 8, 3), dtype=np.uint8), "OCR:", 128, with_confidence=True
+        )
+        self.assertEqual(lines, ["abc"])
+        self.assertAlmostEqual(score, math.exp(-0.4))
+        payload = server.session.posts[0]
+        self.assertTrue(payload["logprobs"])
+        self.assertEqual(payload["top_logprobs"], 1)
+        server.close()
+
+    def test_min_token_probability_handles_missing_logprobs(self):
+        self.assertIsNone(module_file.min_token_probability({"choices": [{}]}))
+        self.assertIsNone(
+            module_file.min_token_probability(
+                {"choices": [{"logprobs": {"content": []}}]}
+            )
+        )
+        self.assertEqual(
+            module_file.min_token_probability(
+                {"choices": [{"logprobs": {"content": [{"logprob": 0.0}]}}]}
+            ),
+            1.0,
+        )
 
     def test_recognize_raises_when_server_is_closed(self):
         server = _LlamaServer("llama-server.exe", "model.gguf", "mmproj.gguf", "unused")

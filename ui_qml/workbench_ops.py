@@ -387,16 +387,29 @@ def _merged_rich_text(members) -> str:
 
 def _merged_tags(members) -> dict:
     scores = []
+    reasons = []
+    seen = set()
     for _, blk in members:
         tags = getattr(blk, "tags", None) or {}
         entry = tags.get(LOW_CONF_ID) if isinstance(tags, dict) else None
-        if isinstance(entry, dict) and entry.get("source") == "program":
-            score = entry.get("score")
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                scores.append(float(score))
-    if not scores:
+        if not isinstance(entry, dict) or entry.get("source") != "program":
+            continue
+        score = entry.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            scores.append(float(score))
+        for reason in entry.get("reasons") or ():
+            text = str(reason or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                reasons.append(text)
+    if not scores and not reasons:
         return {}
-    return {LOW_CONF_ID: {"source": "program", "score": min(scores)}}
+    payload = {"source": "program"}
+    if scores:
+        payload["score"] = round(min(scores), 4)
+    if reasons:
+        payload["reasons"] = reasons
+    return {LOW_CONF_ID: payload}
 
 
 def merge_blocks(

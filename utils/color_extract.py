@@ -381,6 +381,62 @@ def extract_block_colors(
     )
 
 
+def extract_outline_hint(
+    img_rgb: np.ndarray,
+    xyxy,
+    prob: Optional[np.ndarray] = None,
+) -> Optional[dict]:
+    """Deterministically hint whether source lettering has a light/dark outline.
+
+    Reuses the same mask + deterministic two-cluster split as
+    ``extract_block_colors``.  A hint is returned only when both clusters have
+    meaningful share and form a high-contrast light/dark pair (typically black
+    fill + white outline).  This is advisory metadata only: callers must not
+    write it into ``FontFormat.srgb`` / ``stroke_width`` automatically.
+    """
+    im_h, im_w = img_rgb.shape[:2]
+    x1, y1, x2, y2 = [int(round(v)) for v in xyxy]
+    x1, y1 = max(x1, 0), max(y1, 0)
+    x2, y2 = min(x2, im_w), min(y2, im_h)
+    if x2 - x1 < 4 or y2 - y1 < 4:
+        return None
+    crop = img_rgb[y1:y2, x1:x2]
+    prob_crop = prob[y1:y2, x1:x2] if prob is not None else None
+    mask = _glyph_mask_from_prob(prob_crop)
+    if mask is None:
+        mask = _glyph_mask_classical(crop)
+    if mask is None:
+        return None
+    px = crop[mask > 0]
+    if px.shape[0] < MIN_TEXT_PIXELS:
+        return None
+    split = _two_color_split(px)
+    if split is None:
+        return None
+    labels, centers_rgb = split
+    share = np.bincount(labels, minlength=2) / max(1, len(labels))
+    if share[0] < 0.08 or share[1] < 0.08:
+        return None
+
+    def _luma(rgb) -> float:
+        r, g, b = (float(v) for v in list(rgb)[:3])
+        return 0.299 * r + 0.587 * g + 0.114 * b
+
+    lumas = [_luma(centers_rgb[0]), _luma(centers_rgb[1])]
+    light = 0 if lumas[0] >= lumas[1] else 1
+    dark = 1 - light
+    if lumas[light] < 200.0 or lumas[dark] > 80.0:
+        return None
+    if lumas[light] - lumas[dark] < 140.0:
+        return None
+    return {
+        "light_rgb": [int(round(float(v))) for v in centers_rgb[light][:3]],
+        "dark_rgb": [int(round(float(v))) for v in centers_rgb[dark][:3]],
+        "light_share": round(float(share[light]), 3),
+        "dark_share": round(float(share[dark]), 3),
+    }
+
+
 def color_difference_lab(rgb1: list, rgb2: list) -> float:
     """LAB CIE76 色距（RGB 输入），与 utils/imgproc_utils.py::color_difference 同口径。"""
     c1 = np.array(rgb1, dtype=np.uint8).reshape(1, 1, 3)

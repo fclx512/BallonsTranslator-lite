@@ -63,7 +63,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from PIL import Image
 
 from utils.block_geometry import expand_limited, gap_length, overlap_ratio, rect_of
-from utils.block_tags import LOW_CONF_ID
+from utils.block_tags import LOW_CONF_ID, merge_ocr_low_conf_tags
 from utils.io_utils import imread
 from utils.logger import logger as LOGGER
 from utils.proj_imgtrans import ProjImgTrans
@@ -706,16 +706,11 @@ class BatchMerge:
         历史人工/误识别标签不再参与并集——它们已退出界面，合并块也不再
         携带这些只读残留。
         """
-        scores = []
-        for _, blk in ordered:
-            entry = (blk.tags or {}).get(LOW_CONF_ID)
-            if isinstance(entry, dict) and entry.get("source") == "program":
-                score = entry.get("score")
-                if isinstance(score, (int, float)) and not isinstance(score, bool):
-                    scores.append(float(score))
-        if not scores:
-            return {}
-        return {LOW_CONF_ID: {"source": "program", "score": min(scores)}}
+        entries = [
+            (blk.tags or {}).get(LOW_CONF_ID)
+            for _, blk in ordered
+        ]
+        return merge_ocr_low_conf_tags(entries)
 
     def _rebuild_rich_text(self, merged: TextBlock, ordered) -> str:
         """D40 契约二：重建 ``rich_text``（译文侧 HTML）。

@@ -9,6 +9,8 @@ backends that the minimal package has not installed yet.
 from __future__ import annotations
 
 import math
+import os
+import tempfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -40,6 +42,65 @@ DEFAULT_PROMPT = (
     "Remove all the text, including dialogue, sound effects, and handwritten notes. "
     "Leave speech bubbles empty and keep everything else exactly the same."
 )
+
+
+_HEAVY_LOCK_PATH = Path(tempfile.gettempdir()) / "ballontrans_heavy_inpaint.lock"
+
+
+class _ExclusiveGpuLock:
+    """Cross-process lock so only one heavy CUDA inpaint job runs at a time."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._fd: int | None = None
+
+    def acquire(self) -> None:
+        if self._fd is not None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            raise RuntimeError(
+                "Another heavy inpaint job (Qwen-Image) is already running; "
+                "heavy GPU models must run one at a time on this machine. "
+                "Wait for it to finish or stop it, then retry."
+            ) from exc
+        self._fd = fd
+
+
+_HEAVY_GPU_LOCK = _ExclusiveGpuLock(_HEAVY_LOCK_PATH)
+
+
+def _require_cuda_device(device: object) -> str:
+    name = str(device or "").strip()
+    if not name.startswith("cuda"):
+        raise RuntimeError(
+            "Qwen-Image 2.1 Turbo is only available on CUDA; CPU (or non-CUDA) "
+            "devices are rejected. Use lg_inpaint / lama_large_512px / patchmatch "
+            "instead. (Qwen 等超大模型仅在 CUDA 环境提供)"
+        )
+    try:
+        import torch
+
+        available = bool(torch.cuda.is_available())
+    except Exception:
+        available = False
+    if not available:
+        raise RuntimeError(
+            "Qwen-Image 2.1 Turbo requires CUDA but torch reports no available "
+            "CUDA device (CPU-only environment or driver missing)."
+        )
+    return name
 
 
 class QwenInpaintStopped(Exception):
@@ -457,6 +518,7 @@ class QwenImageTurboInpainter(InpainterBase):
     """
 
     promptable_inpainter = True
+    requires_gpu = True
     inpaint_by_block = False
     requires_packages = [
         "torch",
@@ -475,7 +537,7 @@ class QwenImageTurboInpainter(InpainterBase):
         "size_hint": "11 GB",
     }
     params = {
-        "device": DEVICE_SELECTOR(),
+        "device": DEVICE_SELECTOR(not_supported=["cpu", "xpu", "mps", "privateuseone"]),
         "prompt": {
             "type": "editor",
             "label_above": True,
@@ -565,7 +627,8 @@ class QwenImageTurboInpainter(InpainterBase):
     def _load_model(self) -> None:
         from .qwen_image_weights import load_pipeline
 
-        device = self.device
+        device = _require_cuda_device(self.device)
+        _HEAVY_GPU_LOCK.acquire()
         with _load_lock:
             runtime = _runtimes.get(device)
             if runtime is None:
