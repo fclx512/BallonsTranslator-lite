@@ -313,6 +313,14 @@
             <source>Apply font formatting</source>
             <translation>应用字体格式</translation>
         </message>
+        <message>
+            <source>Translate Page</source>
+            <translation>翻译本页</translation>
+        </message>
+        <message>
+            <source>Translate Sentence</source>
+            <translation>翻译本句</translation>
+        </message>
     </context>
     <context>
         <name>CategoryCard</name>
@@ -412,6 +420,10 @@
             <location filename="..\ui\custom_widget\color_picker.py" />
             <source>RGB</source>
             <translation>RGB</translation>
+        </message>
+        <message>
+            <source>Right-click a swatch to store the current color</source>
+            <translation>右键点击色块，保存当前颜色</translation>
         </message>
     </context>
     <context>
@@ -1428,6 +1440,14 @@ What to expect next:
         <message>
             <source>Yes</source>
             <translation>是</translation>
+        </message>
+        <message>
+            <source>&lt;p&gt;When checked, keeping the pointer on an enabled canvas context-menu item for &lt;b&gt;1 second&lt;/b&gt; applies it without clicking. A progress line shows the remaining time; leaving the item cancels it. Off by default to avoid accidental triggers.&lt;/p&gt;</source>
+            <translation>&lt;p&gt;勾选后，鼠标在画布右键菜单的可用项上停留 &lt;b&gt;1 秒&lt;/b&gt; 即自动执行，无需点击。底部进度线显示剩余时间，移开即取消。默认关闭，避免误触。&lt;/p&gt;</translation>
+        </message>
+        <message>
+            <source>Apply context menu item after 1s hover</source>
+            <translation>悬停 1 秒自动应用右键菜单项</translation>
         </message>
     </context>
     <context>
@@ -2877,10 +2897,6 @@ No block parameters change; the styles just leave the list.</source>
             <translation>未找到支持视觉的 API 配置，请先在模型管理中配置。</translation>
         </message>
         <message>
-            <source>Retranslate is not available for the current translator module.</source>
-            <translation>当前翻译器模块不支持单块重译。</translation>
-        </message>
-        <message>
             <source>Vision profile is not ready. Configure it in Model Management.</source>
             <translation>视觉接口尚未就绪，请先在模型管理里配置好。</translation>
         </message>
@@ -3409,6 +3425,14 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Reveal in File Explorer</source>
             <translation>在文件管理器中显示</translation>
         </message>
+        <message>
+            <source>Go to This Page</source>
+            <translation>转到此页</translation>
+        </message>
+        <message>
+            <source>Copy Page Name</source>
+            <translation>复制页面名称</translation>
+        </message>
     </context>
     <context>
         <name>PageSearchWidget</name>
@@ -3499,51 +3523,6 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
     </context>
     <context>
         <name>ParamWidget</name>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="91" />
-            <source>Quickly switch between saved profiles</source>
-            <translation>快速切换已保存的配置文件</translation>
-        </message>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="95" />
-            <source>Max requests per minute per API key</source>
-            <translation>每分钟每密钥最大请求数</translation>
-        </message>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="99" />
-            <source>Delay between requests (seconds)</source>
-            <translation>请求间延迟（秒）</translation>
-        </message>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="103" />
-            <source>Retry count on API connection failure</source>
-            <translation>API 连接失败后的重试次数</translation>
-        </message>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="107" />
-            <source>Retry wait time (seconds)</source>
-            <translation>重试等待时间（秒）</translation>
-        </message>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="111" />
-            <source>Retry count on translation count mismatch</source>
-            <translation>翻译数量不匹配时的重试次数</translation>
-        </message>
-        <message>
-            <location filename="../ui/module_parse_widgets.py" line="115" />
-            <source>Proxy address (e.g. http(s)://user:password@host:port)</source>
-            <translation>代理地址（例如 http(s)://user:password@host:port）</translation>
-        </message>
-        <message>
-            <location filename="../modules/translators/trans_agent.py" />
-            <source>Max model turns per page agent task</source>
-            <translation>每页翻译任务的最大模型轮次</translation>
-        </message>
-        <message>
-            <location filename="../modules/translators/trans_agent.py" />
-            <source>Max total tokens per page agent task (0 = unlimited)</source>
-            <translation>每页翻译任务的最大 token 总量（0 = 不限制）</translation>
-        </message>
         <message>
             <location filename="../modules/base.py" line="352" />
             <source>Hardware device for inference (GPU recommended)</source>
@@ -3976,6 +3955,82 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <location filename="../ui_qml/settings_pipeline.py" />
             <source>Wide Color Correction</source>
             <translation>宽范围色彩校正</translation>
+        </message>
+        <message>
+            <source>Delay between requests (seconds)</source>
+            <translation>请求间隔（秒）</translation>
+        </message>
+        <message>
+            <source>Max requests per minute per API key</source>
+            <translation>每个 API Key 每分钟最大请求数</translation>
+        </message>
+        <message>
+            <source>Proxy address (e.g. http(s)://user:password@host:port)</source>
+            <translation>代理地址（如 http(s)://user:password@host:port）</translation>
+        </message>
+        <message>
+            <source>Quickly switch between saved profiles</source>
+            <translation>快速切换已保存的配置</translation>
+        </message>
+        <message>
+            <source>Retry count on API connection failure</source>
+            <translation>API 连接失败重试次数</translation>
+        </message>
+        <message>
+            <source>Retry count on translation count mismatch</source>
+            <translation>译文数量不匹配重试次数</translation>
+        </message>
+        <message>
+            <source>Retry wait time (seconds)</source>
+            <translation>重试等待时间（秒）</translation>
+        </message>
+        <message>
+            <source>Extract per-block fill colors from LGTextMask core probabilities.</source>
+            <translation>按 LGTextMask 的 core 概率提取每块前景色。</translation>
+        </message>
+        <message>
+            <source>LGInpaint: dirty-mask tolerant text removal (ONNX Runtime).</source>
+            <translation>LGInpaint 脏蒙版容忍文字清除（ONNX Runtime）。</translation>
+        </message>
+        <message>
+            <source>LGLayout ONNX weights. LGTextMask is loaded from data/models/lg_layout/text_mask/model.onnx.</source>
+            <translation>LGLayout ONNX 权重。LGTextMask 从 data/models/lg_layout/text_mask/model.onnx 读取。</translation>
+        </message>
+        <message>
+            <source>LGLayout detects bubbles, blocks and panels; LGTextMask refines erase masks, orientations and font colors.</source>
+            <translation>LGLayout 检测气泡、文本块与分镜；LGTextMask 精修擦除掩膜、方向与字体颜色。</translation>
+        </message>
+        <message>
+            <source>Use LGTextMask erase probabilities (shadow, glow and ruby included) as the page erase mask instead of block polygons.</source>
+            <translation>用 LGTextMask 的 erase 概率（含阴影、发光与注音）作为页面擦除掩膜，替代块多边形。</translation>
+        </message>
+        <message>
+            <source>Final dilation kernel radius applied to the erase mask.</source>
+            <translation>擦除掩膜最终膨胀核半径。</translation>
+        </message>
+        <message>
+            <source>Largest crop side sent to the model; larger crops are resized down and blended back inside the 12px mask envelope.</source>
+            <translation>送入模型的最大裁剪边长；更大的裁剪会缩小推理，并在 12px 蒙版包络内回贴。</translation>
+        </message>
+        <message>
+            <source>Line-level detector run on each container crop; none emits one region-level block per container.</source>
+            <translation>每个容器裁剪上运行的行级检测器；none 表示每个容器只输出一个区域级块。</translation>
+        </message>
+        <message>
+            <source>Minimum confidence for speech bubbles, from 0 to 1.</source>
+            <translation>气泡最低置信度，范围 0 到 1。</translation>
+        </message>
+        <message>
+            <source>Minimum confidence for unframed text blocks, from 0 to 1.</source>
+            <translation>无框文本块最低置信度，范围 0 到 1。</translation>
+        </message>
+        <message>
+            <source>Pixels added around a container before cropping for lines.</source>
+            <translation>拉行框前在容器四周外扩的像素数。</translation>
+        </message>
+        <message>
+            <source>Scale factor applied to detected line font sizes.</source>
+            <translation>行级检测字号缩放系数。</translation>
         </message>
     </context>
     <context>
@@ -4796,10 +4851,6 @@ Orientation: {o}</source>
             <translation>文字与样式</translation>
         </message>
         <message>
-            <source>Translation materials…</source>
-            <translation>翻译资料…</translation>
-        </message>
-        <message>
             <location filename="..\ui\mainwindowbars.py" line="309" />
             <source>Edit</source>
             <translation>编辑</translation>
@@ -5603,34 +5654,24 @@ CPU 可跑、速度快，适合常规黑白漫画对白。</translation>
             <translation>不做图像修复：保留原文字区域，只把译文渲染叠加在上面。</translation>
         </message>
         <message>
-            <location filename="..\ui\model_intros.py" />
-            <source>Translation agent (recommended): multi-turn tool calls plus a whole-story overview, with glossary, speaker hints and batch draft review for consistent names and tone; the slowest and most expensive option.</source>
-            <translation>翻译 agent（推荐）：多轮工具调用 + 全局剧情概览，支持术语表、说话人提示与批量译稿审阅，译名与语气更一致；耗时和 API 费用最高。</translation>
-        </message>
-        <message>
-            <location filename="..\ui\model_intros.py" />
-            <source>Single-turn translation straight through the LLM API: fast and cheap, but without global context or the review workflow; prefer the translation agent for new projects.</source>
-            <translation>直接调用 LLM API 的单轮翻译：速度快、费用低，但没有全局上下文与审阅流程；新工程建议用翻译 agent。</translation>
-        </message>
-        <message>
             <source>PaddleOCR-VL-1.8 multilingual recognition, one detected text block at a time.
 GPU recommended; about 1.9 GB of model files. Use a matching complete package for offline recognition.
 To compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.
-Model files: Settings &gt; Models &gt; Model files. Keep the output limit at 256 for dialogue; raise it if dense text is cut off. Generative OCR does not provide reliable confidence scores.</source>
+Model files: Settings &gt; Models &gt; Model files. Keep the output limit at 256 for dialogue; raise it if dense text is cut off. This engine exposes no numeric confidence score; deterministic source-text anomaly hints still apply to its output.</source>
             <translation>PaddleOCR-VL-1.8 多语种识别，逐个识别已检测的文字框。
 建议使用 GPU，模型文件约 1.9 GB；使用匹配的完整包即可离线识别。
 评测时打开“运行”选“识别原文”，关闭“检测文本”、开启“识别原文”，再切换 OCR 引擎对照。OCR 会覆盖原文，请先复制项目。
-模型文件位于“设置 → 模型 → 模型文件”。对话的最大输出长度保持 256；密集文字截断时再调高。生成式 OCR 不提供可靠的置信度。</translation>
+模型文件位于“设置 → 模型 → 模型文件”。对话的最大输出长度保持 256；密集文字截断时再调高。该引擎不输出数值置信度；其输出仍会应用确定性源文异常提示。</translation>
         </message>
         <message>
             <source>PaddleOCR-VL-1.8 manga-ft (GGUF) recognition, one detected text block at a time.
 Manga-fine-tuned checkpoint run by a bundled llama.cpp Vulkan server; about 1.4 GB of model files; GPU required.
 To compare results, open Run and select Recognize source text, disable Detect text and enable Recognize text. Switch OCR engines between runs. Save a project copy first because OCR replaces source text.
-Model files: Settings &gt; Models &gt; Model files. Output normalization may turn full-width punctuation into ASCII; generative OCR does not provide reliable confidence scores.</source>
+Model files: Settings &gt; Models &gt; Model files. Output normalization may turn full-width punctuation into ASCII. Token logprobs from the local server flag low-confidence blocks for review.</source>
             <translation>PaddleOCR-VL-1.8 manga-ft（GGUF）识别，逐个识别已检测的文字框。
 漫画微调权重，由随包附带的 llama.cpp Vulkan 服务运行；模型文件约 1.4 GB；需要 GPU。
 评测时打开“运行”选“识别原文”，关闭“检测文本”、开启“识别原文”，再切换 OCR 引擎对照。OCR 会覆盖原文，请先复制项目。
-模型文件位于“设置 → 模型 → 模型文件”。输出归一化可能把全角标点转成半角；生成式 OCR 不提供可靠的置信度。</translation>
+模型文件位于“设置 → 模型 → 模型文件”。输出归一化可能把全角标点转成半角。本地服务返回的 token logprobs 会用于标记低置信度块供复核。</translation>
         </message>
         <message>
             <source>Koharu Layout HighRes segmentation detector
@@ -5653,6 +5694,26 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
 Runs only when triggered manually, never in the automatic pipeline.</source>
             <translation>Qwen-Image 2.1 Turbo 本地图像修复：按提示词擦除并重绘蒙版区域，使用随包 GGUF 管线；模型文件约 11 GB；需要 torch/diffusers 与 GPU。
 仅在手动触发时运行，不会进入自动管线。</translation>
+        </message>
+        <message>
+            <source>Single-turn translation straight through the LLM API: fast and cheap. Whole-book translation now runs through the external Agent CLI; in-app translation focuses on review corrections (translate sentence/page).</source>
+            <translation>单轮直译：直接调用 LLM API，快且便宜。整书翻译现由外部 Agent CLI 承担；应用内翻译聚焦于审校纠偏（翻译本句/翻译本页）。</translation>
+        </message>
+        <message>
+            <source>LG Layout + TextMask ONNX detector
+Finds speech bubbles (with outline masks), unframed text blocks and panels in one pass, then runs the selected line detector inside each region for line boxes. LGTextMask refines the erase mask (shadows, glow and ruby included), extracts font colors and estimates block orientation.
+Pure ONNX stack, about 72 MB of weights; CPU-capable, a GPU is recommended.</source>
+            <translation>LG Layout + TextMask ONNX 检测器
+一次检测气泡（带轮廓掩膜）、无框文本块与分镜，再把每个区域交给所选行级检测器拉出行框。LGTextMask 精修擦除掩膜（含阴影、发光与注音）、提取字体颜色并估计块方向。
+纯 ONNX 栈，权重约 72 MB；CPU 可跑，推荐 GPU。</translation>
+        </message>
+        <message>
+            <source>LGInpaint dirty-mask tolerant text removal (ONNX Runtime)
+Cleans residual strokes, shadows and glow just outside a coarse mask while keeping line art covered by the mask; tolerates imperfect masks from automatic detection.
+About 104 MB of weights; no torch needed, CPU-capable, a GPU is recommended.</source>
+            <translation>LGInpaint 脏蒙版容忍修复（ONNX Runtime）
+清除粗蒙版外残留的笔画、阴影与发光，同时保留被蒙版盖住的线稿；容忍自动检测给出的不完美蒙版。
+权重约 104 MB；无需 torch，CPU 可跑，推荐 GPU。</translation>
         </message>
     </context>
     <context>
@@ -6516,140 +6577,12 @@ Runs only when triggered manually, never in the automatic pipeline.</source>
             <translation>取色与角色</translation>
         </message>
         <message>
-            <source>Generate drafts…</source>
-            <translation>生成草稿…</translation>
-        </message>
-        <message>
-            <source>Suggest speaker names…</source>
-            <translation>建议角色名…</translation>
-        </message>
-        <message>
-            <source>AI</source>
-            <translation>AI</translation>
-        </message>
-        <message>
-            <source>Apply draft…</source>
-            <translation>应用草稿…</translation>
-        </message>
-        <message>
-            <source>base</source>
-            <translation>基底</translation>
-        </message>
-        <message>
-            <source>Global synopsis</source>
-            <translation>全局梗概</translation>
-        </message>
-        <message>
-            <source>Glossary</source>
-            <translation>术语表</translation>
-        </message>
-        <message>
-            <source>Note</source>
-            <translation>备注</translation>
-        </message>
-        <message>
-            <source>Origin</source>
-            <translation>来源</translation>
-        </message>
-        <message>
-            <source>Page</source>
-            <translation>页</translation>
-        </message>
-        <message>
-            <source>Page summaries</source>
-            <translation>页段摘要</translation>
-        </message>
-        <message>
-            <source>Remove selected</source>
-            <translation>删除选中</translation>
-        </message>
-        <message>
-            <source>Save glossary</source>
-            <translation>保存术语表</translation>
-        </message>
-        <message>
-            <source>Source</source>
-            <translation>原文</translation>
-        </message>
-        <message>
-            <source>Stop</source>
-            <translation>停止</translation>
-        </message>
-        <message>
-            <source>Story</source>
-            <translation>剧情</translation>
-        </message>
-        <message>
-            <source>Summary</source>
-            <translation>摘要</translation>
-        </message>
-        <message>
-            <source>Translation</source>
-            <translation>译文</translation>
-        </message>
-        <message>
-            <source>you</source>
-            <translation>用户</translation>
-        </message>
-        <message>
             <source>Open a project to use the workbench.</source>
             <translation>先打开项目，工作台读取其中的页面原文。</translation>
         </message>
         <message>
-            <source>Extract by frequency</source>
-            <translation>从词频提取候选</translation>
-        </message>
-        <message>
-            <source>Prepare for translation</source>
-            <translation>翻译准备</translation>
-        </message>
-        <message>
-            <source>Prepare for translation…</source>
-            <translation>翻译准备…</translation>
-        </message>
-        <message>
-            <source>Start</source>
-            <translation>开始</translation>
-        </message>
-        <message>
-            <source>This will do the following in order:</source>
-            <translation>将按顺序执行以下操作：</translation>
-        </message>
-        <message>
-            <source>Ask the AI to read the pages and propose glossary entries that are still missing (API call, may incur cost).</source>
-            <translation>调用 AI 阅读页面，补充术语表中仍缺失的条目（调用 API，可能产生费用）。</translation>
-        </message>
-        <message>
-            <source>Ask the AI to write summaries for pages without one and refresh the global synopsis (API call, may incur cost).</source>
-            <translation>调用 AI 为缺少摘要的页面撰写摘要并更新全局梗概（调用 API，可能产生费用）。</translation>
-        </message>
-        <message>
-            <source>Nothing is saved until you click "Apply draft…". You can stop the AI at any time with the Stop button.</source>
-            <translation>在你点击「应用草稿…」之前不会保存任何内容；随时可用「停止」按钮中断 AI。</translation>
-        </message>
-        <message>
-            <source>One-click warmup: scan existing translations, then ask the AI to fill in missing glossary entries and page summaries. A confirmation lists the steps (and API cost) first.</source>
-            <translation>一键热身：先扫描已有译文，再让 AI 补全缺失的术语条目与页面摘要。执行前会弹窗说明步骤（与 API 花销）。</translation>
-        </message>
-        <message>
-            <source>Prepare the drafts for translation: 1) read the pages and propose glossary entries for recurring character, place and item names that are still missing from the draft; 2) write 2-4 sentence summaries for every page that doesn't have one yet; 3) refresh the global synopsis. Keep my existing entries untouched.</source>
-            <translation>为翻译准备草稿：1）阅读各页面，为反复出现且草稿中仍缺失的人物、地点、物品名称提出术语条目；2）为每个还没有摘要的页面写 2-4 句摘要；3）更新全局梗概。不要改动我已有的条目。</translation>
-        </message>
-        <message>
-            <source>Scan all pages' existing translations and pull recurring terms into the glossary draft (no AI, instant).</source>
-            <translation>扫描全部页面的现有译文，提取高频词汇进术语草稿（不调用 AI，即时完成）。</translation>
-        </message>
-        <message>
-            <source>Don't ask again</source>
-            <translation>不再提示</translation>
-        </message>
-        <message>
             <source>Any manual edits made after that batch action are discarded too. The version is consumed, so each batch can only be undone once.</source>
             <translation>该批量操作之后的手工编辑也会一并丢弃。版本会被消耗，每次批量只能撤销一次。</translation>
-        </message>
-        <message>
-            <source>Reply: %1</source>
-            <translation>回复：%1</translation>
         </message>
         <message>
             <source>Roll back</source>
@@ -6658,10 +6591,6 @@ Runs only when triggered manually, never in the automatic pipeline.</source>
         <message>
             <source>Roll the project back to the state before the last batch action?</source>
             <translation>把项目回滚到最近一次批量操作之前的状态？</translation>
-        </message>
-        <message>
-            <source>Scan all pages' existing translations and merge recurring source→translation pairs into the draft. No AI involved — use "Prepare for translation…" to ask the AI for the rest.</source>
-            <translation>扫描全书已有译文，把反复出现的原文→译文对并入草稿。全程不用 AI；其余内容用「为翻译做准备…」交给 AI。</translation>
         </message>
         <message>
             <source>Undo last batch</source>
@@ -6676,60 +6605,12 @@ Runs only when triggered manually, never in the automatic pipeline.</source>
             <translation>简单背景修复</translation>
         </message>
         <message>
-            <source>Applies both drafts: the glossary goes to its json file, the story context into the project. This is not part of the batch rollback.</source>
-            <translation>同时应用两份草稿：术语写入它的 json 文件，剧情写入项目。此操作不在批量回滚范围内。</translation>
-        </message>
-        <message>
-            <source>Translation preparation: glossary entries and story context, each with its own draft. Nothing is saved until you apply the drafts.</source>
-            <translation>翻译准备：术语条目与剧情信息各有一份草稿，点击「应用草稿」之前不会保存任何内容。</translation>
-        </message>
-        <message>
             <source>Rolls the project back to the state before the last batch action (merge / delete / background fill). Only batch actions are covered — applying the translation drafts or a single-block card is not part of it. The version is consumed, so it can be undone once.</source>
             <translation>把项目回滚到最近一次批量操作之前的状态（合并／删除／背景覆盖）。只覆盖批量操作——应用翻译草稿或单框卡片不在其中。版本会被消耗，每次批量只能撤销一次。</translation>
         </message>
         <message>
             <source>Font color palette</source>
             <translation>取色调板</translation>
-        </message>
-        <message>
-            <source>(no translated-source lines matched this color)</source>
-            <translation>（该颜色没有匹配到任何台词样本）</translation>
-        </message>
-        <message>
-            <source>Ask the AI to propose real character names for the palette's placeholder speakers (Speaker A, …), using their lines and the glossary. Suggestions go to the log; edit the palette rows yourself.</source>
-            <translation>让 AI 结合台词与术语表，为调板占位名（Speaker A…）推测真实角色名。建议只进日志；请自行到调板行订正。</translation>
-        </message>
-        <message>
-            <source>Ask the AI to read the sampled speakers' lines and the glossary, then propose real character names for the palette placeholders (API call, may incur cost). Suggestions only go to the log; nothing is written until you edit the palette rows yourself.</source>
-            <translation>让 AI 阅读各说话人的台词样本与术语表，为调板占位名推测真实角色名（调用 API，可能产生费用）。建议只进日志；在您亲自到调板行订正之前不写入任何内容。</translation>
-        </message>
-        <message>
-            <source>Assign real character names to the palette's placeholder speakers: infer each speaker's name from their lines, the existing glossary and the story, then reply with a suggestion table (speaker → proposed name, with the supporting lines). This is a suggestion only: do not modify the glossary or story drafts — the user will edit the palette manually.</source>
-            <translation>为调板占位名推测真实角色名：结合各说话人的台词、现有术语表与剧情推断名字，然后以建议表（说话人 → 建议名＋依据台词）回复。本指令只产建议：不要改动术语表与剧情草稿——用户会自行编辑调板。</translation>
-        </message>
-        <message>
-            <source>Assign speaker names</source>
-            <translation>为说话人赋名</translation>
-        </message>
-        <message>
-            <source>Assign speaker names…</source>
-            <translation>说话人赋名…</translation>
-        </message>
-        <message>
-            <source>Existing glossary:</source>
-            <translation>现有术语表：</translation>
-        </message>
-        <message>
-            <source>No placeholder speakers to assign: sample colors in the palette page first.</source>
-            <translation>没有可赋名的占位：请先到取色调板页取样颜色。</translation>
-        </message>
-        <message>
-            <source>Palette (text color → speaker):</source>
-            <translation>调板（文字颜色 → 说话人）：</translation>
-        </message>
-        <message>
-            <source>Sample lines per speaker:</source>
-            <translation>各说话人的台词样本：</translation>
         </message>
         <message>
             <source>Cannot start sampling: another canvas mode is active (whole-book align, path reorder or region redetect).</source>
@@ -6748,55 +6629,12 @@ Runs only when triggered manually, never in the automatic pipeline.</source>
             <translation>活动记录</translation>
         </message>
         <message>
-            <source>Apply submits both glossary and story drafts. Batch undo does not cover this action.</source>
-            <translation>同时应用术语与剧情草稿；此操作不属于批量撤销。</translation>
-        </message>
-        <message>
             <source>No recent activity for this task.</source>
             <translation>当前任务暂无活动记录。</translation>
         </message>
         <message>
             <source>Show or hide recent activity (up to 200 lines).</source>
             <translation>展开或收起近期活动记录（最多保留 200 行）。</translation>
-        </message>
-    </context>
-    <context>
-        <name>GlossaryAgentWorker</name>
-        <message>
-            <source>Cancelled.</source>
-            <translation>已取消。</translation>
-        </message>
-        <message>
-            <source>Draft loaded: %1 glossary entries, %2 page summaries.</source>
-            <translation>草稿已载入：术语 %1 条，页段摘要 %2 条。</translation>
-        </message>
-        <message>
-            <source>Failed to load glossary '%1': %2</source>
-            <translation>术语表载入失败“%1”：%2</translation>
-        </message>
-        <message>
-            <source>Glossary saved: %1</source>
-            <translation>术语表已保存：%1</translation>
-        </message>
-        <message>
-            <source>Prefill: %1 rows merged, %2 skipped.</source>
-            <translation>预填充：合并 %1 行，跳过 %2 行。</translation>
-        </message>
-        <message>
-            <source>Story context applied to project (%1 pages).</source>
-            <translation>剧情上下文已写入项目（%1 页）。</translation>
-        </message>
-        <message>
-            <source>Token budget reached — the round ended without a reply.</source>
-            <translation>已达 Token 预算——本轮结束，未产生回复。</translation>
-        </message>
-        <message>
-            <source>Turn limit reached — the round ended without a reply.</source>
-            <translation>已达轮次上限——本轮结束，未产生回复。</translation>
-        </message>
-        <message>
-            <source>— turn %1: %2</source>
-            <translation>— 第 %1 轮：%2</translation>
         </message>
     </context>
     <context>
@@ -8050,16 +7888,6 @@ Please check the URL and your network.</source>
         </message>
         <message>
             <location filename="..\ui\run_pipeline_dialog.py" />
-            <source>Inject Prior-Page History</source>
-            <translation>注入前页历史</translation>
-        </message>
-        <message>
-            <location filename="..\ui\run_pipeline_dialog.py" />
-            <source>Inject Story Context</source>
-            <translation>注入剧情上下文</translation>
-        </message>
-        <message>
-            <location filename="..\ui\run_pipeline_dialog.py" />
             <source>Inpainting</source>
             <translation>图像修复</translation>
         </message>
@@ -8122,11 +7950,6 @@ No pipeline stages will be executed.</source>
         </message>
         <message>
             <location filename="..\ui\run_pipeline_dialog.py" />
-            <source>Single-Block Translation</source>
-            <translation>单框翻译</translation>
-        </message>
-        <message>
-            <location filename="..\ui\run_pipeline_dialog.py" />
             <source>Skip simple cases</source>
             <translation>跳过简单区域</translation>
         </message>
@@ -8147,23 +7970,8 @@ No pipeline stages will be executed.</source>
         </message>
         <message>
             <location filename="..\ui\run_pipeline_dialog.py" />
-            <source>Token Budget</source>
-            <translation>令牌预算</translation>
-        </message>
-        <message>
-            <location filename="..\ui\run_pipeline_dialog.py" />
             <source>Translation</source>
             <translation>译文</translation>
-        </message>
-        <message>
-            <location filename="..\ui\run_pipeline_dialog.py" />
-            <source>context</source>
-            <translation>上下文</translation>
-        </message>
-        <message>
-            <location filename="..\ui\run_pipeline_dialog.py" />
-            <source>plain</source>
-            <translation>直译</translation>
         </message>
         <message>
             <source>Recognize source (Detection / OCR)</source>
@@ -8351,16 +8159,8 @@ No pipeline stages will be executed.</source>
     <context>
         <name>BlockActions</name>
         <message>
-            <source>Contextual Retranslate</source>
-            <translation>结合上下文重译</translation>
-        </message>
-        <message>
             <source>Fix OCR</source>
             <translation>校正识别</translation>
-        </message>
-        <message>
-            <source>Retranslate</source>
-            <translation>重译</translation>
         </message>
         <message>
             <source>Vision OCR Fix</source>
@@ -9555,10 +9355,6 @@ Saved pages stay in the project. Unsaved results will be lost. You will need to 
             <translation>检测文本</translation>
         </message>
         <message>
-            <source>Manage translation materials…</source>
-            <translation>管理翻译资料…</translation>
-        </message>
-        <message>
             <source>More options</source>
             <translation>更多选项</translation>
         </message>
@@ -9955,6 +9751,172 @@ Delete：删除选中的锚点。Escape：取消当前拖动。</translation>
         <message>
             <source>Pipeline</source>
             <translation>管线</translation>
+        </message>
+    </context>
+    <context>
+        <name>ReviewTranslate</name>
+        <message>
+            <source>%1 pending</source>
+            <translation>待应用 %1 项</translation>
+        </message>
+        <message>
+            <source>Apply</source>
+            <translation>应用</translation>
+        </message>
+        <message>
+            <source>Apply (%1)</source>
+            <translation>应用（%1）</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Close</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>Close Translate Page</source>
+            <translation>关闭翻译本页</translation>
+        </message>
+        <message>
+            <source>Discard and Close</source>
+            <translation>放弃并关闭</translation>
+        </message>
+        <message>
+            <source>Generating candidates…</source>
+            <translation>正在生成候选…</translation>
+        </message>
+        <message>
+            <source>Keep Editing</source>
+            <translation>继续编辑</translation>
+        </message>
+        <message>
+            <source>No translation yet</source>
+            <translation>暂无译文</translation>
+        </message>
+        <message>
+            <source>Page %1</source>
+            <translation>第 %1 页</translation>
+        </message>
+        <message>
+            <source>Retry</source>
+            <translation>重试</translation>
+        </message>
+        <message>
+            <source>Select candidates, then Apply</source>
+            <translation>选择候选后应用</translation>
+        </message>
+        <message>
+            <source>There are unapplied candidate changes. Closing will discard them.</source>
+            <translation>还有未应用的候选改动，关闭将丢弃这些改动。</translation>
+        </message>
+        <message>
+            <source>Translate Page</source>
+            <translation>翻译本页</translation>
+        </message>
+        <message>
+            <source>Translate Sentence</source>
+            <translation>翻译本句</translation>
+        </message>
+        <message>
+            <source>Translation failed.</source>
+            <translation>翻译失败。</translation>
+        </message>
+        <message>
+            <source>Cancelled.</source>
+            <translation>已取消。</translation>
+        </message>
+        <message>
+            <source>Content changed; result discarded.</source>
+            <translation>内容已改变，结果已丢弃。</translation>
+        </message>
+        <message>
+            <source>No candidates returned.</source>
+            <translation>未返回候选。</translation>
+        </message>
+        <message>
+            <source>Rich text was cleared because the line structure changed.</source>
+            <translation>行结构变化，富文本已清空。</translation>
+        </message>
+        <message>
+            <source>Source text is no longer available.</source>
+            <translation>原文已不可用。</translation>
+        </message>
+    </context>
+    <context>
+        <name>CommandPalette</name>
+        <message>
+            <source>Type a command...</source>
+            <translation>输入命令…</translation>
+        </message>
+        <message>
+            <source>No matching commands</source>
+            <translation>没有匹配的命令</translation>
+        </message>
+        <message>
+            <source>Navigate</source>
+            <translation>导航</translation>
+        </message>
+        <message>
+            <source>Edit</source>
+            <translation>编辑</translation>
+        </message>
+        <message>
+            <source>Tools</source>
+            <translation>工具</translation>
+        </message>
+        <message>
+            <source>View</source>
+            <translation>视图</translation>
+        </message>
+        <message>
+            <source>Panels</source>
+            <translation>面板</translation>
+        </message>
+        <message>
+            <source>Window</source>
+            <translation>窗口</translation>
+        </message>
+        <message>
+            <source>Toggle Page List</source>
+            <translation>切换页列表</translation>
+        </message>
+        <message>
+            <source>Toggle Search Panel</source>
+            <translation>切换搜索面板</translation>
+        </message>
+        <message>
+            <source>Save Project</source>
+            <translation>保存工程</translation>
+        </message>
+        <message>
+            <source>Fit to Window</source>
+            <translation>适应窗口</translation>
+        </message>
+        <message>
+            <source>Open Settings</source>
+            <translation>打开设置</translation>
+        </message>
+        <message>
+            <source>Run Pipeline</source>
+            <translation>运行管线</translation>
+        </message>
+        <message>
+            <source>Font Style Manager</source>
+            <translation>字体样式管理器</translation>
+        </message>
+        <message>
+            <source>Workbench: Merge Text Blocks</source>
+            <translation>工作台：合并文本块</translation>
+        </message>
+        <message>
+            <source>Workbench: Simple Background Fill</source>
+            <translation>工作台：简单背景填充</translation>
+        </message>
+        <message>
+            <source>About</source>
+            <translation>关于</translation>
         </message>
     </context>
 </TS>
