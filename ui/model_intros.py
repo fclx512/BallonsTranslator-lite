@@ -31,7 +31,7 @@ INTRO_TEXTS = {
     ),
     "textdetector:lg_layout": QCoreApplication.translate(
         "ModelIntros",
-        "LG Layout + TextMask ONNX detector\nFinds speech bubbles (with outline masks), unframed text blocks and panels in one pass, then runs the selected line detector inside each region for line boxes. LGTextMask refines the erase mask (shadows, glow and ruby included), extracts font colors and estimates block orientation.\nPure ONNX stack, about 72 MB of weights; CPU-capable, a GPU is recommended.",
+        "LG Layout + TextMask detection\nLGLayout finds bubbles, unframed text blocks and comic panels on CPU; a conventional line detector recovers line boxes inside each region, and LGTextMask supplies the glyph-tight erase mask, font/outline colors and outline width.\nAbout 67 MB of ONNX model files; CPU-only, no torch needed.",
     ),
     "textdetector:none": QCoreApplication.translate(
         "ModelIntros",
@@ -69,7 +69,7 @@ INTRO_TEXTS = {
     ),
     "inpainter:lg_inpaint": QCoreApplication.translate(
         "ModelIntros",
-        "LGInpaint dirty-mask tolerant text removal (ONNX Runtime)\nCleans residual strokes, shadows and glow just outside a coarse mask while keeping line art covered by the mask; tolerates imperfect masks from automatic detection.\nAbout 104 MB of weights; no torch needed, CPU-capable, a GPU is recommended.",
+        "LGInpaint text removal\nLocal CPU inpainting (about 104 MB ONNX) tuned for coarse masks: removes residual strokes, shadows and glows outside the mask and restores line art or screentones covered by an over-large mask; pixels more than 12 px outside the mask stay unchanged.\nRuns in the automatic pipeline with torch-free ONNX Runtime.",
     ),
     "inpainter:none": QCoreApplication.translate(
         "ModelIntros",

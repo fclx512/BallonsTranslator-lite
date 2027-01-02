@@ -3985,52 +3985,32 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <translation>重试等待时间（秒）</translation>
         </message>
         <message>
-            <source>Extract per-block fill colors from LGTextMask core probabilities.</source>
-            <translation>按 LGTextMask 的 core 概率提取每块前景色。</translation>
+            <source>Expand the cleaned mask by this many pixels.</source>
+            <translation>将清理掩膜按此像素数向外膨胀。</translation>
         </message>
         <message>
-            <source>LGInpaint: dirty-mask tolerant text removal (ONNX Runtime).</source>
-            <translation>LGInpaint 脏蒙版容忍文字清除（ONNX Runtime）。</translation>
+            <source>Extra dilation for the LGTextMask erase mask. Zero keeps the glyph-tight mask; the repair model tolerates coarse masks.</source>
+            <translation>对 LGTextMask 擦除掩膜额外膨胀的像素数。0 保持贴字的字形掩膜；修复模型可容忍粗掩膜。</translation>
         </message>
         <message>
-            <source>LGLayout ONNX weights. LGTextMask is loaded from data/models/lg_layout/text_mask/model.onnx.</source>
-            <translation>LGLayout ONNX 权重。LGTextMask 从 data/models/lg_layout/text_mask/model.onnx 读取。</translation>
+            <source>LGInpaint text-removal model (102 MB ONNX, CPU). Tolerates coarse masks and preserves pixels more than 12 px outside the mask.</source>
+            <translation>LGInpaint 消字修复模型（约 102 MB ONNX，CPU 运行）。可容忍粗掩膜，掩膜外 12 px 之外像素保持不变。</translation>
         </message>
         <message>
-            <source>LGLayout detects bubbles, blocks and panels; LGTextMask refines erase masks, orientations and font colors.</source>
-            <translation>LGLayout 检测气泡、文本块与分镜；LGTextMask 精修擦除掩膜、方向与字体颜色。</translation>
+            <source>LGLayout finds bubbles, unframed text blocks and panels; a conventional line detector measures lines inside each region, and LGTextMask supplies the glyph-tight erase mask, colors and outline information.</source>
+            <translation>LGLayout 识别气泡、无框文字块和漫画分格；常规行检测器测量各区域内的文字行，LGTextMask 提供贴字的字形擦除掩膜、颜色与描边信息。</translation>
         </message>
         <message>
-            <source>Use LGTextMask erase probabilities (shadow, glow and ruby included) as the page erase mask instead of block polygons.</source>
-            <translation>用 LGTextMask 的 erase 概率（含阴影、发光与注音）作为页面擦除掩膜，替代块多边形。</translation>
+            <source>Order blocks panel by panel using the detected comic frames before falling back to the global region sort.</source>
+            <translation>按检测到的漫画分格逐格排序文本块；没有分格时回退到全局区域排序。</translation>
         </message>
         <message>
-            <source>Final dilation kernel radius applied to the erase mask.</source>
-            <translation>擦除掩膜最终膨胀核半径。</translation>
+            <source>Use LGTextMask core/stroke maps to set the font color, outline presence, outline color and outline width.</source>
+            <translation>使用 LGTextMask 的字芯/描边概率图判断文字颜色、是否有描边、描边颜色与宽度。</translation>
         </message>
         <message>
-            <source>Largest crop side sent to the model; larger crops are resized down and blended back inside the 12px mask envelope.</source>
-            <translation>送入模型的最大裁剪边长；更大的裁剪会缩小推理，并在 12px 蒙版包络内回贴。</translation>
-        </message>
-        <message>
-            <source>Line-level detector run on each container crop; none emits one region-level block per container.</source>
-            <translation>每个容器裁剪上运行的行级检测器；none 表示每个容器只输出一个区域级块。</translation>
-        </message>
-        <message>
-            <source>Minimum confidence for speech bubbles, from 0 to 1.</source>
-            <translation>气泡最低置信度，范围 0 到 1。</translation>
-        </message>
-        <message>
-            <source>Minimum confidence for unframed text blocks, from 0 to 1.</source>
-            <translation>无框文本块最低置信度，范围 0 到 1。</translation>
-        </message>
-        <message>
-            <source>Pixels added around a container before cropping for lines.</source>
-            <translation>拉行框前在容器四周外扩的像素数。</translation>
-        </message>
-        <message>
-            <source>Scale factor applied to detected line font sizes.</source>
-            <translation>行级检测字号缩放系数。</translation>
+            <source>bubble: speech balloons and caption boxes. block: unframed text blocks, narration and UI labels.</source>
+            <translation>bubble：对话气泡与旁白框。block：无框文字块、旁白与界面文字。</translation>
         </message>
     </context>
     <context>
@@ -5700,20 +5680,20 @@ Runs only when triggered manually, never in the automatic pipeline.</source>
             <translation>单轮直译：直接调用 LLM API，快且便宜。整书翻译现由外部 Agent CLI 承担；应用内翻译聚焦于审校纠偏（翻译本句/翻译本页）。</translation>
         </message>
         <message>
-            <source>LG Layout + TextMask ONNX detector
-Finds speech bubbles (with outline masks), unframed text blocks and panels in one pass, then runs the selected line detector inside each region for line boxes. LGTextMask refines the erase mask (shadows, glow and ruby included), extracts font colors and estimates block orientation.
-Pure ONNX stack, about 72 MB of weights; CPU-capable, a GPU is recommended.</source>
-            <translation>LG Layout + TextMask ONNX 检测器
-一次检测气泡（带轮廓掩膜）、无框文本块与分镜，再把每个区域交给所选行级检测器拉出行框。LGTextMask 精修擦除掩膜（含阴影、发光与注音）、提取字体颜色并估计块方向。
-纯 ONNX 栈，权重约 72 MB；CPU 可跑，推荐 GPU。</translation>
+            <source>LG Layout + TextMask detection
+LGLayout finds bubbles, unframed text blocks and comic panels on CPU; a conventional line detector recovers line boxes inside each region, and LGTextMask supplies the glyph-tight erase mask, font/outline colors and outline width.
+About 67 MB of ONNX model files; CPU-only, no torch needed.</source>
+            <translation>LG Layout + TextMask 检测
+LGLayout 在 CPU 上识别气泡、无框文字块和漫画分格；常规行检测器恢复各区域内的文字行，LGTextMask 提供贴字的字形擦除掩膜、文字/描边颜色与描边宽度。
+模型文件约 67 MB（ONNX）；纯 CPU，无需 torch。</translation>
         </message>
         <message>
-            <source>LGInpaint dirty-mask tolerant text removal (ONNX Runtime)
-Cleans residual strokes, shadows and glow just outside a coarse mask while keeping line art covered by the mask; tolerates imperfect masks from automatic detection.
-About 104 MB of weights; no torch needed, CPU-capable, a GPU is recommended.</source>
-            <translation>LGInpaint 脏蒙版容忍修复（ONNX Runtime）
-清除粗蒙版外残留的笔画、阴影与发光，同时保留被蒙版盖住的线稿；容忍自动检测给出的不完美蒙版。
-权重约 104 MB；无需 torch，CPU 可跑，推荐 GPU。</translation>
+            <source>LGInpaint text removal
+Local CPU inpainting (about 104 MB ONNX) tuned for coarse masks: removes residual strokes, shadows and glows outside the mask and restores line art or screentones covered by an over-large mask; pixels more than 12 px outside the mask stay unchanged.
+Runs in the automatic pipeline with torch-free ONNX Runtime.</source>
+            <translation>LGInpaint 消字修复
+面向粗掩膜调校的本地 CPU 修复（约 104 MB ONNX）：清除掩膜外残留的笔画、阴影与光晕，还原被过大掩膜误盖的线稿和网点；掩膜外 12 px 之外像素保持不变。
+使用无需 torch 的 ONNX Runtime，进入自动管线。</translation>
         </message>
     </context>
     <context>

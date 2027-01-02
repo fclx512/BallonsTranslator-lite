@@ -148,16 +148,17 @@ class SettingsPanelSelectorTest(unittest.TestCase):
 
 
 class LaunchFallbackContractTest(unittest.TestCase):
-    """启动兜底不能把无 torch 的 PatchMatch 改成 none。"""
+    """启动兜底不能把无 torch 的 PatchMatch / LGInpaint 改成 none。"""
 
     def test_fallback_source_exempts_patchmatch(self):
         launch_path = osp.join(APP_ROOT, "launch.py")
         with open(launch_path, encoding="utf8") as fh:
             source = fh.read()
         self.assertIn(
-            'pcfg.module.inpainter not in ("none", "patchmatch")',
+            '_torch_free_inpainters = {"none", "patchmatch"}',
             source,
         )
+        self.assertIn('_torch_free_inpainters.add("lg_inpaint")', source)
 
 
 class TorchFreeTest(unittest.TestCase):

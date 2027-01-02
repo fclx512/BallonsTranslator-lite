@@ -1,6 +1,26 @@
 {
     "_comment": "AI 审计登记表。机制见 scripts/check_audit.py。deprecated = 已删待守（不得复活、残留引用必须清零或进 allowed_mentions）；suspended = 存在的休眠文件（不得被主 UI import）。删除文件前先在此登记。",
     "deprecated": {
+        "modules/textdetector/detector_lg.py": {
+            "note": "2027-01-02：改用 neavo LG v2 模型接入（modules/textdetector/detector_lg_layout.py），删除本机 v1 LG 检测器适配。",
+            "allowed_mentions": []
+        },
+        "utils/lg_models.py": {
+            "note": "2027-01-02：改用 neavo LG v2 接入（utils/lg_textmask.py、utils/lg_onnx.py），删除本机 v1 LG 推理封装。",
+            "allowed_mentions": []
+        },
+        "utils/onnx_session.py": {
+            "note": "2027-01-02：改用 neavo LG v2 的 CPU ONNX 会话封装（utils/lg_onnx.py），删除本机 v1 会话助手。",
+            "allowed_mentions": []
+        },
+        "scripts/probes/lg_models_probe.py": {
+            "note": "2027-01-02：随本机 v1 LG 适配退役删除；LG v2 回归由 tests/test_lg_models.py 与 docs/技术实现/LG视觉模型_接入与验证.md 承接。",
+            "allowed_mentions": []
+        },
+        "docs/技术实现/LG模型栈_接入与实测.md": {
+            "note": "2027-01-02：并入 v2 接入文档 docs/技术实现/LG视觉模型_接入与验证.md，v1 实测文档删除。",
+            "allowed_mentions": []
+        },
         "modules/translators/trans_agent.py": {
             "note": "2027-01-01：AgentTranslator 退役删除——整书翻译改由外部 Agent 承担，应用内翻译对齐上游并精简交互；其 agent 式多轮 loop 与单框 context 模式一并退役。",
             "allowed_mentions": [
