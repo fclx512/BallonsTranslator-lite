@@ -3977,6 +3977,34 @@ Configure modules in Settings, then click Refresh to scan for model files.</sour
             <source>Wide Color Correction</source>
             <translation>宽范围色彩校正</translation>
         </message>
+        <message>
+            <source>Expand the cleaned mask by this many pixels.</source>
+            <translation>将清理掩膜按此像素数向外膨胀。</translation>
+        </message>
+        <message>
+            <source>Extra dilation for the LGTextMask erase mask. Zero keeps the glyph-tight mask; the repair model tolerates coarse masks.</source>
+            <translation>对 LGTextMask 擦除掩膜额外膨胀的像素数。0 保持贴字的字形掩膜；修复模型可容忍粗掩膜。</translation>
+        </message>
+        <message>
+            <source>LGInpaint text-removal model (102 MB ONNX, CPU). Tolerates coarse masks and preserves pixels more than 12 px outside the mask.</source>
+            <translation>LGInpaint 消字修复模型（约 102 MB ONNX，CPU 运行）。可容忍粗掩膜，掩膜外 12 px 之外像素保持不变。</translation>
+        </message>
+        <message>
+            <source>LGLayout finds bubbles, unframed text blocks and panels; a conventional line detector measures lines inside each region, and LGTextMask supplies the glyph-tight erase mask, colors and outline information.</source>
+            <translation>LGLayout 识别气泡、无框文字块和漫画分格；常规行检测器测量各区域内的文字行，LGTextMask 提供贴字的字形擦除掩膜、颜色与描边信息。</translation>
+        </message>
+        <message>
+            <source>Order blocks panel by panel using the detected comic frames before falling back to the global region sort.</source>
+            <translation>按检测到的漫画分格逐格排序文本块；没有分格时回退到全局区域排序。</translation>
+        </message>
+        <message>
+            <source>Use LGTextMask core/stroke maps to set the font color, outline presence, outline color and outline width.</source>
+            <translation>使用 LGTextMask 的字芯/描边概率图判断文字颜色、是否有描边、描边颜色与宽度。</translation>
+        </message>
+        <message>
+            <source>bubble: speech balloons and caption boxes. block: unframed text blocks, narration and UI labels.</source>
+            <translation>bubble：对话气泡与旁白框。block：无框文字块、旁白与界面文字。</translation>
+        </message>
     </context>
     <context>
         <name>RectPanel</name>
@@ -5653,6 +5681,22 @@ Trained on Japanese manga; about 178 MB of model files; a GPU is recommended.</s
 Runs only when triggered manually, never in the automatic pipeline.</source>
             <translation>Qwen-Image 2.1 Turbo 本地图像修复：按提示词擦除并重绘蒙版区域，使用随包 GGUF 管线；模型文件约 11 GB；需要 torch/diffusers 与 GPU。
 仅在手动触发时运行，不会进入自动管线。</translation>
+        </message>
+        <message>
+            <source>LG Layout + TextMask detection
+LGLayout finds bubbles, unframed text blocks and comic panels on CPU; a conventional line detector recovers line boxes inside each region, and LGTextMask supplies the glyph-tight erase mask, font/outline colors and outline width.
+About 67 MB of ONNX model files; CPU-only, no torch needed.</source>
+            <translation>LG Layout + TextMask 检测
+LGLayout 在 CPU 上识别气泡、无框文字块和漫画分格；常规行检测器恢复各区域内的文字行，LGTextMask 提供贴字的字形擦除掩膜、文字/描边颜色与描边宽度。
+模型文件约 67 MB（ONNX）；纯 CPU，无需 torch。</translation>
+        </message>
+        <message>
+            <source>LGInpaint text removal
+Local CPU inpainting (about 104 MB ONNX) tuned for coarse masks: removes residual strokes, shadows and glows outside the mask and restores line art or screentones covered by an over-large mask; pixels more than 12 px outside the mask stay unchanged.
+Runs in the automatic pipeline with torch-free ONNX Runtime.</source>
+            <translation>LGInpaint 消字修复
+面向粗掩膜调校的本地 CPU 修复（约 104 MB ONNX）：清除掩膜外残留的笔画、阴影与光晕，还原被过大掩膜误盖的线稿和网点；掩膜外 12 px 之外像素保持不变。
+使用无需 torch 的 ONNX Runtime，进入自动管线。</translation>
         </message>
     </context>
     <context>

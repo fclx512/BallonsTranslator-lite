@@ -388,10 +388,12 @@ def _ensure_module_fallback():
     ============== =============== ===================== ==============
     Module type    Needs torch?    Needs onnxruntime?    Fallback
     ============== =============== ===================== ==============
-    textdetector   yes (all)       no                    ``none``
+    textdetector   yes except      no                    ``none`` (lg_layout
+                   ``lg_layout``                          is kept when onnx)
     ocr            depends         depends               *(kept as configured)*
-    inpainter      yes except      no                    ``none`` (patchmatch
-                   ``patchmatch``                         is kept)
+    inpainter      yes except      depends               ``none`` (patchmatch
+                   ``patchmatch``/``lg_inpaint``          is kept; lg_inpaint
+                                                          needs onnxruntime)
     llm_ocr        no              no                    *(never)*
     translator     no              no                    *(never)*
     ============== =============== ===================== ==============
@@ -410,8 +412,13 @@ def _ensure_module_fallback():
 
     changed = []
 
-    # ── Text detector: all real detectors need torch ──
-    if not _has_torch and pcfg.module.textdetector not in ("none",):
+    # ── Text detector: torch-backed detectors need torch ──
+    # lg_layout runs on ONNX Runtime; it stays selectable without torch (its
+    # line detector degrades to region blocks when torch is unavailable).
+    _torch_free_detectors = {"none"}
+    if _has_onnx:
+        _torch_free_detectors.add("lg_layout")
+    if not _has_torch and pcfg.module.textdetector not in _torch_free_detectors:
         _old = pcfg.module.textdetector
         pcfg.module.textdetector = "none"
         record_auto_downgrade(pcfg.module, "textdetector", "none", _old)
@@ -424,8 +431,12 @@ def _ensure_module_fallback():
     # ── Inpainter: torch-backed models need torch; PatchMatch does not ──
     # PatchMatch is the lightweight, non-model repair path shipped with the
     # minimal package.  It loads its native DLL lazily, so missing torch must
-    # never replace it with ``none`` during startup.
-    if not _has_torch and pcfg.module.inpainter not in ("none", "patchmatch"):
+    # never replace it with ``none`` during startup.  LGInpaint is also
+    # torch-free but needs ONNX Runtime.
+    _torch_free_inpainters = {"none", "patchmatch"}
+    if _has_onnx:
+        _torch_free_inpainters.add("lg_inpaint")
+    if not _has_torch and pcfg.module.inpainter not in _torch_free_inpainters:
         _old = pcfg.module.inpainter
         pcfg.module.inpainter = "none"
         record_auto_downgrade(pcfg.module, "inpainter", "none", _old)

@@ -29,6 +29,10 @@ INTRO_TEXTS = {
         "ModelIntros",
         "Koharu Layout HighRes segmentation detector\nFinds dialogue, sound effects and speech bubbles in one pass. Each bubble is then passed to the selected rectangular detector (ysgyolo by default) to recover line boxes for the existing OCR pipeline, and the traced bubble outline is stored as a text-flow constraint.\nTrained on Japanese manga; about 178 MB of model files; a GPU is recommended.",
     ),
+    "textdetector:lg_layout": QCoreApplication.translate(
+        "ModelIntros",
+        "LG Layout + TextMask detection\nLGLayout finds bubbles, unframed text blocks and comic panels on CPU; a conventional line detector recovers line boxes inside each region, and LGTextMask supplies the glyph-tight erase mask, font/outline colors and outline width.\nAbout 67 MB of ONNX model files; CPU-only, no torch needed.",
+    ),
     "textdetector:none": QCoreApplication.translate(
         "ModelIntros",
         "Skips text detection entirely.",
@@ -74,6 +78,10 @@ INTRO_TEXTS = {
     "inpainter:qwen-image-2-1-turbo": QCoreApplication.translate(
         "ModelIntros",
         "Qwen-Image 2.1 Turbo local inpainting: prompted erasing and redrawing of masked regions with a bundled GGUF pipeline; about 11 GB of model files; needs torch/diffusers and a GPU.\nRuns only when triggered manually, never in the automatic pipeline.",
+    ),
+    "inpainter:lg_inpaint": QCoreApplication.translate(
+        "ModelIntros",
+        "LGInpaint text removal\nLocal CPU inpainting (about 104 MB ONNX) tuned for coarse masks: removes residual strokes, shadows and glows outside the mask and restores line art or screentones covered by an over-large mask; pixels more than 12 px outside the mask stay unchanged.\nRuns in the automatic pipeline with torch-free ONNX Runtime.",
     ),
     # ── 翻译 ─────────────────────────────────────────────────
     "translator:LLM_Agent_Translator": QCoreApplication.translate(

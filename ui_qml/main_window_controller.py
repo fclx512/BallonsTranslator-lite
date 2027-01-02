@@ -225,7 +225,7 @@ _THUMB_PX = 96  # 48 logical px thumbnail at 2x for crisp high-DPI lists.
 _IMAGE_CACHE_LIMIT = 4
 # Unified repair: only these low-footprint models may remember an automatic
 # repair choice; costly models always require an explicit Start click.
-_LOW_COST_REPAIR_MODELS = frozenset({"lama_large_512px", "patchmatch"})
+_LOW_COST_REPAIR_MODELS = frozenset({"lama_large_512px", "patchmatch", "lg_inpaint"})
 # Selecting a mask larger than this share of the page asks for confirmation
 # even on low-cost models (protects against accidental huge jobs).
 _REPAIR_AREA_CONFIRM_RATIO = 0.25
